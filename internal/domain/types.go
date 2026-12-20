@@ -1,0 +1,452 @@
+// Package domain holds the shared mail models and the contracts implemented by
+// the storage, provider and service layers. It has no dependency on any other
+// internal package.
+package domain
+
+import (
+	"encoding/json"
+	"time"
+)
+
+type ProviderKind string
+
+const (
+	ProviderGmail ProviderKind = "gmail"
+	ProviderGraph ProviderKind = "graph"
+	ProviderIMAP  ProviderKind = "imap"
+)
+
+func (p ProviderKind) Valid() bool {
+	switch p {
+	case ProviderGmail, ProviderGraph, ProviderIMAP:
+		return true
+	}
+	return false
+}
+
+type FolderRole string
+
+const (
+	FolderInbox   FolderRole = "inbox"
+	FolderSent    FolderRole = "sent"
+	FolderDrafts  FolderRole = "drafts"
+	FolderTrash   FolderRole = "trash"
+	FolderJunk    FolderRole = "junk"
+	FolderArchive FolderRole = "archive"
+	FolderOther   FolderRole = "other"
+)
+
+type MailboxState string
+
+const (
+	MailboxActive      MailboxState = "active"
+	MailboxPaused      MailboxState = "paused"
+	MailboxNeedsReauth MailboxState = "needs_reauth"
+	MailboxError       MailboxState = "error"
+)
+
+type Address struct {
+	Name  string `json:"name,omitempty"`
+	Email string `json:"email"`
+}
+
+// IMAPConfig describes a manually configured IMAP endpoint. Credentials are
+// never stored here.
+type IMAPConfig struct {
+	Host         string `json:"host"`
+	Port         int    `json:"port"`
+	TLSMode      string `json:"tlsMode"` // "tls" (implicit) or "starttls"
+	Username     string `json:"username"`
+	ReuseSMTP    bool   `json:"reuseSmtpCredentials"`
+	SentPolicy   string `json:"sentPolicy"` // "server" or "append"
+	SentFolderID string `json:"sentFolderId,omitempty"`
+}
+
+// SMTPConfig describes a manually configured SMTP endpoint. Credentials are
+// never stored here.
+type SMTPConfig struct {
+	Host      string `json:"host"`
+	Port      int    `json:"port"`
+	TLSMode   string `json:"tlsMode"` // "tls" (implicit) or "starttls"
+	Username  string `json:"username"`
+	ReuseIMAP bool   `json:"reuseImapCredentials"`
+}
+
+// ProviderConfig is the non-secret provider configuration kept with a mailbox.
+type ProviderConfig struct {
+	IMAP          *IMAPConfig       `json:"imap,omitempty"`
+	SMTP          *SMTPConfig       `json:"smtp,omitempty"`
+	FolderMapping map[string]string `json:"folderMapping,omitempty"` // folder role -> provider folder id
+	// DefaultSentPolicy is "provider" for OAuth providers.
+	SentPolicy string `json:"sentPolicy,omitempty"` // "provider", "server", "append"
+}
+
+// Mailbox is one connected provider account. It is deliberately not a user:
+// the installation has exactly one owner.
+type Mailbox struct {
+	ID                string         `json:"id"`
+	Name              string         `json:"name"`
+	Provider          ProviderKind   `json:"provider"`
+	Email             string         `json:"email"`
+	ProviderAccountID string         `json:"providerAccountId,omitempty"`
+	DisplayName       string         `json:"displayName"`
+	SortOrder         int            `json:"sortOrder"`
+	Config            ProviderConfig `json:"config"`
+	State             MailboxState   `json:"state"`
+	StatusMessage     string         `json:"statusMessage,omitempty"`
+	LastError         string         `json:"lastError,omitempty"`
+	CreatedAt         time.Time      `json:"createdAt"`
+	UpdatedAt         time.Time      `json:"updatedAt"`
+}
+
+// MailboxCredential is the encrypted credential envelope for one mailbox.
+// Ciphertext is produced with the installation master key; the JSON secret
+// layouts are OAuthSecret and IMAPSMTPSecret.
+type MailboxCredential struct {
+	MailboxID  string    `json:"mailboxId"`
+	Kind       string    `json:"kind"` // "oauth" or "imap_smtp"
+	Ciphertext string    `json:"-"`    // never returned by the API
+	UpdatedAt  time.Time `json:"updatedAt"`
+}
+
+// OAuthSecret is encrypted as a MailboxCredential's plaintext.
+type OAuthSecret struct {
+	AccessToken  string    `json:"accessToken,omitempty"`
+	RefreshToken string    `json:"refreshToken,omitempty"`
+	TokenType    string    `json:"tokenType,omitempty"`
+	ExpiresAt    time.Time `json:"expiresAt,omitempty"`
+	Scopes       []string  `json:"scopes,omitempty"`
+	AccountID    string    `json:"accountId,omitempty"`
+	Email        string    `json:"email,omitempty"`
+}
+
+// IMAPSMTPSecret is encrypted as a MailboxCredential's plaintext. When the
+// reuse switch is enabled the SMTP password mirrors the IMAP password.
+type IMAPSMTPSecret struct {
+	IMAPPassword string `json:"imapPassword,omitempty"`
+	SMTPPassword string `json:"smtpPassword,omitempty"`
+}
+
+type Folder struct {
+	ID          string     `json:"id"`
+	MailboxID   string     `json:"mailboxId"`
+	ProviderID  string     `json:"providerId"`
+	Name        string     `json:"name"`
+	ParentID    string     `json:"parentId,omitempty"`
+	Role        FolderRole `json:"role"`
+	UnreadCount int        `json:"unreadCount"`
+	TotalCount  int        `json:"totalCount"`
+	CountsKnown bool       `json:"countsKnown"`
+	SortOrder   int        `json:"sortOrder"`
+	UpdatedAt   time.Time  `json:"updatedAt"`
+}
+
+// MessageMeta is the metadata retained in the local recent-list cache. Bodies
+// are never stored here.
+type MessageMeta struct {
+	ID             string    `json:"id"`
+	MailboxID      string    `json:"mailboxId"`
+	ProviderID     string    `json:"providerId"`
+	ThreadID       string    `json:"threadId,omitempty"`
+	FolderIDs      []string  `json:"folderIds"`
+	Subject        string    `json:"subject"`
+	FromName       string    `json:"fromName,omitempty"`
+	FromAddress    string    `json:"fromAddress"`
+	ReplyTo        string    `json:"replyTo,omitempty"`
+	To             []Address `json:"to,omitempty"`
+	Cc             []Address `json:"cc,omitempty"`
+	ListID         string    `json:"listId,omitempty"`
+	Snippet        string    `json:"snippet,omitempty"`
+	ReceivedAt     time.Time `json:"receivedAt"`
+	DateHeader     time.Time `json:"dateHeader,omitempty"`
+	Unread         bool      `json:"unread"`
+	Flagged        bool      `json:"flagged"`
+	Junk           bool      `json:"junk,omitempty"`
+	Phishing       bool      `json:"phishing,omitempty"`
+	HasAttachments bool      `json:"hasAttachments,omitempty"`
+	Size           int64     `json:"size,omitempty"`
+	CachedAt       time.Time `json:"cachedAt"`
+}
+
+// Draft is the editable server-side composition state. BodyHTML and BodyText
+// carry the content exactly as shown (including any inserted signature and
+// quote). InlineUploadIDs and AttachmentIDs reference private Upload records.
+type Draft struct {
+	ID               string    `json:"id"`
+	MailboxID        string    `json:"mailboxId"`
+	Version          int64     `json:"version"`
+	Mode             string    `json:"mode"` // "rich" or "plain"
+	Subject          string    `json:"subject"`
+	To               []Address `json:"to"`
+	Cc               []Address `json:"cc"`
+	Bcc              []Address `json:"bcc"`
+	ReplyTo          string    `json:"replyTo,omitempty"`
+	InReplyTo        string    `json:"inReplyTo,omitempty"`
+	References       string    `json:"references,omitempty"`
+	BodyHTML         string    `json:"bodyHtml,omitempty"`
+	BodyText         string    `json:"bodyText,omitempty"`
+	QuoteHTML        string    `json:"quoteHtml,omitempty"`
+	QuoteText        string    `json:"quoteText,omitempty"`
+	InlineUploadIDs  []string  `json:"inlineUploadIds,omitempty"`
+	AttachmentIDs    []string  `json:"attachmentIds,omitempty"`
+	Status           string    `json:"status"` // "draft", "sent", "discarded"
+	SignatureAuto    bool      `json:"signatureAuto,omitempty"`
+	UnsubscribeDraft bool      `json:"unsubscribeDraft,omitempty"`
+	CreatedAt        time.Time `json:"createdAt"`
+	UpdatedAt        time.Time `json:"updatedAt"`
+}
+
+// Upload is a private file belonging to the owner. StorageKey is internal and
+// never exposed in API responses.
+type Upload struct {
+	ID          string    `json:"id"`
+	MailboxID   string    `json:"mailboxId"`
+	DraftID     string    `json:"draftId,omitempty"`
+	Filename    string    `json:"filename"`
+	ContentType string    `json:"contentType"`
+	Size        int64     `json:"size"`
+	Inline      bool      `json:"inline"`
+	SHA256      string    `json:"sha256"`
+	StorageKey  string    `json:"-"`
+	CreatedAt   time.Time `json:"createdAt"`
+	UpdatedAt   time.Time `json:"updatedAt"`
+}
+
+// SendAttempt freezes one draft revision for submission. It is recorded before
+// the provider is contacted so that an interrupted send can always be found.
+type SendAttempt struct {
+	ID                string                 `json:"id"`
+	MailboxID         string                 `json:"mailboxId"`
+	DraftID           string                 `json:"draftId"`
+	DraftVersion      int64                  `json:"draftVersion"`
+	IdempotencyKey    string                 `json:"idempotencyKey"`
+	RetryOf           string                 `json:"retryOf,omitempty"`
+	Status            string                 `json:"status"` // pending, accepted, partial, rejected, unknown
+	Frozen            json.RawMessage        `json:"frozen,omitempty"`
+	FrozenUploadIDs   []string               `json:"frozenUploadIds,omitempty"`
+	ProviderMessageID string                 `json:"providerMessageId,omitempty"`
+	FailedRecipients  map[string]string      `json:"failedRecipients,omitempty"`
+	Warning           string                 `json:"warning,omitempty"`
+	Error             string                 `json:"error,omitempty"`
+	Recipients        []SendRecipientOutcome `json:"recipientOutcomes,omitempty"`
+	CreatedAt         time.Time              `json:"createdAt"`
+	UpdatedAt         time.Time              `json:"updatedAt"`
+}
+
+type SendRecipientOutcome struct {
+	Address string `json:"address"`
+	Status  string `json:"status"` // accepted, rejected, unknown
+	Reason  string `json:"reason,omitempty"`
+}
+
+// Destination is a notification target configured by the owner. Secret fields
+// live in SecretCiphertext and are write-only through the API.
+type Destination struct {
+	ID               string    `json:"id"`
+	Name             string    `json:"name"`
+	Kind             string    `json:"kind"` // "ntfy" or "webhook"
+	Enabled          bool      `json:"enabled"`
+	PrivacyMax       string    `json:"privacyMax"` // "generic", "mailbox", "sender", "subject"
+	Endpoint         string    `json:"endpoint,omitempty"`
+	Topic            string    `json:"topic,omitempty"`
+	Priority         int       `json:"priority,omitempty"`
+	TitleFormat      string    `json:"titleFormat,omitempty"`
+	ClickLink        bool      `json:"clickLink,omitempty"`
+	HasToken         bool      `json:"hasToken,omitempty"`
+	HasSecret        bool      `json:"hasSecret,omitempty"`
+	SecretCiphertext string    `json:"-"`
+	Fingerprint      string    `json:"-"`
+	CreatedAt        time.Time `json:"createdAt"`
+	UpdatedAt        time.Time `json:"updatedAt"`
+}
+
+// DestinationSecret is the encrypted JSON stored in SecretCiphertext.
+type DestinationSecret struct {
+	Token  string `json:"token,omitempty"`  // ntfy access token / webhook bearer secret
+	Header string `json:"header,omitempty"` // optional bearer header name
+}
+
+// Rule is an ordered, enabled-by-default notification routing rule. Empty
+// Match slices are unconstrained; every non-empty field must match, and values
+// inside one field are OR alternatives.
+type Rule struct {
+	ID                 string    `json:"id"`
+	Position           int       `json:"position"`
+	Enabled            bool      `json:"enabled"`
+	MailboxID          string    `json:"mailboxId,omitempty"`
+	MatchFromAddresses []string  `json:"matchFromAddresses,omitempty"`
+	MatchFromDomains   []string  `json:"matchFromDomains,omitempty"`
+	MatchListIDs       []string  `json:"matchListIds,omitempty"`
+	MatchSubject       []string  `json:"matchSubjectContains,omitempty"`
+	Action             string    `json:"action"` // "mute" or "notify"
+	DestinationIDs     []string  `json:"destinationIds,omitempty"`
+	CreatedAt          time.Time `json:"createdAt"`
+	UpdatedAt          time.Time `json:"updatedAt"`
+}
+
+type NotificationJob struct {
+	ID             string          `json:"id"`
+	EventID        string          `json:"eventId"`
+	DestinationID  string          `json:"destinationId"`
+	MailboxID      string          `json:"mailboxId"`
+	MessageID      string          `json:"messageId"`
+	Status         string          `json:"status"` // pending, sending, sent, failed, canceled
+	Attempts       int             `json:"attempts"`
+	MaxAttempts    int             `json:"maxAttempts"`
+	NextAttemptAt  time.Time       `json:"nextAttemptAt"`
+	AllowedFields  []string        `json:"allowedFields,omitempty"` // subset of mailbox_label, from, subject
+	PrivacyLevel   string          `json:"privacyLevel"`
+	Payload        json.RawMessage `json:"payload,omitempty"` // frozen after privacy filtering
+	EndpointHash   string          `json:"endpointHash,omitempty"`
+	LastError      string          `json:"lastError,omitempty"`
+	LastHTTPStatus int             `json:"lastHttpStatus,omitempty"`
+	CreatedAt      time.Time       `json:"createdAt"`
+	UpdatedAt      time.Time       `json:"updatedAt"`
+	FinishedAt     time.Time       `json:"finishedAt,omitempty"`
+}
+
+type DestinationField string
+
+const (
+	FieldMailboxLabel DestinationField = "mailbox_label"
+	FieldFrom         DestinationField = "from"
+	FieldSubject      DestinationField = "subject"
+)
+
+// ArrivalRecord is the durable arrival ledger. There is at most one row per
+// (mailbox, provider message id); the ledger is independent of cache eviction.
+type ArrivalRecord struct {
+	ID                 string    `json:"id"`
+	MailboxID          string    `json:"mailboxId"`
+	MessageID          string    `json:"messageId"`
+	ProviderID         string    `json:"providerId"`
+	Kind               string    `json:"kind"`     // "baseline", "arrival", "old", "rebuild"
+	Decision           string    `json:"decision"` // baseline, notified, muted, disabled, read, old, no_destination
+	RuleID             string    `json:"ruleId,omitempty"`
+	DestinationIDs     []string  `json:"destinationIds,omitempty"`
+	NotificationJobIDs []string  `json:"notificationJobIds,omitempty"`
+	ReceivedAt         time.Time `json:"receivedAt"`
+	RecordedAt         time.Time `json:"recordedAt"`
+}
+
+// SyncState is the durable checkpoint for one mailbox/folder sync stream.
+// Cursor is opaque JSON interpreted by the matching provider adapter.
+type SyncState struct {
+	MailboxID     string    `json:"mailboxId"`
+	Scope         string    `json:"scope"`    // "inbox" or "folder"
+	FolderID      string    `json:"folderId"` // provider folder id
+	Cursor        string    `json:"cursor,omitempty"`
+	BaselineDone  bool      `json:"baselineDone"`
+	LastSuccessAt time.Time `json:"lastSuccessAt"`
+	LastAttemptAt time.Time `json:"lastAttemptAt"`
+	LastError     string    `json:"lastError,omitempty"`
+	FailureCount  int       `json:"failureCount"`
+	NextRunAt     time.Time `json:"nextRunAt"`
+	PossibleGap   bool      `json:"possibleGap,omitempty"`
+	GapNote       string    `json:"gapNote,omitempty"`
+	UpdatedAt     time.Time `json:"updatedAt"`
+}
+
+// Setting is one row of the versioned preference store. Scope is "global" or
+// "mailbox"; OwnerID is "global" or a mailbox id.
+type Setting struct {
+	Scope     string    `json:"scope"`
+	OwnerID   string    `json:"ownerId"`
+	Key       string    `json:"key"`
+	Value     string    `json:"value"` // JSON
+	UpdatedAt time.Time `json:"updatedAt"`
+}
+
+// PrivacyException is one keyed remote-content decision. Type is "sender",
+// "sender_domain" or "resource_origin".
+type PrivacyException struct {
+	Type     string `json:"type"`
+	Value    string `json:"value"`
+	Decision string `json:"decision"` // "allow" or "block"
+}
+
+// PrivacyExceptions is stored under the privacy.exceptions setting.
+type PrivacyExceptions struct {
+	Global    []PrivacyException            `json:"global"`
+	ByMailbox map[string][]PrivacyException `json:"byMailbox,omitempty"`
+}
+
+// Session is one browser sign-in. Only a hash of the session cookie token is
+// persisted. CSRF is the per-session synchronizer token.
+type Session struct {
+	ID         string    `json:"id"`
+	TokenHash  string    `json:"-"`
+	CSRF       string    `json:"-"`
+	Kind       string    `json:"kind"` // "web", "setup", "recovery"
+	UserAgent  string    `json:"userAgent,omitempty"`
+	CreatedAt  time.Time `json:"createdAt"`
+	LastSeenAt time.Time `json:"lastSeenAt"`
+	ExpiresAt  time.Time `json:"expiresAt"`
+	FreshUntil time.Time `json:"freshUntil,omitempty"`
+	RevokedAt  time.Time `json:"revokedAt,omitempty"`
+}
+
+// OAuthState is a single-use PKCE/state record bound to a session and provider.
+type OAuthState struct {
+	StateHash       string    `json:"-"`
+	SessionID       string    `json:"sessionId"`
+	Provider        string    `json:"provider"`
+	MailboxID       string    `json:"mailboxId,omitempty"`
+	CodeVerifierEnc string    `json:"-"`
+	RedirectURI     string    `json:"redirectUri"`
+	CreatedAt       time.Time `json:"createdAt"`
+	ExpiresAt       time.Time `json:"expiresAt"`
+}
+
+// UnsubscribeAttempt is the redacted attempt history. Destinations and tokens
+// submitted to are never stored here; only host, method and outcome.
+type UnsubscribeAttempt struct {
+	ID         string    `json:"id"`
+	MailboxID  string    `json:"mailboxId"`
+	MessageID  string    `json:"messageId"`
+	Method     string    `json:"method"`     // "one_click", "https", "mailto"
+	TargetHost string    `json:"targetHost"` // host only, no path, query or credentials
+	Status     string    `json:"status"`     // pending, accepted, rejected, unknown
+	HTTPStatus int       `json:"httpStatus,omitempty"`
+	Detail     string    `json:"detail,omitempty"`
+	CreatedAt  time.Time `json:"createdAt"`
+	UpdatedAt  time.Time `json:"updatedAt"`
+}
+
+// ReceiptRecord records an RFC 8098 read receipt once per message and target.
+type ReceiptRecord struct {
+	ID        string    `json:"id"`
+	MailboxID string    `json:"mailboxId"`
+	MessageID string    `json:"messageId"`
+	Recipient string    `json:"recipient"`
+	Status    string    `json:"status"` // pending, sent, failed, unknown
+	AttemptID string    `json:"attemptId,omitempty"`
+	Detail    string    `json:"detail,omitempty"`
+	CreatedAt time.Time `json:"createdAt"`
+	UpdatedAt time.Time `json:"updatedAt"`
+}
+
+// NotifyLink resolves an opaque notification deep link to a cached or
+// provider-fetchable message. TokenHash is the lookup key; the raw token only
+// exists in the delivered notification.
+type NotifyLink struct {
+	TokenHash  string    `json:"-"`
+	MailboxID  string    `json:"mailboxId"`
+	MessageID  string    `json:"messageId"`
+	ProviderID string    `json:"providerId"`
+	CreatedAt  time.Time `json:"createdAt"`
+	ExpiresAt  time.Time `json:"expiresAt"`
+}
+
+// CacheStats is shown in status and maintenance views.
+type CacheStats struct {
+	Messages      int64 `json:"messages"`
+	MessageBytes  int64 `json:"messageBytes"`
+	Mailboxes     int64 `json:"mailboxes"`
+	Drafts        int64 `json:"drafts"`
+	Uploads       int64 `json:"uploads"`
+	UploadBytes   int64 `json:"uploadBytes"`
+	PendingJobs   int64 `json:"pendingJobs"`
+	FailedJobs    int64 `json:"failedJobs"`
+	UnresolvedAug int64 `json:"unresolvedAttempts"`
+}

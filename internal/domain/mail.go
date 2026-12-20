@@ -1,0 +1,182 @@
+package domain
+
+import (
+	"context"
+	"encoding/json"
+	"time"
+)
+
+// CapabilitySet is the per-provider summary shown by the reader and the
+// connection settings. Boolean capabilities describe what the adapter can
+// actually do for this mailbox; the reader must disable or hide unsupported
+// actions instead of substituting another operation.
+type CapabilitySet struct {
+	Provider            string `json:"provider"`
+	Labels              bool   `json:"labels"`
+	Move                bool   `json:"move"`
+	Archive             bool   `json:"archive"`
+	Trash               bool   `json:"trash"`
+	Flags               bool   `json:"flags"`
+	Search              bool   `json:"search"`
+	BodySearch          bool   `json:"bodySearch"`
+	OneClickUnsubscribe bool   `json:"oneClickUnsubscribe"`
+	OneClickReason      string `json:"oneClickReason,omitempty"`
+	ReadReceipts        bool   `json:"readReceipts"`
+	RawDownload         bool   `json:"rawDownload"`
+	MaxSendBytes        int64  `json:"maxSendBytes"`
+}
+
+// SearchQuery is a provider-side structured search. Unsupported filters must
+// be reported in SearchPage.Unsupported rather than silently dropped.
+type SearchQuery struct {
+	MailboxID   string    `json:"mailboxId"`
+	FolderIDs   []string  `json:"folderIds,omitempty"`
+	From        string    `json:"from,omitempty"`
+	To          string    `json:"to,omitempty"`
+	Subject     string    `json:"subject,omitempty"`
+	Text        string    `json:"text,omitempty"`
+	Body        bool      `json:"body,omitempty"`
+	Since       time.Time `json:"since,omitempty"`
+	Before      time.Time `json:"before,omitempty"`
+	UnreadOnly  bool      `json:"unreadOnly,omitempty"`
+	FlaggedOnly bool      `json:"flaggedOnly,omitempty"`
+	Limit       int       `json:"limit,omitempty"`
+	PageToken   string    `json:"pageToken,omitempty"`
+}
+
+type SearchPage struct {
+	Messages      []MessageMeta `json:"messages"`
+	NextPageToken string        `json:"nextPageToken,omitempty"`
+	Unsupported   []string      `json:"unsupported,omitempty"`
+	Partial       bool          `json:"partial,omitempty"`
+	Warning       string        `json:"warning,omitempty"`
+}
+
+type MessagePage struct {
+	Messages      []MessageMeta `json:"messages"`
+	NextPageToken string        `json:"nextPageToken,omitempty"`
+	TotalCount    int           `json:"totalCount,omitempty"`
+	UnreadCount   int           `json:"unreadCount,omitempty"`
+	CountsKnown   bool          `json:"countsKnown"`
+	Partial       bool          `json:"partial,omitempty"`
+	Warning       string        `json:"warning,omitempty"`
+}
+
+// SyncPageRequest is one page request in a sync stream. State is the adapter's
+// opaque durable cursor for the stream. Baseline=true runs the initial recent
+// snapshot whose events never alert; the engine persists Boundary immediately
+// before the snapshot so changes arriving during the snapshot are replayed on
+// the next incremental run.
+type SyncPageRequest struct {
+	Scope       string          `json:"scope"`    // "inbox" or "folder"
+	FolderID    string          `json:"folderId"` // provider folder id; empty means the inbox
+	Baseline    bool            `json:"baseline"`
+	Reconcile   bool            `json:"reconcile,omitempty"`
+	State       json.RawMessage `json:"state,omitempty"`
+	PageToken   string          `json:"pageToken,omitempty"`
+	Limit       int             `json:"limit,omitempty"`
+	Now         time.Time       `json:"now"`
+	Overlap     time.Duration   `json:"overlap,omitempty"`
+	RecentDays  int             `json:"recentDays,omitempty"`
+	RetainLimit int             `json:"retainLimit,omitempty"`
+}
+
+type SyncEventKind string
+
+const (
+	SyncEventBaseline SyncEventKind = "baseline"
+	SyncEventArrival  SyncEventKind = "arrival"
+	SyncEventUpdate   SyncEventKind = "update"
+	SyncEventRemove   SyncEventKind = "remove"
+)
+
+// SyncEvent describes one change returned by an adapter page. For baseline and
+// arrival events Message carries full list metadata. Update carries the new
+// flags and folder membership; Remove carries the provider id to evict from
+// the given memberships (or the whole cache row when FolderIDs is empty).
+type SyncEvent struct {
+	Kind       SyncEventKind `json:"kind"`
+	Message    *MessageMeta  `json:"message,omitempty"`
+	ProviderID string        `json:"providerId,omitempty"`
+	FolderIDs  []string      `json:"folderIds,omitempty"`
+	Reason     string        `json:"reason,omitempty"` // e.g. flags_only, label_added, label_removed, vanished
+}
+
+type SyncPageResult struct {
+	Events          []SyncEvent     `json:"events"`
+	NextPageToken   string          `json:"nextPageToken,omitempty"`
+	Done            bool            `json:"done"`
+	Boundary        json.RawMessage `json:"boundary,omitempty"`        // set by baseline request
+	CompletedCursor json.RawMessage `json:"completedCursor,omitempty"` // set when Done
+	NeedRebuild     bool            `json:"needRebuild,omitempty"`
+	RebuildReason   string          `json:"rebuildReason,omitempty"`
+	PossibleGap     bool            `json:"possibleGap,omitempty"`
+}
+
+// Mutation is a single provider-side message operation. Supported Op values:
+// read, unread, flag, unflag, archive, trash, move, add_label, remove_label.
+type Mutation struct {
+	Op       string `json:"op"`
+	FolderID string `json:"folderId,omitempty"` // destination for move, label id for label ops
+}
+
+// OutgoingMessage is the frozen RFC 5322 bytes plus envelope metadata handed to
+// a provider for submission. For Gmail and Graph the provider owns the Sent
+// copy; for IMAP/SMTP the adapter applies the configured Sent policy.
+type OutgoingMessage struct {
+	MailboxID      string    `json:"-"`
+	From           Address   `json:"from"`
+	To             []Address `json:"to"`
+	Cc             []Address `json:"cc,omitempty"`
+	Bcc            []Address `json:"bcc,omitempty"`
+	ReplyTo        string    `json:"replyTo,omitempty"`
+	Subject        string    `json:"subject"`
+	Raw            []byte    `json:"-"`
+	MessageID      string    `json:"messageId,omitempty"`
+	SentFolderHint string    `json:"sentFolderHint,omitempty"`
+	// DirectTo overrides the visible recipient list for envelope submission
+	// (used for RFC 8098 read receipts, which carry no ordinary To header).
+	DirectTo []string `json:"directTo,omitempty"`
+}
+
+type SendStatus string
+
+const (
+	SendAccepted SendStatus = "accepted"
+	SendPartial  SendStatus = "partial"
+	SendRejected SendStatus = "rejected"
+	SendUnknown  SendStatus = "unknown"
+)
+
+type SendResult struct {
+	Status            SendStatus             `json:"status"`
+	ProviderMessageID string                 `json:"providerMessageId,omitempty"`
+	FailedRecipients  map[string]string      `json:"failedRecipients,omitempty"`
+	RecipientOutcomes []SendRecipientOutcome `json:"recipientOutcomes,omitempty"`
+	Warning           string                 `json:"warning,omitempty"`
+	Error             string                 `json:"error,omitempty"`
+}
+
+// Provider is the mail adapter contract. One instance represents one
+// authenticated mailbox; callers must Close it when done.
+type Provider interface {
+	Kind() string
+	Capabilities(ctx context.Context) (CapabilitySet, error)
+	ListFolders(ctx context.Context) ([]Folder, error)
+	// CaptureBoundary returns the initial opaque cursor for a stream before any
+	// listing or sync page is requested.
+	CaptureBoundary(ctx context.Context, folderID string) (json.RawMessage, error)
+	SyncPage(ctx context.Context, req SyncPageRequest) (SyncPageResult, error)
+	ListFolderPage(ctx context.Context, folderID, pageToken string, limit int) (MessagePage, error)
+	Search(ctx context.Context, q SearchQuery) (SearchPage, error)
+	// FetchRaw returns the original RFC 5322 bytes, including original headers
+	// needed for DKIM verification and .eml download.
+	FetchRaw(ctx context.Context, providerID string) ([]byte, error)
+	// FetchAttachment returns bytes and media type for a MIME part id within
+	// the given message. Adapters that cannot address parts individually may
+	// parse the raw message.
+	FetchAttachment(ctx context.Context, providerID, partID string) ([]byte, string, error)
+	Mutate(ctx context.Context, providerID string, m Mutation) error
+	Send(ctx context.Context, msg OutgoingMessage) (SendResult, error)
+	Close() error
+}

@@ -1,0 +1,13 @@
+.agents/worktrees/
+node_modules/
+web/node_modules/
+web/dist/*
+!web/dist/.gitkeep
+web/.svelte-kit/
+tmp/
+data/
+*.db
+*.db-wal
+*.db-shm
+coverage.out
+.DS_Store

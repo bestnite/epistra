@@ -1,0 +1,244 @@
+package domain
+
+import (
+	"context"
+	"time"
+)
+
+// Store is the single persistence contract used by every service. Both the
+// pure-Go SQLite driver and pgx/stdlib PostgreSQL driver implement it with the
+// same behavioral tests.
+//
+// InTx runs fn inside one transaction and hands it a tx-scoped Store. If the
+// Store is already tx-scoped, fn runs inside the existing transaction. Provider
+// or network calls must never happen inside fn.
+type Store interface {
+	Engine() string
+	Ping(ctx context.Context) error
+	Migrate(ctx context.Context) error
+	Close() error
+	InTx(ctx context.Context, fn func(Store) error) error
+	Meta() MetaRepo
+	Mailboxes() MailboxRepo
+	Folders() FolderRepo
+	Messages() MessageRepo
+	SyncStates() SyncStateRepo
+	Arrivals() ArrivalRepo
+	Settings() SettingRepo
+	Drafts() DraftRepo
+	Uploads() UploadRepo
+	Attempts() AttemptRepo
+	Destinations() DestinationRepo
+	Rules() RuleRepo
+	Jobs() JobRepo
+	Links() LinkRepo
+	Sessions() SessionRepo
+	OAuthStates() OAuthStateRepo
+	Unsubscribes() UnsubscribeRepo
+	Receipts() ReceiptRepo
+	Stats() StatsRepo
+}
+
+type MetaRepo interface {
+	Get(ctx context.Context, key string) (string, error)
+	Set(ctx context.Context, key, value string) error
+	Delete(ctx context.Context, key string) error
+}
+
+type MailboxRepo interface {
+	CreateMailbox(ctx context.Context, m *Mailbox) error
+	UpdateMailbox(ctx context.Context, m *Mailbox) error
+	GetMailbox(ctx context.Context, id string) (*Mailbox, error)
+	ListMailboxes(ctx context.Context) ([]Mailbox, error)
+	DeleteMailbox(ctx context.Context, id string) error
+	GetCredential(ctx context.Context, mailboxID string) (*MailboxCredential, error)
+	PutCredential(ctx context.Context, c *MailboxCredential) error
+	DeleteCredential(ctx context.Context, mailboxID string) error
+}
+
+type FolderRepo interface {
+	// ReplaceFolders upserts the given folders and removes rows for the same
+	// mailbox that are absent from the list.
+	ReplaceFolders(ctx context.Context, mailboxID string, folders []Folder) error
+	ListFolders(ctx context.Context, mailboxID string) ([]Folder, error)
+	GetFolder(ctx context.Context, mailboxID, providerID string) (*Folder, error)
+	DeleteFolders(ctx context.Context, mailboxID string) error
+}
+
+type MessageQuery struct {
+	MailboxID   string
+	FolderID    string // provider folder id; requires MailboxID when set
+	FolderRole  FolderRole
+	UnreadOnly  bool
+	FlaggedOnly bool
+	Search      string // case-insensitive substring over subject/from/recipient/snippet
+	BeforeTime  time.Time
+	BeforeID    string
+	Limit       int
+}
+
+type MessageRepo interface {
+	UpsertMessage(ctx context.Context, m *MessageMeta) error
+	UpsertMessages(ctx context.Context, msgs []MessageMeta) error
+	GetMessage(ctx context.Context, id string) (*MessageMeta, error)
+	GetMessageByProviderID(ctx context.Context, mailboxID, providerID string) (*MessageMeta, error)
+	ListMessages(ctx context.Context, q MessageQuery) ([]MessageMeta, error)
+	UpdateFlags(ctx context.Context, id string, unread, flagged bool) error
+	SetFolderMembership(ctx context.Context, id string, folderIDs []string) error
+	RemoveFromFolder(ctx context.Context, mailboxID, folderID string, messageIDs []string) error
+	DeleteMessage(ctx context.Context, id string) error
+	DeleteMessagesByMailbox(ctx context.Context, mailboxID string) error
+	PruneMessages(ctx context.Context, mailboxID string, cutoff time.Time) (int64, error)
+	CountMessages(ctx context.Context, mailboxID string) (int64, error)
+}
+
+type SyncStateRepo interface {
+	GetSyncState(ctx context.Context, mailboxID, scope, folderID string) (*SyncState, error)
+	PutSyncState(ctx context.Context, st *SyncState) error
+	ListSyncStates(ctx context.Context, mailboxID string) ([]SyncState, error)
+	DeleteSyncStates(ctx context.Context, mailboxID string) error
+}
+
+type ArrivalRepo interface {
+	// ClaimArrival inserts rec if (mailbox_id, provider_id) is new and returns
+	// inserted=true. Otherwise it returns the existing ledger row untouched.
+	ClaimArrival(ctx context.Context, rec *ArrivalRecord) (inserted bool, existing *ArrivalRecord, err error)
+	InsertArrival(ctx context.Context, rec *ArrivalRecord) error
+	GetArrivalByProviderID(ctx context.Context, mailboxID, providerID string) (*ArrivalRecord, error)
+	SetArrivalJobs(ctx context.Context, id string, destIDs, jobIDs []string) error
+	ListArrivals(ctx context.Context, mailboxID string, limit int) ([]ArrivalRecord, error)
+	DeleteArrivals(ctx context.Context, mailboxID string) error
+}
+
+type SettingRepo interface {
+	Get(ctx context.Context, scope, ownerID, key string) (*Setting, error)
+	Put(ctx context.Context, s *Setting) error
+	Delete(ctx context.Context, scope, ownerID, key string) error
+	List(ctx context.Context, scope, ownerID string) ([]Setting, error)
+	DeleteOwner(ctx context.Context, ownerID string) error
+}
+
+type DraftRepo interface {
+	CreateDraft(ctx context.Context, d *Draft) error
+	GetDraft(ctx context.Context, id string) (*Draft, error)
+	ListDrafts(ctx context.Context, mailboxID string, limit, offset int) ([]Draft, error)
+	// UpdateDraft applies the update only when the stored version equals
+	// expectedVersion. On mismatch it returns ErrConflict.
+	UpdateDraft(ctx context.Context, d *Draft, expectedVersion int64) error
+	DeleteDraft(ctx context.Context, id string) error
+	CountDraftsByMailbox(ctx context.Context, mailboxID string) (int, error)
+}
+
+type UploadRepo interface {
+	CreateUpload(ctx context.Context, u *Upload) error
+	GetUpload(ctx context.Context, id string) (*Upload, error)
+	ListUploads(ctx context.Context, draftID string) ([]Upload, error)
+	UpdateUpload(ctx context.Context, u *Upload) error
+	DeleteUpload(ctx context.Context, id string) error
+	ListAllUploads(ctx context.Context) ([]Upload, error)
+	SetUploadDraft(ctx context.Context, id, draftID string) error
+}
+
+type AttemptQuery struct {
+	MailboxID      string
+	DraftID        string
+	Statuses       []string
+	UnresolvedOnly bool
+	Limit          int
+}
+
+type AttemptRepo interface {
+	CreateAttempt(ctx context.Context, a *SendAttempt) error
+	GetAttempt(ctx context.Context, id string) (*SendAttempt, error)
+	GetAttemptByIdempotencyKey(ctx context.Context, draftID, key string) (*SendAttempt, error)
+	GetPendingAttemptForRevision(ctx context.Context, draftID string, version int64) (*SendAttempt, error)
+	ListAttempts(ctx context.Context, q AttemptQuery) ([]SendAttempt, error)
+	UpdateAttempt(ctx context.Context, a *SendAttempt) error
+	DeleteAttemptsByMailbox(ctx context.Context, mailboxID string) error
+	CountUnresolvedByMailbox(ctx context.Context, mailboxID string) (int, error)
+	// MarkPendingUnknown resolves attempts left pending by a restart as unknown.
+	MarkPendingUnknown(ctx context.Context) (int64, error)
+}
+
+type DestinationRepo interface {
+	CreateDestination(ctx context.Context, d *Destination) error
+	UpdateDestination(ctx context.Context, d *Destination) error
+	GetDestination(ctx context.Context, id string) (*Destination, error)
+	ListDestinations(ctx context.Context) ([]Destination, error)
+	DeleteDestination(ctx context.Context, id string) error
+}
+
+type RuleRepo interface {
+	CreateRule(ctx context.Context, r *Rule) error
+	UpdateRule(ctx context.Context, r *Rule) error
+	GetRule(ctx context.Context, id string) (*Rule, error)
+	ListRules(ctx context.Context) ([]Rule, error) // ordered by position, id
+	DeleteRule(ctx context.Context, id string) error
+	ReorderRules(ctx context.Context, ids []string) error
+}
+
+type JobQuery struct {
+	MailboxID     string
+	DestinationID string
+	Statuses      []string
+	Limit         int
+}
+
+type JobRepo interface {
+	// CreateJob inserts when (event_id, destination_id) is new and reports
+	// inserted=false on a duplicate key without modifying the existing row.
+	CreateJob(ctx context.Context, j *NotificationJob) (inserted bool, err error)
+	GetJob(ctx context.Context, id string) (*NotificationJob, error)
+	UpdateJob(ctx context.Context, j *NotificationJob) error
+	ListJobs(ctx context.Context, q JobQuery) ([]NotificationJob, error)
+	ListDueJobs(ctx context.Context, now time.Time, limit int) ([]NotificationJob, error)
+	DeleteJobsByMailbox(ctx context.Context, mailboxID string) error
+	CancelJobsByDestination(ctx context.Context, destinationID, reason string) (int64, error)
+}
+
+type LinkRepo interface {
+	CreateLink(ctx context.Context, l *NotifyLink) error
+	GetLink(ctx context.Context, tokenHash string) (*NotifyLink, error)
+	DeleteExpiredLinks(ctx context.Context, before time.Time) (int64, error)
+	DeleteLinksByMailbox(ctx context.Context, mailboxID string) error
+}
+
+type SessionRepo interface {
+	CreateSession(ctx context.Context, s *Session) error
+	GetSession(ctx context.Context, id string) (*Session, error)
+	GetSessionByTokenHash(ctx context.Context, hash string) (*Session, error)
+	UpdateSession(ctx context.Context, s *Session) error
+	ListSessions(ctx context.Context) ([]Session, error)
+	DeleteSession(ctx context.Context, id string) error
+	DeleteSessionsByKind(ctx context.Context, kind string) error
+	DeleteExpiredSessions(ctx context.Context, before time.Time) (int64, error)
+}
+
+type OAuthStateRepo interface {
+	PutOAuthState(ctx context.Context, s *OAuthState) error
+	// ConsumeOAuthState atomically deletes and returns the row, or ErrNotFound.
+	ConsumeOAuthState(ctx context.Context, stateHash string) (*OAuthState, error)
+	DeleteExpiredOAuthStates(ctx context.Context, before time.Time) (int64, error)
+}
+
+type UnsubscribeRepo interface {
+	CreateUnsubscribeAttempt(ctx context.Context, a *UnsubscribeAttempt) error
+	UpdateUnsubscribeAttempt(ctx context.Context, a *UnsubscribeAttempt) error
+	GetUnsubscribeAttempt(ctx context.Context, id string) (*UnsubscribeAttempt, error)
+	LatestUnsubscribeAttempt(ctx context.Context, mailboxID, messageID, method, targetHost string) (*UnsubscribeAttempt, error)
+	ListUnsubscribeAttempts(ctx context.Context, mailboxID, messageID string, limit int) ([]UnsubscribeAttempt, error)
+	DeleteUnsubscribeAttemptsByMailbox(ctx context.Context, mailboxID string) error
+	MarkPendingUnsubscribeUnknown(ctx context.Context) (int64, error)
+}
+
+type ReceiptRepo interface {
+	// ClaimReceipt inserts when (mailbox_id, message_id, recipient) is new.
+	ClaimReceipt(ctx context.Context, r *ReceiptRecord) (inserted bool, existing *ReceiptRecord, err error)
+	UpdateReceipt(ctx context.Context, r *ReceiptRecord) error
+	ListReceiptsForMessage(ctx context.Context, mailboxID, messageID string) ([]ReceiptRecord, error)
+	DeleteReceiptsByMailbox(ctx context.Context, mailboxID string) error
+}
+
+type StatsRepo interface {
+	CacheStats(ctx context.Context) (CacheStats, error)
+}
