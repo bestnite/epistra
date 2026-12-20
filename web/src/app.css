@@ -701,8 +701,8 @@
     font-size: 0.75rem;
     color: var(--muted-foreground);
   }
-  .sync-card .sync-label { color: var(--foreground); font-size: 0.75rem; }
-  .sync-card .sync-time { margin-left: auto; color: var(--muted-foreground); font-size: 0.75rem; }
+  .sync-card .sync-label { color: var(--foreground); font-size: 0.75rem; white-space: nowrap; flex: 0 0 auto; }
+  .sync-card .sync-time { margin-left: auto; color: var(--muted-foreground); font-size: 0.75rem; flex: 1 1 auto; min-width: 0; text-align: right; white-space: nowrap; }
   .status-dot { width: 7px; height: 7px; border-radius: 999px; background: var(--success); flex: 0 0 auto; }
   .status-dot.warn { background: var(--warning); }
   .status-dot.error { background: var(--destructive); }
