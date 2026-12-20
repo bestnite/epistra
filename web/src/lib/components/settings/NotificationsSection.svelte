@@ -524,7 +524,7 @@
         </label>
         <label class="flex flex-col gap-1">
           <span class="label-text">{t('settings.notifications.token')}</span>
-          <Input type="password" autocomplete="new-password" value={form.token} placeholder={editingDest?.hasToken ? t('settings.notifications.secretKeep') : t('common.optional')} aria-label={t('settings.notifications.token')} oninput={(e) => { form.token = e.currentTarget.value; }} />
+          <Input type="password" autocomplete="new-password" value={form.token} placeholder={editingDest?.hasToken ? t('settings.notifications.secretKeep') : undefined} aria-label={t('settings.notifications.token')} oninput={(e) => { form.token = e.currentTarget.value; }} />
           {#if editingDest?.hasToken}<span class="text-xs text-muted-foreground">{t('settings.notifications.secretConfigured')} · {t('settings.notifications.secretReplace')}</span>{/if}
         </label>
         <label class="flex flex-col gap-1">
@@ -543,7 +543,7 @@
       <div class="grid gap-3 sm:grid-cols-2">
         <label class="flex flex-col gap-1">
           <span class="label-text">{t('settings.notifications.webhookSecret')}</span>
-          <Input type="password" autocomplete="new-password" value={form.secret} placeholder={editingDest?.hasSecret ? t('settings.notifications.secretKeep') : t('common.optional')} aria-label={t('settings.notifications.webhookSecret')} oninput={(e) => { form.secret = e.currentTarget.value; }} />
+          <Input type="password" autocomplete="new-password" value={form.secret} placeholder={editingDest?.hasSecret ? t('settings.notifications.secretKeep') : undefined} aria-label={t('settings.notifications.webhookSecret')} oninput={(e) => { form.secret = e.currentTarget.value; }} />
           {#if editingDest?.hasSecret}<span class="text-xs text-muted-foreground">{t('settings.notifications.secretConfigured')} · {t('settings.notifications.secretReplace')}</span>{/if}
         </label>
         <label class="flex flex-col gap-1">
