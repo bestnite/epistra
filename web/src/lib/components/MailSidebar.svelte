@@ -8,7 +8,7 @@
   import IconButton from '$lib/components/ui/IconButton.svelte';
   import {
     Inbox, Send, FileText, Trash2, ShieldAlert, Archive, Folder as FolderIcon, Mail, Pencil, Settings,
-    LogOut, Sun, Moon, RefreshCw, PanelLeftClose, PanelLeftOpen, Plus, X, Pause, TriangleAlert, Clock, LoaderCircle
+    LogOut, Sun, Moon, PanelLeftClose, PanelLeftOpen, Plus, X, Pause, TriangleAlert, Clock, LoaderCircle
   } from '@lucide/svelte';
 
   let {
@@ -22,7 +22,6 @@
     timeZone = '',
     mobile = false,
     collapsed = false,
-    syncing = false,
     onclose,
     oncollapse,
     onunified,
@@ -33,8 +32,7 @@
     onconnect,
     onsettings,
     onlogout,
-    onresumeWorkers,
-    onrefresh
+    onresumeWorkers
   }: {
     mailboxes: MailboxView[];
     status: StatusResponse | null;
@@ -46,7 +44,6 @@
     timeZone: string;
     mobile?: boolean;
     collapsed?: boolean;
-    syncing?: boolean;
     onclose?: () => void;
     oncollapse?: () => void;
     onunified: () => void;
@@ -58,13 +55,11 @@
     onsettings: () => void;
     onlogout: () => void;
     onresumeWorkers: () => void;
-    onrefresh?: () => void;
   } = $props();
 
   let resuming = $state(false);
 
   const unifiedSelected = $derived(!mailboxId && !folderId);
-  const selectedMailbox = $derived(mailboxes.find((m) => m.id === mailboxId) || null);
   const unifiedUnread = $derived.by(() => {
     let total = 0;
     for (const m of mailboxes) {
@@ -75,26 +70,6 @@
   });
   const workersPaused = $derived(Boolean(status?.workersPaused));
   const pending = $derived(status?.pendingListener || null);
-  const problemMailboxes = $derived(mailboxes.filter((m) => m.state !== 'active'));
-  const gapMailboxes = $derived(mailboxes.filter((m) => m.possibleGap));
-  const railSync = $derived.by(() => {
-    if (selectedMailbox) {
-      return {
-        dot: stateDotClass(selectedMailbox.state),
-        label: mailboxStateLabel(selectedMailbox.state),
-        title: syncTitle(selectedMailbox)
-      };
-    }
-    const problems = problemMailboxes.map((m) => `${m.name}: ${mailboxStateLabel(m.state)}`);
-    const gaps = gapMailboxes.map((m) => `${m.name}: ${t('sidebar.possibleGap', { note: m.gapNote || '' })}`);
-    const warn = problems.length > 0 || gaps.length > 0;
-    return {
-      dot: warn ? 'warn' : '',
-      label: warn ? t('sidebar.syncStatus') : mailboxStateLabel('active'),
-      title: [...problems, ...gaps].join('\n') || undefined
-    };
-  });
-
   function folderIcon(role: string): Component {
     switch (role) {
       case 'inbox': return Inbox;
@@ -104,14 +79,6 @@
       case 'junk': return ShieldAlert;
       case 'archive': return Archive;
       default: return FolderIcon;
-    }
-  }
-
-  function stateDotClass(state: string): string {
-    switch (state) {
-      case 'needs_reauth': return 'warn';
-      case 'error': return 'error';
-      default: return '';
     }
   }
 
@@ -143,17 +110,6 @@
     if (mailboxId !== m.id) return false;
     if (folderId) return folderId === f.id;
     return folderRole === 'inbox' && f.role === 'inbox';
-  }
-
-  function lastSuccessText(m: MailboxView): string {
-    return m.lastSuccessAt ? formatDate(m.lastSuccessAt, dateFormat, timeZone) : t('settings.maintenance.never');
-  }
-
-  function syncTitle(m: MailboxView): string {
-    return [
-      t('sidebar.lastSuccess', { time: lastSuccessText(m) }),
-      t('sidebar.nextCheck', { time: m.nextRunAt ? formatDate(m.nextRunAt, dateFormat, timeZone) : t('settings.maintenance.never') })
-    ].join('\n');
   }
 
   async function resumeWorkers() {
@@ -239,14 +195,6 @@
       {/if}
     </div>
     <div class="rail-foot">
-      <div class="rail-status">
-        {#if onrefresh}
-          <IconButton label={syncing ? t('sidebar.refreshing') : t('sidebar.refresh')} size="sm" disabled={syncing} onclick={onrefresh} className="rail-btn">
-            {#if syncing}<LoaderCircle class="size-3.5 animate-spin" aria-hidden="true" />{:else}<RefreshCw class="size-3.5" aria-hidden="true" />{/if}
-          </IconButton>
-        {/if}
-        <span class={cn('status-dot', railSync.dot)} role="img" aria-label={railSync.label} title={railSync.title}></span>
-      </div>
       <IconButton label={t('sidebar.settings')} size="sm" onclick={onsettings}>
         <Settings class="size-4" aria-hidden="true" />
       </IconButton>
@@ -366,44 +314,6 @@
       <p class="mt-0.5">{t('sidebar.workersPausedNote')}</p>
       <Button variant="outline" size="sm" className="mt-2" loading={resuming} onclick={resumeWorkers}>{t('sidebar.resume')}</Button>
     </div>
-  {/if}
-
-  {#if mailboxes.length > 0}
-    {#if selectedMailbox}
-      <div class="sync-card" title={syncTitle(selectedMailbox)}>
-        <span class={cn('status-dot', stateDotClass(selectedMailbox.state))} aria-hidden="true"></span>
-        <span class="sync-label">{syncing ? t('sidebar.refreshing') : mailboxStateLabel(selectedMailbox.state)}</span>
-        <span class="sync-time truncate">{lastSuccessText(selectedMailbox)}</span>
-        {#if onrefresh}
-          <IconButton label={syncing ? t('sidebar.refreshing') : t('sidebar.refresh')} size="sm" disabled={syncing} onclick={onrefresh}>
-            {#if syncing}<LoaderCircle class="size-3.5 animate-spin" aria-hidden="true" />{:else}<RefreshCw class="size-3.5" aria-hidden="true" />{/if}
-          </IconButton>
-        {/if}
-      </div>
-    {:else}
-      <div class="sync-card" title={gapMailboxes.map((m) => `${m.name}: ${t('sidebar.possibleGap', { note: m.gapNote || '' })}`).join('\n') || undefined}>
-        <span class={cn('status-dot', problemMailboxes.length > 0 || gapMailboxes.length > 0 ? 'warn' : '')} aria-hidden="true"></span>
-        <span class="sync-label">{syncing ? t('sidebar.refreshing') : (problemMailboxes.length === 0 && gapMailboxes.length === 0 ? mailboxStateLabel('active') : t('sidebar.syncStatus'))}</span>
-        {#if onrefresh}
-          <span class="spacer"></span>
-          <IconButton label={syncing ? t('sidebar.refreshing') : t('sidebar.refresh')} size="sm" disabled={syncing} onclick={onrefresh}>
-            {#if syncing}<LoaderCircle class="size-3.5 animate-spin" aria-hidden="true" />{:else}<RefreshCw class="size-3.5" aria-hidden="true" />{/if}
-          </IconButton>
-        {/if}
-      </div>
-      {#if problemMailboxes.length > 0}
-        <div class="sync-card !block !py-2">
-          {#each problemMailboxes as m (m.id)}
-            <div class="flex items-center justify-between gap-2 text-xs">
-              <span class="truncate text-muted-foreground">{m.name}</span>
-              <span class={cn('inline-flex shrink-0 items-center gap-1', m.state === 'error' ? 'text-destructive' : 'text-warning-fg')}>
-                <span class={cn('status-dot', m.state === 'error' ? 'error' : 'warn')} aria-hidden="true"></span>{mailboxStateLabel(m.state)}
-              </span>
-            </div>
-          {/each}
-        </div>
-      {/if}
-    {/if}
   {/if}
 
   <div class="sidebar-foot">

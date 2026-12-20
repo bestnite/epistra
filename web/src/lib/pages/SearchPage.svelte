@@ -595,7 +595,7 @@
 
 <svelte:head><title>{t('search.title')} · {t('common.appName')}</title></svelte:head>
 
-<div class="flex h-dvh w-full overflow-hidden bg-background text-foreground">
+<div class="flex h-full w-full overflow-hidden bg-background text-foreground">
   {#if showSearch}
     <section class={cn('flex h-full min-h-0 min-w-0 flex-col bg-background', singlePane ? 'w-full' : 'flex-1 border-r border-border')}>
       <div class="shrink-0 border-b border-border bg-background px-3 py-2.5">

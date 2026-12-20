@@ -547,7 +547,7 @@
   /* ------------------------------------------------------------ mail shell */
   .mail-shell {
     display: flex;
-    height: 100dvh;
+    height: 100%;
     width: 100%;
     overflow: hidden;
     background: var(--background);
@@ -1079,7 +1079,7 @@
   .reader-pane.is-empty .reader-body-wrap { display: none; }
 
   /* ------------------------------------------------------------ settings */
-  .settings-shell { height: 100dvh; display: flex; flex-direction: column; background: var(--background); color: var(--foreground); }
+  .settings-shell { height: 100%; display: flex; flex-direction: column; background: var(--background); color: var(--foreground); }
   .settings-top {
     height: 56px;
     flex: 0 0 auto;

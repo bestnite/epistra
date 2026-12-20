@@ -1,9 +1,10 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { api, type StatusResponse, type StatusMailbox, type ArchiveProgress } from '$lib/api';
+  import { api, type StatusResponse, type ArchiveProgress } from '$lib/api';
   import { onLiveEvent } from '$lib/live';
-  import { t } from '$lib/i18n/index.svelte';
+  import { t, mailboxStateLabel } from '$lib/i18n/index.svelte';
   import { formatBytes, cn } from '$lib/utils';
+  import { announceSyncStarted } from '$lib/sync-bus';
   import {
     Pause,
     Play,
@@ -13,7 +14,8 @@
     TriangleAlert,
     Check,
     X,
-    LoaderCircle
+    LoaderCircle,
+    RefreshCw
   } from '@lucide/svelte';
 
   let status = $state<StatusResponse | null>(null);
@@ -21,6 +23,7 @@
   let flashDone = $state(false);
   let busyId = $state<string | null>(null);
   let actionError = $state<string | null>(null);
+  let refreshing = $state(false);
   let mounted = $state(false);
   let disposed = false;
   let wasActive = false;
@@ -28,14 +31,48 @@
   let refreshTimer: ReturnType<typeof setTimeout> | null = null;
   let unsubscribe: (() => void) | null = null;
 
-  const archives = $derived((status?.mailboxes || []).filter((m) => Boolean(m.archive)));
+  const mailboxes = $derived(status?.mailboxes || []);
+  const archives = $derived(mailboxes.filter((m) => Boolean(m.archive)));
   const active = $derived(
     archives.filter((m) => {
       const s = m.archive?.status;
       return s === 'enumerating' || s === 'running' || s === 'paused' || s === 'failed';
     })
   );
-  const visible = $derived(active.length > 0 || flashDone);
+  const showArchive = $derived(active.length > 0 || flashDone);
+
+  const workersPaused = $derived(Boolean(status?.workersPaused));
+  const problemMailboxes = $derived(mailboxes.filter((m) => m.state !== 'active'));
+  const gapMailboxes = $derived(mailboxes.filter((m) => m.possibleGap));
+  const pendingInitial = $derived(
+    mailboxes.filter((m) => m.state === 'active' && !m.lastError && (m.initialSync || !m.lastSuccessAt))
+  );
+  const syncBusy = $derived(
+    Boolean(status) &&
+      (mailboxes.some((m) => Boolean(m.running) || Boolean(m.progress)) ||
+        (!workersPaused && pendingInitial.length > 0))
+  );
+  const syncDot = $derived(
+    problemMailboxes.some((m) => m.state === 'error')
+      ? 'error'
+      : problemMailboxes.length > 0 || gapMailboxes.length > 0 || workersPaused
+        ? 'warn'
+        : ''
+  );
+  const syncLabel = $derived.by(() => {
+    if (!status) return t('common.loading');
+    if (refreshing || syncBusy) return t('sidebar.refreshing');
+    if (workersPaused) return t('sidebar.workersPaused');
+    if (problemMailboxes.length > 0 || gapMailboxes.length > 0) return t('sidebar.syncStatus');
+    return mailboxStateLabel('active');
+  });
+  const syncTitle = $derived.by(() => {
+    const lines = [
+      ...problemMailboxes.map((m) => `${m.name || m.email}: ${mailboxStateLabel(m.state)}`),
+      ...gapMailboxes.map((m) => `${m.name || m.email}: ${t('sidebar.possibleGap', { note: m.gapNote || '' })}`)
+    ];
+    return lines.join('\n') || undefined;
+  });
 
   const totals = $derived.by(() => {
     let total = 0;
@@ -90,16 +127,7 @@
 
   function errorText(code?: string): string {
     if (!code) return '';
-    const key = `statusDock.error.${code}`;
-    try {
-      return t(key as never);
-    } catch {
-      return code;
-    }
-  }
-
-  function isUnknown(m: StatusMailbox, a: ArchiveProgress): boolean {
-    return a.status === 'enumerating' && !a.enumerationDone && !a.total;
+    return t(`statusDock.error.${code}`);
   }
 
   async function refreshStatus(): Promise<void> {
@@ -128,7 +156,7 @@
         }, 4500);
       }
     } catch {
-      // The next SSE hint or polling tick retries; keep the last known bar.
+      // The next SSE hint or polling tick retries; keep the last known state.
     }
   }
 
@@ -138,6 +166,23 @@
       refreshTimer = null;
       void refreshStatus();
     }, delay);
+  }
+
+  async function refreshMailboxes(): Promise<void> {
+    if (refreshing || syncBusy) return;
+    refreshing = true;
+    try {
+      const ids = mailboxes.filter((m) => m.state === 'active').map((m) => m.id);
+      if (ids.length > 0) {
+        await Promise.allSettled(ids.map((id) => api.mailboxes.refresh(id)));
+        announceSyncStarted();
+      }
+      await refreshStatus();
+    } catch {
+      // Manual refresh failures surface in the per-mailbox state and logs.
+    } finally {
+      refreshing = false;
+    }
   }
 
   async function act(mailboxId: string, action: 'start' | 'pause' | 'resume'): Promise<void> {
@@ -168,11 +213,11 @@
     };
   });
 
-  // Polling is the fallback when SSE is disconnected; active downloads poll
-  // faster, idle sessions slowly.
+  // Polling is the fallback when SSE is disconnected; active syncs and
+  // archives poll faster, idle sessions slowly.
   $effect(() => {
     if (!mounted) return;
-    const interval = visible ? 2000 : 15000;
+    const interval = active.length > 0 || syncBusy || refreshing ? 2000 : 15000;
     const timer = setInterval(() => {
       void refreshStatus();
     }, interval);
@@ -180,111 +225,131 @@
   });
 </script>
 
-{#if visible}
-  <div
-    class="fixed inset-x-0 bottom-0 z-40 border-t border-border bg-background/95 shadow-[0_-2px_12px_rgba(0,0,0,0.08)] backdrop-blur"
-    role="region"
-    aria-label={t('statusDock.region')}
-    aria-live="polite"
-  >
-    {#if expanded && active.length > 0}
-      <div
-        id="status-dock-details"
-        class="mx-auto max-h-[45dvh] w-full max-w-4xl overflow-y-auto border-b border-border px-3 py-2.5 sm:px-6"
-        role="region"
-        aria-label={t('statusDock.expand')}
-      >
-        {#if actionError}
-          <p class="mb-2 text-xs text-destructive" role="alert">{t('statusDock.failed')}</p>
-        {/if}
-        <ul class="space-y-2">
-          {#each archives as mailbox (mailbox.id)}
-            {@const a = mailbox.archive}
-            {#if a}
-              <li class="rounded-md border border-border/70 bg-muted/25 px-2.5 py-2 text-xs">
-                <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
-                  <span class="min-w-0 flex-1 truncate font-medium text-foreground">{mailbox.name || mailbox.email}</span>
-                  <span class="text-muted-foreground">{t(statusKey(a) as never)}</span>
-                  <span class="tabular-nums text-muted-foreground">
-                    {#if a.total > 0}
-                      {t('statusDock.processed', { processed: a.processed, total: a.total })}
-                    {:else}
-                      {t('statusDock.processedUnknown', { processed: a.processed })}
-                    {/if}
-                    · {formatBytes(a.bytes)}
-                  </span>
-                  {#if a.status === 'running' || a.status === 'enumerating'}
-                    <button
-                      type="button"
-                      class="inline-flex h-7 items-center gap-1 rounded border border-border bg-background px-2 text-xs hover:bg-muted disabled:opacity-50"
-                      disabled={busyId === mailbox.id}
-                      onclick={() => act(mailbox.id, 'pause')}
-                      aria-label={`${t('statusDock.pause')} ${mailbox.name || mailbox.email}`}
-                    >
-                      <Pause class="size-3" aria-hidden="true" /> {t('statusDock.pause')}
-                    </button>
-                  {:else if a.status === 'paused'}
-                    <button
-                      type="button"
-                      class="inline-flex h-7 items-center gap-1 rounded border border-border bg-background px-2 text-xs hover:bg-muted disabled:opacity-50"
-                      disabled={busyId === mailbox.id}
-                      onclick={() => act(mailbox.id, 'resume')}
-                      aria-label={`${t('statusDock.resume')} ${mailbox.name || mailbox.email}`}
-                    >
-                      <Play class="size-3" aria-hidden="true" /> {t('statusDock.resume')}
-                    </button>
-                  {:else if a.status === 'failed'}
-                    <button
-                      type="button"
-                      class="inline-flex h-7 items-center gap-1 rounded border border-border bg-background px-2 text-xs hover:bg-muted disabled:opacity-50"
-                      disabled={busyId === mailbox.id}
-                      onclick={() => act(mailbox.id, 'start')}
-                      aria-label={`${t('statusDock.retry')} ${mailbox.name || mailbox.email}`}
-                    >
-                      <RotateCcw class="size-3" aria-hidden="true" /> {t('statusDock.retry')}
-                    </button>
+<footer
+  class="relative z-30 flex h-8 w-full min-w-0 shrink-0 items-center gap-2 border-t border-border bg-background/95 px-2.5 text-xs text-muted-foreground backdrop-blur sm:gap-3 sm:px-3"
+  role="region"
+  aria-label={t('statusDock.region')}
+>
+  {#if expanded && active.length > 0}
+    <div
+      id="status-dock-details"
+      class="absolute inset-x-0 bottom-full z-40 max-h-[45dvh] w-full overflow-y-auto border-t border-border bg-background/95 px-3 py-2.5 shadow-[0_-8px_24px_rgba(0,0,0,0.16)] backdrop-blur sm:px-6"
+      role="region"
+      aria-label={t('statusDock.expand')}
+    >
+      {#if actionError}
+        <p class="mb-2 text-xs text-destructive" role="alert">{t('statusDock.failed')}</p>
+      {/if}
+      <ul class="space-y-2">
+        {#each archives as mailbox (mailbox.id)}
+          {@const a = mailbox.archive}
+          {#if a}
+            <li class="rounded-md border border-border/70 bg-muted/25 px-2.5 py-2 text-xs">
+              <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
+                <span class="min-w-0 flex-1 truncate font-medium text-foreground">{mailbox.name || mailbox.email}</span>
+                <span class="text-muted-foreground">{t(statusKey(a))}</span>
+                <span class="tabular-nums text-muted-foreground">
+                  {#if a.total > 0}
+                    {t('statusDock.processed', { processed: a.processed, total: a.total })}
+                  {:else}
+                    {t('statusDock.processedUnknown', { processed: a.processed })}
                   {/if}
-                </div>
-                {#if a.failed > 0}
-                  <p class="mt-1 text-amber-700 dark:text-amber-400">
-                    {t('statusDock.failedItems', { count: a.failed })}
-                  </p>
+                  · {formatBytes(a.bytes)}
+                </span>
+                {#if a.status === 'running' || a.status === 'enumerating'}
+                  <button
+                    type="button"
+                    class="inline-flex h-7 items-center gap-1 rounded border border-border bg-background px-2 text-xs hover:bg-muted disabled:opacity-50"
+                    disabled={busyId === mailbox.id}
+                    onclick={() => act(mailbox.id, 'pause')}
+                    aria-label={`${t('statusDock.pause')} ${mailbox.name || mailbox.email}`}
+                  >
+                    <Pause class="size-3" aria-hidden="true" /> {t('statusDock.pause')}
+                  </button>
+                {:else if a.status === 'paused'}
+                  <button
+                    type="button"
+                    class="inline-flex h-7 items-center gap-1 rounded border border-border bg-background px-2 text-xs hover:bg-muted disabled:opacity-50"
+                    disabled={busyId === mailbox.id}
+                    onclick={() => act(mailbox.id, 'resume')}
+                    aria-label={`${t('statusDock.resume')} ${mailbox.name || mailbox.email}`}
+                  >
+                    <Play class="size-3" aria-hidden="true" /> {t('statusDock.resume')}
+                  </button>
+                {:else if a.status === 'failed'}
+                  <button
+                    type="button"
+                    class="inline-flex h-7 items-center gap-1 rounded border border-border bg-background px-2 text-xs hover:bg-muted disabled:opacity-50"
+                    disabled={busyId === mailbox.id}
+                    onclick={() => act(mailbox.id, 'start')}
+                    aria-label={`${t('statusDock.retry')} ${mailbox.name || mailbox.email}`}
+                  >
+                    <RotateCcw class="size-3" aria-hidden="true" /> {t('statusDock.retry')}
+                  </button>
                 {/if}
-                {#if a.lastError}
-                  <p class="mt-1 text-muted-foreground">{errorText(a.lastError)}</p>
-                {/if}
-                {#if a.folders && a.folders.length > 0}
-                  <ul class="mt-1.5 grid gap-1 sm:grid-cols-2">
-                    {#each a.folders as folder (folder.folderId || folder.name)}
-                      <li class="flex items-center justify-between gap-2 rounded bg-background/70 px-2 py-1">
-                        <span class="min-w-0 truncate">{folder.name || folder.folderId}</span>
-                        <span class="shrink-0 tabular-nums text-muted-foreground">
-                          {folder.processed}/{folder.total}
-                          {#if folder.failed > 0} · {t('statusDock.failedCount', { count: folder.failed })}{/if}
-                        </span>
-                      </li>
-                    {/each}
-                  </ul>
-                {/if}
-                {#if a.failures && a.failures.length > 0}
-                  <ul class="mt-1.5 space-y-0.5">
-                    {#each a.failures as failure, index (failure.messageId || index)}
-                      <li class="flex gap-2 text-muted-foreground">
-                        <span class="shrink-0">{errorText(failure.error)}</span>
-                        <span class="min-w-0 truncate">{failure.folderId || ''} · {failure.messageId}</span>
-                      </li>
-                    {/each}
-                  </ul>
-                {/if}
-              </li>
-            {/if}
-          {/each}
-        </ul>
-      </div>
-    {/if}
+              </div>
+              {#if a.failed > 0}
+                <p class="mt-1 text-amber-700 dark:text-amber-400">
+                  {t('statusDock.failedItems', { count: a.failed })}
+                </p>
+              {/if}
+              {#if a.lastError}
+                <p class="mt-1 text-muted-foreground">{errorText(a.lastError)}</p>
+              {/if}
+              {#if a.folders && a.folders.length > 0}
+                <ul class="mt-1.5 grid gap-1 sm:grid-cols-2">
+                  {#each a.folders as folder (folder.folderId || folder.name)}
+                    <li class="flex items-center justify-between gap-2 rounded bg-background/70 px-2 py-1">
+                      <span class="min-w-0 truncate">{folder.name || folder.folderId}</span>
+                      <span class="shrink-0 tabular-nums text-muted-foreground">
+                        {folder.processed}/{folder.total}
+                        {#if folder.failed > 0} · {t('statusDock.failedCount', { count: folder.failed })}{/if}
+                      </span>
+                    </li>
+                  {/each}
+                </ul>
+              {/if}
+              {#if a.failures && a.failures.length > 0}
+                <ul class="mt-1.5 space-y-0.5">
+                  {#each a.failures as failure, index (failure.messageId || index)}
+                    <li class="flex gap-2 text-muted-foreground">
+                      <span class="shrink-0">{errorText(failure.error)}</span>
+                      <span class="min-w-0 truncate">{failure.folderId || ''} · {failure.messageId}</span>
+                    </li>
+                  {/each}
+                </ul>
+              {/if}
+            </li>
+          {/if}
+        {/each}
+      </ul>
+    </div>
+  {/if}
 
-    <div class="mx-auto flex w-full max-w-4xl items-center gap-2 px-3 py-2 sm:gap-3 sm:px-6">
-      <span class="flex size-7 shrink-0 items-center justify-center text-muted-foreground" aria-hidden="true">
+  <div class="flex min-w-0 shrink-0 items-center gap-1.5 sm:gap-2">
+    <span class={cn('status-dot', syncDot)} role="img" aria-label={syncLabel} title={syncTitle}></span>
+    <span class="max-w-[9rem] truncate text-foreground/90 sm:max-w-none" title={syncTitle}>{syncLabel}</span>
+    <button
+      type="button"
+      class="inline-flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:cursor-default disabled:opacity-50 disabled:hover:bg-transparent disabled:hover:text-muted-foreground"
+      aria-label={refreshing || syncBusy ? t('sidebar.refreshing') : t('sidebar.refresh')}
+      title={refreshing || syncBusy ? t('sidebar.refreshing') : t('sidebar.refresh')}
+      disabled={refreshing || syncBusy}
+      onclick={refreshMailboxes}
+    >
+      {#if refreshing || syncBusy}
+        <LoaderCircle class="size-3.5 animate-spin" aria-hidden="true" />
+      {:else}
+        <RefreshCw class="size-3.5" aria-hidden="true" />
+      {/if}
+    </button>
+  </div>
+
+  <span class="min-w-0 flex-1" aria-hidden="true"></span>
+
+  {#if showArchive}
+    <div class="flex min-w-0 items-center gap-1.5 sm:gap-2.5" aria-live="polite">
+      <span class="flex shrink-0 items-center text-muted-foreground" aria-hidden="true">
         {#if flashDone && active.length === 0}
           <Check class="size-4 text-emerald-600" />
         {:else if anyFailed}
@@ -295,55 +360,63 @@
           <LoaderCircle class="size-4 animate-spin" />
         {/if}
       </span>
-      <div class="min-w-0 flex-1">
-        <div class="flex items-center justify-between gap-2 text-xs">
-          <span class="truncate font-medium text-foreground">{t(phaseKey as never)}</span>
-          <span class="shrink-0 tabular-nums text-muted-foreground">
-            {#if totals.total > 0 && !totals.unknown}
-              {t('statusDock.processed', { processed: totals.processed, total: totals.total })} · {percent}%
-            {:else}
-              {t('statusDock.processedUnknown', { processed: totals.processed })}
-            {/if}
-            {#if totals.bytes > 0} · {formatBytes(totals.bytes)}{/if}
-            {#if totals.failed > 0} · {t('statusDock.failedCount', { count: totals.failed })}{/if}
-          </span>
-        </div>
-        <div
-          class="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-muted"
-          role="progressbar"
-          aria-valuemin="0"
-          aria-valuemax="100"
-          aria-valuenow={percent ?? undefined}
-          aria-valuetext={percent !== null ? `${percent}%` : t('statusDock.enumerating')}
-        >
-          {#if percent !== null}
-            <div class="h-full rounded-full bg-primary transition-[width] duration-300" style={`width:${percent}%`}></div>
-          {:else}
-            <div class="h-full w-1/3 animate-pulse rounded-full bg-primary/60"></div>
-          {/if}
-        </div>
+      <span class="hidden truncate text-foreground/90 sm:inline">{t(phaseKey)}</span>
+      <span class="hidden shrink-0 tabular-nums sm:inline">
+        {#if totals.total > 0 && !totals.unknown}
+          {t('statusDock.processed', { processed: totals.processed, total: totals.total })} · {percent}%
+        {:else}
+          {t('statusDock.processedUnknown', { processed: totals.processed })}
+        {/if}
+      </span>
+      <span class="shrink-0 tabular-nums sm:hidden">
+        {#if percent !== null}{percent}%{:else}{totals.processed}{/if}
+      </span>
+      <div
+        class="hidden h-1 w-16 shrink-0 overflow-hidden rounded-full bg-muted sm:block md:w-24"
+        role="progressbar"
+        aria-valuemin="0"
+        aria-valuemax="100"
+        aria-valuenow={percent ?? undefined}
+        aria-valuetext={percent !== null ? `${percent}%` : t('statusDock.enumerating')}
+      >
+        {#if percent !== null}
+          <div class="h-full rounded-full bg-primary transition-[width] duration-300" style={`width:${percent}%`}></div>
+        {:else}
+          <div class="h-full w-1/3 animate-pulse rounded-full bg-primary/60"></div>
+        {/if}
       </div>
+      {#if totals.bytes > 0}
+        <span class="hidden shrink-0 tabular-nums text-muted-foreground lg:inline">{formatBytes(totals.bytes)}</span>
+      {/if}
+      {#if totals.failed > 0}
+        <span class="hidden shrink-0 text-amber-700 dark:text-amber-400 md:inline">
+          {t('statusDock.failedCount', { count: totals.failed })}
+        </span>
+      {/if}
       {#if active.length > 0}
         <button
           type="button"
-          class="inline-flex h-8 shrink-0 items-center gap-1 rounded-md border border-border bg-background px-2 text-xs text-foreground hover:bg-muted"
+          class="inline-flex h-6 shrink-0 items-center gap-1 rounded px-1.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
           aria-expanded={expanded}
           aria-controls="status-dock-details"
+          aria-label={expanded ? t('statusDock.collapse') : t('statusDock.expand')}
+          title={expanded ? t('statusDock.collapse') : t('statusDock.expand')}
           onclick={() => (expanded = !expanded)}
         >
           {#if expanded}
             <ChevronDown class="size-3.5" aria-hidden="true" />
-            <span class="hidden sm:inline">{t('statusDock.collapse')}</span>
+            <span class="hidden lg:inline">{t('statusDock.collapse')}</span>
           {:else}
             <ChevronUp class="size-3.5" aria-hidden="true" />
-            <span class="hidden sm:inline">{t('statusDock.expand')}</span>
+            <span class="hidden lg:inline">{t('statusDock.expand')}</span>
           {/if}
         </button>
       {:else if flashDone}
         <button
           type="button"
-          class="inline-flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
+          class="inline-flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
           aria-label={t('statusDock.dismiss')}
+          title={t('statusDock.dismiss')}
           onclick={() => {
             flashDone = false;
             expanded = false;
@@ -351,9 +424,14 @@
             flashTimer = null;
           }}
         >
-          <X class="size-4" aria-hidden="true" />
+          <X class="size-3.5" aria-hidden="true" />
         </button>
       {/if}
     </div>
-  </div>
-{/if}
+  {:else if workersPaused}
+    <span class="flex shrink-0 items-center gap-1 text-warning-fg">
+      <Pause class="size-3.5" aria-hidden="true" />
+      <span class="hidden sm:inline">{t('sidebar.workersPaused')}</span>
+    </span>
+  {/if}
+</footer>

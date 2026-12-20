@@ -139,21 +139,25 @@
     <div class="flex h-dvh w-full items-center justify-center gap-2 bg-background text-xs text-muted-foreground" role="status" aria-hidden="true">
       <LoaderCircle class="size-4 animate-spin" /> {t('common.loading')}
     </div>
-  {:else if isMain}
-    <MainPage />
-  {:else if isSearch}
-    <SearchPage />
-  {:else if isCompose}
-    <ComposePage />
-  {:else if isSettings}
-    <SettingsPage />
-  {:else if isNotFound}
-    <NotFoundPage />
+  {:else}
+    <div class="flex h-dvh w-full flex-col overflow-hidden bg-background text-foreground">
+      <div class="min-h-0 flex-1 overflow-hidden">
+        {#if isMain}
+          <MainPage />
+        {:else if isSearch}
+          <SearchPage />
+        {:else if isCompose}
+          <ComposePage />
+        {:else if isSettings}
+          <SettingsPage />
+        {:else if isNotFound}
+          <NotFoundPage />
+        {/if}
+      </div>
+      <StatusDock />
+    </div>
   {/if}
 
-  {#if bootstrapped && app.session.authenticated && !isPublic && !app.session.needsSetup}
-    <StatusDock />
-  {/if}
   <FreshAuthDialog />
   <ToastHost />
 </Tooltip.Provider>

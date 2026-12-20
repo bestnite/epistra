@@ -1069,8 +1069,6 @@
       onlogout={logout}
       onresumeWorkers={resumeWorkers}
       oncollapse={toggleCollapse}
-      onrefresh={manualRefresh}
-      syncing={syncBusy}
     />
   {/if}
 
@@ -1098,8 +1096,6 @@
           onsettings={() => openSettings()}
           onlogout={logout}
           onresumeWorkers={resumeWorkers}
-          onrefresh={manualRefresh}
-          syncing={syncBusy}
         />
       </div>
     </div>

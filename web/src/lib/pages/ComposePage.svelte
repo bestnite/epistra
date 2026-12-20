@@ -1752,7 +1752,7 @@
 
 <svelte:head><title>{t('compose.titleNew')} · {t('common.appName')}</title></svelte:head>
 
-<div class="flex h-dvh w-full flex-col overflow-hidden bg-background text-foreground">
+<div class="flex h-full w-full flex-col overflow-hidden bg-background text-foreground">
   <!-- Top bar -->
   <header class="shrink-0 border-b border-border bg-background">
     <div class="mx-auto flex w-full max-w-5xl flex-wrap items-center gap-2 px-2.5 py-2 md:px-4">
