@@ -169,7 +169,7 @@
           {@const unread = mailboxUnread(m)}
           <IconButton
             label={t('sidebar.selectMailbox', { name: m.name })}
-            active={mailboxId === m.id && !folderId}
+            active={mailboxId === m.id}
             onclick={() => onmailbox(m)}
             className="rail-btn"
           >
@@ -179,16 +179,6 @@
               <span class={cn('rail-state-dot', m.state === 'error' && 'error')} aria-hidden="true"></span>
             {/if}
           </IconButton>
-          {#if mailboxId === m.id}
-            {#each sortedFolders(m) as f (f.id)}
-              {@const FIcon = folderIcon(f.role)}
-              {@const countText = folderCountText(f)}
-              <IconButton label={folderName(f)} active={folderSelected(m, f)} onclick={() => onfolder(m, f)} className="rail-btn">
-                <FIcon class="size-4" aria-hidden="true" />
-                {#if countText}<span class="rail-badge">{badgeCount(Number(countText))}</span>{/if}
-              </IconButton>
-            {/each}
-          {/if}
         {/each}
       {/if}
       {#if pending || workersPaused}
