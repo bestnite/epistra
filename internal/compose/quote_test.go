@@ -449,7 +449,8 @@ func TestCreateFromMessageNewAndErrors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d.MailboxID != "mb2" || !d.SignatureAuto || d.BodyHTML != "<p>Sig</p>" || d.Subject != "" {
+	wantSig := `<div data-mail-signature="auto" class="mail-signature-block"><p>Sig</p></div>`
+	if d.MailboxID != "mb2" || !d.SignatureAuto || d.BodyHTML != wantSig || d.Subject != "" {
 		t.Fatalf("new draft = %+v", d)
 	}
 	// Explicit mailbox overrides default.

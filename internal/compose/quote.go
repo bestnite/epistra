@@ -183,31 +183,8 @@ func (s *Service) CreateFromMessage(ctx context.Context, mailboxID, messageID, a
 		cleanup()
 		return nil, sErr
 	}
-
-	var bodyHTML, bodyText string
-	var inlineIDs []string
-	if mode == ModeRich {
-		if sigContent != "" && quoteHTML != "" {
-			bodyHTML = strings.TrimRight(sigContent, "\n") + "\n" + quoteHTML
-		} else if sigContent != "" {
-			bodyHTML = sigContent
-		} else {
-			bodyHTML = quoteHTML
-		}
-		inlineIDs = append(inlineIDs, sigInlines...)
-		inlineIDs = append(inlineIDs, quoteInlines...)
-		inlineIDs = dedupeStrings(inlineIDs)
-	} else {
-		switch {
-		case sigContent != "" && quoteText != "":
-			bodyText = sigContent + "\n\n" + quoteText
-		case sigContent != "":
-			bodyText = sigContent
-		case quoteText != "":
-			bodyText = quoteText
-		}
-	}
-
+	bodyHTML, bodyText := composeBodyWithSignature(mode, "", "", sigContent, quoteHTML, quoteText)
+	inlineIDs := dedupeStrings(append(append([]string{}, sigInlines...), quoteInlines...))
 	in := DraftInput{
 		MailboxID:       mailboxID,
 		Mode:            mode,
@@ -462,7 +439,42 @@ func (s *Service) signatureForInsertion(ctx context.Context, mailboxID, draftID,
 	if strings.TrimSpace(out) == "" {
 		return "", nil, created, false, nil
 	}
+	out = `<div data-mail-signature="auto" class="mail-signature-block">` + out + `</div>`
 	return out, dedupeStrings(newIDs), created, true, nil
+}
+
+// composeBodyWithSignature is the single body assembly rule shared by new
+// drafts and message-prefilled drafts. Sections stay in document order:
+// authored body, automatic signature, quoted content. Rich sections are
+// separated by a newline and plain-text sections by a blank line. Caller HTML
+// in plain mode is left untouched so validation still rejects it.
+func composeBodyWithSignature(mode, bodyHTML, bodyText, sigContent, quoteHTML, quoteText string) (string, string) {
+	if mode == ModePlain {
+		out := bodyText
+		for _, next := range []string{sigContent, quoteText} {
+			if next == "" {
+				continue
+			}
+			if out == "" {
+				out = next
+			} else {
+				out = strings.TrimRight(out, "\n") + "\n\n" + next
+			}
+		}
+		return bodyHTML, out
+	}
+	out := bodyHTML
+	for _, next := range []string{sigContent, quoteHTML} {
+		if next == "" {
+			continue
+		}
+		if out == "" {
+			out = next
+		} else {
+			out = strings.TrimRight(out, "\n") + "\n" + next
+		}
+	}
+	return out, bodyText
 }
 
 // Quoting -------------------------------------------------------------------

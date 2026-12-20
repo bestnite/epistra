@@ -58,11 +58,41 @@ func (s *Service) CreateDraft(ctx context.Context, in DraftInput) (*domain.Draft
 	}
 	now := s.currentTime()
 	id := domain.NewID("dr")
+	mode := strings.ToLower(strings.TrimSpace(in.Mode))
+	if mode == "" && !in.UnsubscribeDraft {
+		resolved, dere := s.defaultMode(ctx, mailboxID)
+		if dere != nil {
+			return nil, dere
+		}
+		mode = resolved
+	}
+	var created []*domain.Upload
+	cleanup := func() {
+		s.cleanupUploads(context.WithoutCancel(ctx), created)
+	}
+	if !in.UnsubscribeDraft && (mode == ModeRich || mode == ModePlain) {
+		budgetBytes, _, berr := s.uploadBudgetBytes(ctx, mailboxID)
+		if berr != nil {
+			return nil, berr
+		}
+		sigContent, sigInlines, sigUploads, auto, serr := s.signatureForInsertion(ctx, mailboxID, id, mode, budgetBytes, now)
+		created = append(created, sigUploads...)
+		if serr != nil {
+			cleanup()
+			return nil, serr
+		}
+		in.BodyHTML, in.BodyText = composeBodyWithSignature(mode, in.BodyHTML, in.BodyText, sigContent, "", "")
+		in.InlineUploadIDs = dedupeStrings(append(append([]string{}, sigInlines...), in.InlineUploadIDs...))
+		in.SignatureAuto = auto
+		in.Mode = mode
+	}
 	d, err := s.buildDraft(ctx, mailboxID, id, 1, StatusDraft, now, now, nil, in, false)
 	if err != nil {
+		cleanup()
 		return nil, err
 	}
 	if err := s.store.Drafts().CreateDraft(ctx, d); err != nil {
+		cleanup()
 		return nil, err
 	}
 	return d, nil
@@ -291,6 +321,146 @@ func (s *Service) UpdateDraft(ctx context.Context, id string, expectedVersion in
 		return nil, err
 	}
 	return updated, nil
+}
+
+// DraftPatch describes a partial draft update. Nil fields keep the stored
+// value; a pointer to an empty string, empty slice or false clears or flips
+// that field explicitly. Mailbox changes go through MoveDraft.
+type DraftPatch struct {
+	Mode             *string           `json:"mode,omitempty"`
+	Subject          *string           `json:"subject,omitempty"`
+	To               *[]domain.Address `json:"to,omitempty"`
+	Cc               *[]domain.Address `json:"cc,omitempty"`
+	Bcc              *[]domain.Address `json:"bcc,omitempty"`
+	FromName         *string           `json:"fromName,omitempty"`
+	FromEmail        *string           `json:"fromEmail,omitempty"`
+	ReplyTo          *string           `json:"replyTo,omitempty"`
+	Priority         *string           `json:"priority,omitempty"`
+	RequestReceipt   *bool             `json:"requestReceipt,omitempty"`
+	InReplyTo        *string           `json:"inReplyTo,omitempty"`
+	References       *string           `json:"references,omitempty"`
+	BodyHTML         *string           `json:"bodyHtml,omitempty"`
+	BodyText         *string           `json:"bodyText,omitempty"`
+	QuoteHTML        *string           `json:"quoteHtml,omitempty"`
+	QuoteText        *string           `json:"quoteText,omitempty"`
+	InlineUploadIDs  *[]string         `json:"inlineUploadIds,omitempty"`
+	AttachmentIDs    *[]string         `json:"attachmentIds,omitempty"`
+	SignatureAuto    *bool             `json:"signatureAuto,omitempty"`
+	UnsubscribeDraft *bool             `json:"unsubscribeDraft,omitempty"`
+}
+
+func (p DraftPatch) apply(cur *domain.Draft) DraftInput {
+	in := DraftInput{
+		MailboxID:        cur.MailboxID,
+		Mode:             cur.Mode,
+		Subject:          cur.Subject,
+		To:               append([]domain.Address(nil), cur.To...),
+		Cc:               append([]domain.Address(nil), cur.Cc...),
+		Bcc:              append([]domain.Address(nil), cur.Bcc...),
+		FromName:         cur.FromName,
+		FromEmail:        cur.FromEmail,
+		ReplyTo:          cur.ReplyTo,
+		Priority:         cur.Priority,
+		RequestReceipt:   cur.RequestReceipt,
+		InReplyTo:        cur.InReplyTo,
+		References:       cur.References,
+		BodyHTML:         cur.BodyHTML,
+		BodyText:         cur.BodyText,
+		QuoteHTML:        cur.QuoteHTML,
+		QuoteText:        cur.QuoteText,
+		InlineUploadIDs:  append([]string(nil), cur.InlineUploadIDs...),
+		AttachmentIDs:    append([]string(nil), cur.AttachmentIDs...),
+		SignatureAuto:    cur.SignatureAuto,
+		UnsubscribeDraft: cur.UnsubscribeDraft,
+	}
+	if p.Mode != nil {
+		in.Mode = *p.Mode
+	}
+	if p.Subject != nil {
+		in.Subject = *p.Subject
+	}
+	if p.To != nil {
+		in.To = append([]domain.Address(nil), (*p.To)...)
+	}
+	if p.Cc != nil {
+		in.Cc = append([]domain.Address(nil), (*p.Cc)...)
+	}
+	if p.Bcc != nil {
+		in.Bcc = append([]domain.Address(nil), (*p.Bcc)...)
+	}
+	if p.FromName != nil {
+		in.FromName = *p.FromName
+	}
+	if p.FromEmail != nil {
+		in.FromEmail = *p.FromEmail
+	}
+	if p.ReplyTo != nil {
+		in.ReplyTo = *p.ReplyTo
+	}
+	if p.Priority != nil {
+		in.Priority = *p.Priority
+	}
+	if p.RequestReceipt != nil {
+		in.RequestReceipt = *p.RequestReceipt
+	}
+	if p.InReplyTo != nil {
+		in.InReplyTo = *p.InReplyTo
+	}
+	if p.References != nil {
+		in.References = *p.References
+	}
+	if p.BodyHTML != nil {
+		in.BodyHTML = *p.BodyHTML
+	}
+	if p.BodyText != nil {
+		in.BodyText = *p.BodyText
+	}
+	if p.QuoteHTML != nil {
+		in.QuoteHTML = *p.QuoteHTML
+	}
+	if p.QuoteText != nil {
+		in.QuoteText = *p.QuoteText
+	}
+	if p.InlineUploadIDs != nil {
+		in.InlineUploadIDs = append([]string(nil), (*p.InlineUploadIDs)...)
+	}
+	if p.AttachmentIDs != nil {
+		in.AttachmentIDs = append([]string(nil), (*p.AttachmentIDs)...)
+	}
+	if p.SignatureAuto != nil {
+		in.SignatureAuto = *p.SignatureAuto
+	}
+	if p.UnsubscribeDraft != nil {
+		in.UnsubscribeDraft = *p.UnsubscribeDraft
+	}
+	return in
+}
+
+// PatchDraft merges a partial update onto the stored draft and saves it
+// through UpdateDraft, preserving optimistic concurrency and the single
+// validation path. Omitted fields keep their stored values.
+func (s *Service) PatchDraft(ctx context.Context, id string, expectedVersion int64, patch DraftPatch) (*domain.Draft, error) {
+	if err := s.requireStore(); err != nil {
+		return nil, err
+	}
+	draftID := strings.TrimSpace(id)
+	cur, err := s.store.Drafts().GetDraft(ctx, draftID)
+	if err != nil {
+		if errors.Is(err, domain.ErrNotFound) {
+			return nil, fmt.Errorf("draft: %w", domain.ErrNotFound)
+		}
+		return nil, err
+	}
+	if cur.Status != StatusDraft {
+		return nil, &DraftConflictError{Current: cur, Reason: "draft is not editable"}
+	}
+	if expectedVersion <= 0 {
+		return nil, &domain.ValidationError{Fields: []domain.FieldError{{Field: "expectedVersion", Message: "must be a positive version"}}}
+	}
+	if cur.Version != expectedVersion {
+		return nil, &DraftConflictError{Current: cur, Reason: "version_mismatch"}
+	}
+	return s.UpdateDraft(ctx, draftID, expectedVersion, patch.apply(cur))
 }
 
 // MoveDraft transfers a stored draft to another sending mailbox. Mailbox

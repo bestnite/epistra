@@ -523,65 +523,17 @@
     draftRetired = '';
     ready = false;
     busyText = t('compose.creatingDraft');
-    clearAttemptWatch();
-    sending = false;
-    sendRetrying = false;
-    sendResult = { open: false, attempt: null };
-    sendError = null;
     try {
       const resp = await api.drafts.create({ mailboxId: chosen, mode: defaultMode });
       const raw = unwrapDraft(resp);
       if (!raw) throw new Error('draft');
       const d = normalizedDraft(raw);
-      draft = d;
-      activeDraftId = d.id;
-      version = d.version;
-      mode = d.mode || defaultMode;
-      fromName = '';
-      fromEmail = '';
-      priority = 'normal';
-      requestReceipt = false;
-      to = [];
-      cc = [];
-      bcc = [];
-      showBcc = false;
-      replyTo = '';
-      subject = '';
-      bodyHtml = '';
-      bodyText = '';
-      uploads = [];
-      inlineUploadIds = [];
-      attachmentIds = [];
-      imageUrls = {};
-      inlineAlts = {};
-      signatureAuto = false;
-      signatureBaseline = null;
-      signatureOriginal = '';
-      signatureOriginalText = '';
-      loading = false;
       lastUrlDraftId = d.id;
       router.navigate(`/compose?id=${encodeURIComponent(d.id)}`, { replace: true });
-      await tick();
-      await tick();
-      const sig = await fetchSignature(chosen);
-      signatureSenderId = chosen;
-      signatureOriginal = sig.html || '';
-      signatureOriginalText = sig.text || '';
-      if (mode === 'rich') {
-        if (sig.html && richEditor) {
-          const baseline = richEditor.insertSignature(sig.html, false);
-          signatureBaseline = baseline;
-          signatureAuto = Boolean(baseline);
-        }
-      } else if (sig.text) {
-        bodyText = sig.text;
-        signatureAuto = true;
-        signatureOriginalText = sig.text;
-      }
-      await tick();
-      lastSnapshot = snapshotValue();
-      dirty = false;
-      ready = true;
+      // The server inserts the effective signature and snapshots its inline
+      // images. Load the persisted draft with its upload metadata instead of
+      // rebuilding that state here.
+      await loadDraft(d.id);
     } catch (err) {
       loading = false;
       loadError = t('compose.createDraftError', { reason: localizeError(err) });

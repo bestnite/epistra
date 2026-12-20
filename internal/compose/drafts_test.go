@@ -62,6 +62,142 @@ func TestCreateAndGetDraft(t *testing.T) {
 	}
 }
 
+func TestCreateDraftInsertsSignatureOnce(t *testing.T) {
+	env := newTestEnv(t)
+	env.addMailbox(t, "mb1", "me@example.org", "Me", domain.ProviderGmail)
+	ctx := context.Background()
+
+	logo := uploadBytes(t, env, GlobalMailbox, makePNG(t, 2, 2), "logo.png", "image/png", true)
+	env.settings.setGlobal(t, settings.KeySignature, map[string]any{
+		"html":            `<p>Signature <img data-upload-id="` + logo.ID + `" alt="Logo"></p>`,
+		"text":            "Plain Signature",
+		"inlineUploadIds": []string{logo.ID},
+	})
+
+	d, err := env.svc.CreateDraft(ctx, DraftInput{
+		MailboxID: "mb1",
+		Subject:   "hello",
+		To:        []domain.Address{{Email: "alice@example.com"}},
+		BodyHTML:  "<p>Authored body</p>",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !d.SignatureAuto {
+		t.Fatal("SignatureAuto should be true")
+	}
+	if strings.Count(d.BodyHTML, "Signature") != 1 {
+		t.Fatalf("signature not inserted once: %s", d.BodyHTML)
+	}
+	if strings.Index(d.BodyHTML, "Authored body") > strings.Index(d.BodyHTML, "Signature") {
+		t.Fatalf("signature must follow authored content: %s", d.BodyHTML)
+	}
+	if !strings.HasPrefix(d.BodyHTML, "<p>Authored body</p>\n<div data-mail-signature=\"auto\" class=\"mail-signature-block\">") {
+		t.Fatalf("body/signature wrapper = %s", d.BodyHTML)
+	}
+	if len(d.InlineUploadIDs) != 1 || d.InlineUploadIDs[0] == logo.ID {
+		t.Fatalf("signature image not snapshotted: %+v", d.InlineUploadIDs)
+	}
+	snap, err := env.svc.UploadInfo(ctx, d.InlineUploadIDs[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.MailboxID != "mb1" || snap.DraftID != d.ID || !snap.Inline {
+		t.Fatalf("snapshot upload = %+v", snap)
+	}
+
+	// Blank new drafts receive the signature as their initial body.
+	blank, err := env.svc.CreateDraft(ctx, DraftInput{MailboxID: "mb1", Mode: ModeRich})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !blank.SignatureAuto || !strings.Contains(blank.BodyHTML, "Signature") || len(blank.InlineUploadIDs) != 1 {
+		t.Fatalf("blank draft signature = %+v", blank)
+	}
+
+	env.settings.setGlobal(t, settings.KeySignature, map[string]any{
+		"html":            "<p>HTML Sig</p>",
+		"text":            "Plain Sig",
+		"inlineUploadIds": []string{},
+	})
+	plain, err := env.svc.CreateDraft(ctx, DraftInput{MailboxID: "mb1", Mode: ModePlain, BodyText: "plain body"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !plain.SignatureAuto || plain.BodyHTML != "" || plain.BodyText != "plain body\n\nPlain Sig" {
+		t.Fatalf("plain signature = %+v", plain)
+	}
+}
+
+func TestPatchDraftMergesFieldsAndPreservesOthers(t *testing.T) {
+	env := newTestEnv(t)
+	env.addMailbox(t, "mb1", "me@example.org", "Me", domain.ProviderGmail)
+	ctx := context.Background()
+	env.settings.setGlobal(t, settings.KeySignature, map[string]any{"html": "<p>Sig</p>", "text": "Sig", "inlineUploadIds": []string{}})
+
+	d, err := env.svc.CreateDraft(ctx, DraftInput{
+		MailboxID: "mb1",
+		Mode:      ModeRich,
+		Subject:   "original",
+		To:        []domain.Address{{Email: "alice@example.com"}},
+		Cc:        []domain.Address{{Email: "bob@example.com"}},
+		Priority:  "high",
+		BodyHTML:  "<p>hello</p>",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	originalBody := d.BodyHTML
+
+	subject := "updated"
+	patched, err := env.svc.PatchDraft(ctx, d.ID, 1, DraftPatch{Subject: &subject})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if patched.Version != 2 || patched.Subject != "updated" {
+		t.Fatalf("patched = %+v", patched)
+	}
+	if patched.Mode != ModeRich || patched.BodyHTML != originalBody || !patched.SignatureAuto ||
+		len(patched.To) != 1 || patched.To[0].Email != "alice@example.com" ||
+		len(patched.Cc) != 1 || patched.Cc[0].Email != "bob@example.com" || patched.Priority != "high" {
+		t.Fatalf("patch did not preserve untouched fields: %+v", patched)
+	}
+
+	empty := ""
+	noRecipients := []domain.Address{}
+	receipt := true
+	cleared, err := env.svc.PatchDraft(ctx, d.ID, 2, DraftPatch{Subject: &empty, To: &noRecipients, RequestReceipt: &receipt})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cleared.Version != 3 || cleared.Subject != "" || len(cleared.To) != 0 || !cleared.RequestReceipt ||
+		cleared.BodyHTML != originalBody || len(cleared.Cc) != 1 {
+		t.Fatalf("cleared patch = %+v", cleared)
+	}
+
+	// Stale patch returns the latest draft without mutating it.
+	_, err = env.svc.PatchDraft(ctx, d.ID, 2, DraftPatch{Subject: &subject})
+	var conflict *DraftConflictError
+	if !errors.As(err, &conflict) || conflict.Current == nil || conflict.Current.Version != 3 {
+		t.Fatalf("stale patch err = %v", err)
+	}
+	after, _, err := env.svc.GetDraft(ctx, d.ID)
+	if err != nil || after.Version != 3 || after.Subject != "" {
+		t.Fatalf("stale patch mutated draft: %+v err=%v", after, err)
+	}
+
+	// Validation failures leave the stored draft unchanged.
+	badEmail := "bad address"
+	_, err = env.svc.PatchDraft(ctx, d.ID, 3, DraftPatch{FromEmail: &badEmail})
+	if findFieldError(t, err, "fromEmail") == nil {
+		t.Fatalf("invalid patch err = %v", err)
+	}
+	after, _, err = env.svc.GetDraft(ctx, d.ID)
+	if err != nil || after.Version != 3 {
+		t.Fatalf("invalid patch mutated draft: %+v err=%v", after, err)
+	}
+}
+
 func TestCreateDraftValidationAggregates(t *testing.T) {
 	env := newTestEnv(t)
 	env.addMailbox(t, "mb1", "me@example.org", "Me", domain.ProviderGmail)

@@ -376,6 +376,33 @@ function applyMockConditions(rows, conditions, matchAny) {
 function publicDraft(d) {
   return clone(d);
 }
+function applyMockSignature(mailboxId, mode, bodyHtml, bodyText) {
+  const sig = settingsValue(mailboxId, 'compose.signature') || {};
+  const inline = Array.isArray(sig.inlineUploadIds) ? [...sig.inlineUploadIds] : [];
+  if (mode === 'plain') {
+    const text = typeof sig.text === 'string' && sig.text.trim()
+      ? sig.text.replace(/\n+$/, '')
+      : stripHtml(sig.html || '').trim();
+    if (!text) return { bodyHtml, bodyText, inlineUploadIds: [], signatureAuto: false };
+    return {
+      bodyHtml,
+      bodyText: bodyText ? `${bodyText.replace(/\n+$/, '')}\n\n${text}` : text,
+      inlineUploadIds: [],
+      signatureAuto: true
+    };
+  }
+  const html = typeof sig.html === 'string' && sig.html.trim()
+    ? sig.html
+    : (sig.text ? `<p>${escapeHtml(sig.text)}</p>` : '');
+  if (!html.trim()) return { bodyHtml, bodyText, inlineUploadIds: [], signatureAuto: false };
+  const wrapped = `<div data-mail-signature="auto" class="mail-signature-block">${html}</div>`;
+  return {
+    bodyHtml: bodyHtml ? `${bodyHtml.replace(/\n+$/, '')}\n${wrapped}` : wrapped,
+    bodyText,
+    inlineUploadIds: inline,
+    signatureAuto: true
+  };
+}
 function uploadsForDraft(draftId) {
   return [...state.uploads.values()].filter((u) => u.draftId === draftId).map((u) => { const { data, ...meta } = u; return meta; });
 }
@@ -850,15 +877,19 @@ async function handleApi(req, res, url) {
   if (p === '/api/drafts' && method === 'POST') {
     const mailboxId = jsonBody.mailboxId || state.mailboxes[0]?.id || 'mb-personal';
     if (!mailboxKnown(mailboxId)) return sendError(res, 422, 'validation_failed', 'Mailbox does not exist', { errors: [{ field: 'mailboxId', message: 'mailbox does not exist' }] });
+    const mode = jsonBody.mode === 'plain' ? 'plain' : 'rich';
+    const sig = jsonBody.unsubscribeDraft
+      ? { bodyHtml: jsonBody.bodyHtml || '', bodyText: jsonBody.bodyText || '', inlineUploadIds: jsonBody.inlineUploadIds || [], signatureAuto: Boolean(jsonBody.signatureAuto) }
+      : applyMockSignature(mailboxId, mode, jsonBody.bodyHtml || '', jsonBody.bodyText || '');
     const d = {
-      id: uid('draft'), mailboxId, version: 1, mode: jsonBody.mode === 'plain' ? 'plain' : 'rich',
+      id: uid('draft'), mailboxId, version: 1, mode,
       subject: jsonBody.subject || '', to: jsonBody.to || [], cc: jsonBody.cc || [], bcc: jsonBody.bcc || [],
       fromName: jsonBody.fromName || '', fromEmail: jsonBody.fromEmail || '',
-      replyTo: jsonBody.replyTo || '', bodyHtml: jsonBody.bodyHtml || '', bodyText: jsonBody.bodyText || '',
+      replyTo: jsonBody.replyTo || '', bodyHtml: sig.bodyHtml || '', bodyText: sig.bodyText || '',
       priority: jsonBody.priority || '', requestReceipt: Boolean(jsonBody.requestReceipt),
       quoteHtml: jsonBody.quoteHtml || '', quoteText: jsonBody.quoteText || '', inReplyTo: jsonBody.inReplyTo || undefined,
-      references: jsonBody.references || undefined, inlineUploadIds: jsonBody.inlineUploadIds || [], attachmentIds: jsonBody.attachmentIds || [],
-      status: 'draft', signatureAuto: Boolean(jsonBody.signatureAuto), unsubscribeDraft: Boolean(jsonBody.unsubscribeDraft),
+      references: jsonBody.references || undefined, inlineUploadIds: sig.inlineUploadIds || [], attachmentIds: jsonBody.attachmentIds || [],
+      status: 'draft', signatureAuto: sig.signatureAuto, unsubscribeDraft: Boolean(jsonBody.unsubscribeDraft),
       createdAt: iso(), updatedAt: iso()
     };
     state.drafts.set(d.id, d);

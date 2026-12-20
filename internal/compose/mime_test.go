@@ -381,10 +381,10 @@ func TestMIMEPlainOnlyAndUnsubscribeUnsigned(t *testing.T) {
 	env := newTestEnv(t)
 	mb := env.addMailbox(t, "mb1", "me@example.org", "Me", domain.ProviderGmail)
 	ctx := context.Background()
-	env.settings.setGlobal(t, settings.KeySignature, map[string]any{"html": "<p>SHOULD NOT APPEAR</p>", "text": "SHOULD NOT APPEAR", "inlineUploadIds": []string{}})
+	env.settings.setGlobal(t, settings.KeySignature, map[string]any{"html": "<p>HTML SIG</p>", "text": "Plain SIG", "inlineUploadIds": []string{}})
 
-	// Plain draft with no attachment is a single text/plain part, even if HTML
-	// was injected into the stored row.
+	// Plain draft with no attachment is a single text/plain part; the automatic
+	// signature is inserted as plain text, never HTML.
 	d, err := env.svc.CreateDraft(ctx, DraftInput{
 		MailboxID: "mb1",
 		Mode:      ModePlain,
@@ -406,12 +406,12 @@ func TestMIMEPlainOnlyAndUnsubscribeUnsigned(t *testing.T) {
 	if len(root.children) != 0 {
 		t.Fatalf("plain message has nested parts")
 	}
-	wantBody := "line one\n> quoted line\nline three"
+	wantBody := "line one\n> quoted line\nline three\n\nPlain SIG"
 	if got := strings.TrimSuffix(normalizeNewlines(string(root.decodedBody)), "\n"); got != wantBody {
 		t.Fatalf("plain body = %q, want %q", got, wantBody)
 	}
-	if strings.Contains(string(built.frozen.Raw), "SHOULD NOT APPEAR") || strings.Contains(string(built.frozen.Raw), "text/html") {
-		t.Fatal("plain message received signature or HTML")
+	if strings.Contains(string(built.frozen.Raw), "HTML SIG") || strings.Contains(string(built.frozen.Raw), "text/html") {
+		t.Fatal("plain message received HTML signature or HTML")
 	}
 
 	// Plain with ordinary attachment wraps in multipart/mixed.
@@ -434,7 +434,7 @@ func TestMIMEPlainOnlyAndUnsubscribeUnsigned(t *testing.T) {
 	if root2.mediaType != "multipart/mixed" || len(root2.children) != 2 {
 		t.Fatalf("plain+attachment structure = %q children=%d", root2.mediaType, len(root2.children))
 	}
-	if root2.children[0].mediaType != "text/plain" || strings.TrimSuffix(normalizeNewlines(string(root2.children[0].decodedBody)), "\n") != "see attached" {
+	if root2.children[0].mediaType != "text/plain" || strings.TrimSuffix(normalizeNewlines(string(root2.children[0].decodedBody)), "\n") != "see attached\n\nPlain SIG" {
 		t.Fatalf("plain mixed text part wrong")
 	}
 	if root2.children[1].mediaType != "text/plain" || string(root2.children[1].decodedBody) != "plain attachment" {
@@ -458,7 +458,7 @@ func TestMIMEPlainOnlyAndUnsubscribeUnsigned(t *testing.T) {
 	if rootU.mediaType != "text/plain" || strings.TrimSuffix(normalizeNewlines(string(rootU.decodedBody)), "\n") != "unsubscribe" {
 		t.Fatalf("unsubscribe mime = %q %q", rootU.mediaType, rootU.decodedBody)
 	}
-	if strings.Contains(string(builtU.frozen.Raw), "SHOULD NOT APPEAR") {
+	if strings.Contains(string(builtU.frozen.Raw), "Plain SIG") || strings.Contains(string(builtU.frozen.Raw), "HTML SIG") {
 		t.Fatal("unsubscribe draft was signed")
 	}
 }
