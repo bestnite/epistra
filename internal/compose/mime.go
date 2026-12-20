@@ -22,10 +22,10 @@ import (
 // Conservative provider encoded-message limits checked before recording a
 // pending attempt. Gmail accepts a 25 MiB raw RFC 5322 message; Graph raw
 // submission is bounded to a 4 MiB request, so compose conservatively caps the
-// raw message at 3.5 MiB; IMAP/SMTP defaults to 25 MiB.
+// raw message at 3 MiB (4 MiB base64 request limit); IMAP/SMTP defaults to 25 MiB.
 const (
 	GmailMaxRawBytes   int64 = 25 * 1024 * 1024
-	GraphMaxRawBytes   int64 = 7 * 512 * 1024 // 3.5 MiB
+	GraphMaxRawBytes   int64 = 3 * 1024 * 1024 // 3 MiB raw (4 MiB base64 request limit)
 	DefaultMaxRawBytes int64 = 25 * 1024 * 1024
 )
 

@@ -1,0 +1,534 @@
+// Package factory constructs mail provider adapters for a mailbox after
+// decrypting its stored credential. OAuth access tokens are refreshed
+// single-flight per mailbox and persisted immediately.
+package factory
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"mail/internal/bootstrap"
+	"mail/internal/crypto"
+	"mail/internal/domain"
+	"mail/internal/mail/gmail"
+	"mail/internal/mail/graph"
+	"mail/internal/mail/imap"
+	"mail/internal/mail/oauth"
+	"mail/internal/outbound"
+)
+
+const (
+	defaultTimeout = 20 * time.Second
+	defaultSkew    = 60 * time.Second
+	maxTokenBody   = 1 << 20
+	reauthMessage  = "reauthorization required"
+)
+
+// ErrReauthorizationRequired indicates that the stored refresh token was
+// rejected and the mailbox needs a fresh OAuth authorization.
+var ErrReauthorizationRequired = oauth.ErrReauthorizationRequired
+
+// Deps configures a Factory. The base URL and HTTP client fields are optional
+// test overrides; zero values use the production endpoints and outbound
+// policy clients.
+type Deps struct {
+	Store     domain.Store
+	Cipher    *crypto.Cipher
+	Bootstrap *bootstrap.Store
+	Policy    *outbound.Policy
+	Timeout   time.Duration
+
+	GmailBaseURL string
+	GraphBaseURL string
+	OAuthBaseURL string
+	// GmailTokenURL and GraphTokenURL override OAuthBaseURL with an exact
+	// token endpoint URL when set.
+	GmailTokenURL string
+	GraphTokenURL string
+
+	HTTPClient       *http.Client
+	TokenHTTPClient  *http.Client
+	Now              func() time.Time
+	TokenRefreshSkew time.Duration
+}
+
+// Factory constructs provider adapters. It is safe for concurrent use.
+type Factory struct {
+	deps Deps
+
+	locksMu      sync.Mutex
+	mailboxLocks map[string]*sync.Mutex
+
+	forceMu      sync.Mutex
+	forceRefresh map[string]bool
+}
+
+// New constructs a Factory with the given dependencies.
+func New(deps Deps) *Factory {
+	return &Factory{
+		deps:         deps,
+		mailboxLocks: make(map[string]*sync.Mutex),
+		forceRefresh: make(map[string]bool),
+	}
+}
+
+func (f *Factory) now() time.Time {
+	if f != nil && f.deps.Now != nil {
+		return f.deps.Now()
+	}
+	return time.Now()
+}
+
+func (f *Factory) skew() time.Duration {
+	if f != nil && f.deps.TokenRefreshSkew > 0 {
+		return f.deps.TokenRefreshSkew
+	}
+	return defaultSkew
+}
+
+func (f *Factory) timeout() time.Duration {
+	if f != nil && f.deps.Timeout > 0 {
+		return f.deps.Timeout
+	}
+	return defaultTimeout
+}
+
+func (f *Factory) mailboxLock(mailboxID string) *sync.Mutex {
+	f.locksMu.Lock()
+	defer f.locksMu.Unlock()
+	if f.mailboxLocks == nil {
+		f.mailboxLocks = make(map[string]*sync.Mutex)
+	}
+	lock := f.mailboxLocks[mailboxID]
+	if lock == nil {
+		lock = &sync.Mutex{}
+		f.mailboxLocks[mailboxID] = lock
+	}
+	return lock
+}
+
+// InvalidateToken forces the next token lookup for mailboxID to refresh the
+// access token even if its recorded expiry has not been reached.
+func (f *Factory) InvalidateToken(mailboxID string) {
+	if f == nil || mailboxID == "" {
+		return
+	}
+	f.forceMu.Lock()
+	if f.forceRefresh == nil {
+		f.forceRefresh = make(map[string]bool)
+	}
+	f.forceRefresh[mailboxID] = true
+	f.forceMu.Unlock()
+}
+
+func (f *Factory) takeForceRefresh(mailboxID string) bool {
+	f.forceMu.Lock()
+	defer f.forceMu.Unlock()
+	if f.forceRefresh[mailboxID] {
+		delete(f.forceRefresh, mailboxID)
+		return true
+	}
+	return false
+}
+
+// ForMailbox decrypts the mailbox credential and returns its provider adapter.
+// It never logs secrets.
+func (f *Factory) ForMailbox(ctx context.Context, mb *domain.Mailbox) (domain.Provider, error) {
+	if f == nil || f.deps.Store == nil {
+		return nil, fmt.Errorf("%w: provider factory is unavailable", domain.ErrUnavailable)
+	}
+	if mb == nil || strings.TrimSpace(mb.ID) == "" {
+		return nil, fmt.Errorf("%w: mailbox is required", domain.ErrInvalid)
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if f.deps.Cipher == nil {
+		return nil, fmt.Errorf("%w: secret encryption is unavailable", domain.ErrUnavailable)
+	}
+	switch mb.Provider {
+	case domain.ProviderIMAP:
+		return f.imapProvider(ctx, mb)
+	case domain.ProviderGmail, domain.ProviderGraph:
+		return f.oauthProvider(ctx, mb)
+	default:
+		return nil, fmt.Errorf("%w: unsupported mailbox provider", domain.ErrUnsupported)
+	}
+}
+
+func (f *Factory) imapProvider(ctx context.Context, mb *domain.Mailbox) (domain.Provider, error) {
+	cred, err := f.deps.Store.Mailboxes().GetCredential(ctx, mb.ID)
+	if err != nil {
+		if errors.Is(err, domain.ErrNotFound) {
+			return nil, fmt.Errorf("%w: mailbox credential not found", domain.ErrNotFound)
+		}
+		return nil, fmt.Errorf("%w: mailbox credential could not be loaded", domain.ErrUnavailable)
+	}
+	if cred == nil || cred.Kind != "imap_smtp" {
+		return nil, fmt.Errorf("%w: mailbox credential type does not match provider", domain.ErrInvalid)
+	}
+	plain, openErr := f.deps.Cipher.Open(cred.Ciphertext, "mailbox-credential:"+mb.ID)
+	if openErr != nil {
+		return nil, fmt.Errorf("%w: mailbox credential could not be decrypted", domain.ErrInvalid)
+	}
+	var secrets domain.IMAPSMTPSecret
+	if err := json.Unmarshal(plain, &secrets); err != nil {
+		return nil, fmt.Errorf("%w: mailbox credential is invalid", domain.ErrInvalid)
+	}
+	prov, err := imap.New(imap.Config{
+		MailboxID: mb.ID,
+		Email:     mb.Email,
+		Config:    mb.Config,
+		Secrets:   secrets,
+		Policy:    f.deps.Policy,
+		Timeout:   f.deps.Timeout,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return prov, nil
+}
+
+func (f *Factory) oauthProvider(ctx context.Context, mb *domain.Mailbox) (domain.Provider, error) {
+	provider := string(mb.Provider)
+	if provider != oauth.ProviderGmail && provider != oauth.ProviderGraph {
+		return nil, fmt.Errorf("%w: unsupported OAuth provider", domain.ErrUnsupported)
+	}
+	if _, _, err := f.clientConfig(provider); err != nil {
+		return nil, err
+	}
+	if _, err := f.ensureFreshToken(ctx, mb.ID, provider); err != nil {
+		return nil, err
+	}
+	tokenSource := func(tctx context.Context) (string, error) {
+		return f.ensureFreshToken(tctx, mb.ID, provider)
+	}
+	client := f.apiHTTPClient(provider)
+	switch mb.Provider {
+	case domain.ProviderGmail:
+		cfg := gmail.Config{
+			MailboxID:   mb.ID,
+			Email:       mb.Email,
+			BaseURL:     f.deps.GmailBaseURL,
+			HTTPClient:  client,
+			TokenSource: tokenSource,
+			Now:         f.deps.Now,
+		}
+		return gmail.New(cfg), nil
+	case domain.ProviderGraph:
+		cfg := graph.Config{
+			MailboxID:   mb.ID,
+			Email:       mb.Email,
+			BaseURL:     f.deps.GraphBaseURL,
+			HTTPClient:  client,
+			TokenSource: tokenSource,
+			Now:         f.deps.Now,
+		}
+		return graph.New(cfg), nil
+	}
+	return nil, fmt.Errorf("%w: unsupported OAuth provider", domain.ErrUnsupported)
+}
+
+func (f *Factory) apiHTTPClient(provider string) *http.Client {
+	if f.deps.HTTPClient != nil {
+		return f.deps.HTTPClient
+	}
+	if f.deps.Policy != nil {
+		return f.deps.Policy.HTTPClient(provider, f.timeout())
+	}
+	return &http.Client{Timeout: f.timeout()}
+}
+
+func (f *Factory) tokenHTTPClient() *http.Client {
+	if f.deps.TokenHTTPClient != nil {
+		return f.deps.TokenHTTPClient
+	}
+	if f.deps.HTTPClient != nil {
+		return f.deps.HTTPClient
+	}
+	if f.deps.Policy != nil {
+		return f.deps.Policy.HTTPClient("oauth", f.timeout())
+	}
+	return &http.Client{Timeout: f.timeout()}
+}
+
+func (f *Factory) clientConfig(provider string) (clientID, clientSecret string, err error) {
+	field := "oauth." + provider
+	if f.deps.Bootstrap == nil {
+		return "", "", domain.NewFieldError(field, "OAuth client configuration is unavailable")
+	}
+	profile, loadErr := f.deps.Bootstrap.Load()
+	if loadErr != nil || profile == nil {
+		return "", "", domain.NewFieldError(field, "OAuth client is not configured")
+	}
+	cfg, ok := profile.OAuth[provider]
+	if !ok || strings.TrimSpace(cfg.ClientID) == "" {
+		return "", "", domain.NewFieldError(field+".clientId", "OAuth client ID is not configured")
+	}
+	if strings.TrimSpace(cfg.ClientSecretCipher) == "" {
+		return "", "", domain.NewFieldError(field+".clientSecret", "OAuth client secret is not configured")
+	}
+	plain, openErr := f.deps.Cipher.Open(cfg.ClientSecretCipher, "profile:oauth-client-secret:"+provider)
+	if openErr != nil || len(plain) == 0 {
+		return "", "", domain.NewFieldError(field+".clientSecret", "OAuth client secret could not be decrypted")
+	}
+	return cfg.ClientID, string(plain), nil
+}
+
+func (f *Factory) tokenEndpoint(provider string) string {
+	var explicit, defaultURL string
+	switch provider {
+	case oauth.ProviderGmail:
+		explicit = f.deps.GmailTokenURL
+		defaultURL = "https://oauth2.googleapis.com/token"
+	case oauth.ProviderGraph:
+		explicit = f.deps.GraphTokenURL
+		defaultURL = "https://login.microsoftonline.com/common/oauth2/v2.0/token"
+	}
+	if strings.TrimSpace(explicit) != "" {
+		return strings.TrimSpace(explicit)
+	}
+	base := strings.TrimRight(strings.TrimSpace(f.deps.OAuthBaseURL), "/")
+	if base == "" {
+		return defaultURL
+	}
+	if strings.HasSuffix(base, "/token") {
+		return base
+	}
+	return base + "/token"
+}
+
+func (f *Factory) loadOAuthCredential(ctx context.Context, mailboxID, provider string) (*domain.Mailbox, domain.OAuthSecret, error) {
+	mb, err := f.deps.Store.Mailboxes().GetMailbox(ctx, mailboxID)
+	if err != nil {
+		if errors.Is(err, domain.ErrNotFound) {
+			return nil, domain.OAuthSecret{}, fmt.Errorf("%w: mailbox not found", domain.ErrNotFound)
+		}
+		return nil, domain.OAuthSecret{}, fmt.Errorf("%w: mailbox could not be loaded", domain.ErrUnavailable)
+	}
+	if mb == nil || string(mb.Provider) != provider {
+		return nil, domain.OAuthSecret{}, fmt.Errorf("%w: mailbox provider does not match credential", domain.ErrInvalid)
+	}
+	cred, err := f.deps.Store.Mailboxes().GetCredential(ctx, mailboxID)
+	if err != nil {
+		if errors.Is(err, domain.ErrNotFound) {
+			return nil, domain.OAuthSecret{}, fmt.Errorf("%w: mailbox credential not found", domain.ErrNotFound)
+		}
+		return nil, domain.OAuthSecret{}, fmt.Errorf("%w: mailbox credential could not be loaded", domain.ErrUnavailable)
+	}
+	if cred == nil || cred.Kind != "oauth" {
+		return nil, domain.OAuthSecret{}, fmt.Errorf("%w: mailbox credential type does not match provider", domain.ErrInvalid)
+	}
+	plain, openErr := f.deps.Cipher.Open(cred.Ciphertext, "mailbox-credential:"+mailboxID)
+	if openErr != nil {
+		return nil, domain.OAuthSecret{}, fmt.Errorf("%w: mailbox credential could not be decrypted", domain.ErrInvalid)
+	}
+	var secret domain.OAuthSecret
+	if err := json.Unmarshal(plain, &secret); err != nil {
+		return nil, domain.OAuthSecret{}, fmt.Errorf("%w: mailbox credential is invalid", domain.ErrInvalid)
+	}
+	if secret.Email != "" && mb.Email != "" && !strings.EqualFold(secret.Email, mb.Email) {
+		return nil, domain.OAuthSecret{}, fmt.Errorf("%w: mailbox credential does not match the mailbox", domain.ErrInvalid)
+	}
+	if secret.AccountID != "" && mb.ProviderAccountID != "" && secret.AccountID != mb.ProviderAccountID {
+		return nil, domain.OAuthSecret{}, fmt.Errorf("%w: mailbox credential does not match the mailbox", domain.ErrInvalid)
+	}
+	return mb, secret, nil
+}
+
+// ensureFreshToken serializes token refresh per mailbox, persists rotated
+// tokens immediately and marks the mailbox needs_reauth on invalid_grant.
+func (f *Factory) ensureFreshToken(ctx context.Context, mailboxID, provider string) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	lock := f.mailboxLock(mailboxID)
+	lock.Lock()
+	defer lock.Unlock()
+
+	mb, secret, err := f.loadOAuthCredential(ctx, mailboxID, provider)
+	if err != nil {
+		return "", err
+	}
+	now := f.now()
+	force := f.takeForceRefresh(mailboxID)
+	fresh := secret.AccessToken != "" && !force &&
+		(secret.ExpiresAt.IsZero() || now.Add(f.skew()).Before(secret.ExpiresAt))
+	if fresh {
+		return secret.AccessToken, nil
+	}
+	if strings.TrimSpace(secret.RefreshToken) == "" {
+		f.markNeedsReauth(ctx, mailboxID)
+		return "", oauth.ErrReauthorizationRequired
+	}
+	clientID, clientSecret, err := f.clientConfig(provider)
+	if err != nil {
+		return "", err
+	}
+	form := url.Values{}
+	form.Set("grant_type", "refresh_token")
+	form.Set("refresh_token", secret.RefreshToken)
+	form.Set("client_id", clientID)
+	form.Set("client_secret", clientSecret)
+
+	req, reqErr := http.NewRequestWithContext(ctx, http.MethodPost, f.tokenEndpoint(provider), strings.NewReader(form.Encode()))
+	if reqErr != nil {
+		return "", fmt.Errorf("%w: OAuth token endpoint is invalid", domain.ErrUnavailable)
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Accept", "application/json")
+	resp, doErr := f.tokenHTTPClient().Do(req)
+	if doErr != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return "", ctxErr
+		}
+		var ne interface{ Timeout() bool }
+		if errors.As(doErr, &ne) && ne.Timeout() {
+			return "", fmt.Errorf("%w: token refresh timed out", context.DeadlineExceeded)
+		}
+		return "", fmt.Errorf("%w: token refresh request failed", domain.ErrUnavailable)
+	}
+	defer resp.Body.Close()
+	body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxTokenBody+1))
+	if readErr != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return "", ctxErr
+		}
+		return "", fmt.Errorf("%w: token refresh response could not be read", domain.ErrUnavailable)
+	}
+	if len(body) > maxTokenBody {
+		return "", fmt.Errorf("%w: token refresh response was too large", domain.ErrUnavailable)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		code := oauthErrorCode(body)
+		switch {
+		case resp.StatusCode == http.StatusUnauthorized || code == "invalid_grant":
+			f.markNeedsReauth(ctx, mailboxID)
+			return "", oauth.ErrReauthorizationRequired
+		case resp.StatusCode == http.StatusTooManyRequests:
+			return "", fmt.Errorf("%w: token endpoint rate limited", domain.ErrRateLimited)
+		case resp.StatusCode >= 500:
+			return "", fmt.Errorf("%w: token endpoint unavailable", domain.ErrUnavailable)
+		default:
+			if code != "" {
+				return "", fmt.Errorf("%w: token refresh rejected (%s)", domain.ErrInvalid, code)
+			}
+			return "", fmt.Errorf("%w: token refresh rejected (HTTP %d)", domain.ErrInvalid, resp.StatusCode)
+		}
+	}
+	var tok struct {
+		AccessToken  string          `json:"access_token"`
+		RefreshToken string          `json:"refresh_token"`
+		TokenType    string          `json:"token_type"`
+		ExpiresIn    json.RawMessage `json:"expires_in"`
+		Scope        string          `json:"scope"`
+	}
+	if err := json.Unmarshal(body, &tok); err != nil {
+		return "", fmt.Errorf("%w: token response was not valid JSON", domain.ErrUnavailable)
+	}
+	if strings.TrimSpace(tok.AccessToken) == "" {
+		return "", fmt.Errorf("%w: token response missing access token", domain.ErrUnavailable)
+	}
+	updated := secret
+	updated.AccessToken = tok.AccessToken
+	if tok.RefreshToken != "" {
+		updated.RefreshToken = tok.RefreshToken
+	}
+	if strings.TrimSpace(tok.TokenType) != "" {
+		updated.TokenType = tok.TokenType
+	} else if updated.TokenType == "" {
+		updated.TokenType = "Bearer"
+	}
+	if secs := parseExpiresIn(tok.ExpiresIn); secs > 0 {
+		updated.ExpiresAt = f.now().Add(time.Duration(secs) * time.Second)
+	} else {
+		updated.ExpiresAt = time.Time{}
+	}
+	if fields := strings.Fields(tok.Scope); len(fields) > 0 {
+		updated.Scopes = fields
+	}
+	if updated.AccountID == "" {
+		updated.AccountID = mb.ProviderAccountID
+	}
+	if updated.Email == "" {
+		updated.Email = mb.Email
+	}
+	raw, err := json.Marshal(updated)
+	if err != nil {
+		return "", fmt.Errorf("%w: rotated credential could not be encoded", domain.ErrUnavailable)
+	}
+	sealed, err := f.deps.Cipher.Seal(raw, "mailbox-credential:"+mailboxID)
+	if err != nil {
+		return "", fmt.Errorf("%w: rotated credential could not be protected", domain.ErrUnavailable)
+	}
+	putErr := f.deps.Store.Mailboxes().PutCredential(ctx, &domain.MailboxCredential{
+		MailboxID:  mailboxID,
+		Kind:       "oauth",
+		Ciphertext: sealed,
+		UpdatedAt:  f.now(),
+	})
+	if putErr != nil {
+		return "", fmt.Errorf("%w: rotated credential could not be stored", domain.ErrUnavailable)
+	}
+	return updated.AccessToken, nil
+}
+
+func (f *Factory) markNeedsReauth(ctx context.Context, mailboxID string) {
+	uctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	mb, err := f.deps.Store.Mailboxes().GetMailbox(uctx, mailboxID)
+	if err != nil || mb == nil {
+		return
+	}
+	mb.State = domain.MailboxNeedsReauth
+	mb.StatusMessage = reauthMessage
+	mb.LastError = reauthMessage
+	mb.UpdatedAt = f.now()
+	_ = f.deps.Store.Mailboxes().UpdateMailbox(uctx, mb)
+}
+
+func parseExpiresIn(raw json.RawMessage) int64 {
+	s := strings.TrimSpace(string(raw))
+	if s == "" || s == "null" {
+		return 0
+	}
+	s = strings.Trim(s, `"`)
+	n, err := strconv.ParseInt(s, 10, 64)
+	if err != nil || n <= 0 {
+		return 0
+	}
+	if n > 366*24*3600 {
+		n = 366 * 24 * 3600
+	}
+	return n
+}
+
+func oauthErrorCode(body []byte) string {
+	var env struct {
+		Error string `json:"error"`
+	}
+	if json.Unmarshal(bytes.TrimSpace(body), &env) != nil {
+		return ""
+	}
+	raw := strings.ToLower(strings.TrimSpace(env.Error))
+	var b strings.Builder
+	for _, r := range raw {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_' || r == '-' {
+			b.WriteRune(r)
+		}
+		if b.Len() >= 64 {
+			break
+		}
+	}
+	return b.String()
+}

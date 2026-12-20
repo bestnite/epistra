@@ -65,6 +65,10 @@ type Options struct {
 	// DecryptSecret opens domain.Destination.SecretCiphertext. The associated
 	// data is SecretAAD(destinationID) ("destination:" + destination id).
 	DecryptSecret func(ciphertext string) (string, error)
+	// DecryptSecretFor is the preferred form: it receives the destination id so
+	// the caller can bind SecretAAD(destinationID) as AEAD associated data.
+	// When set it is used instead of DecryptSecret.
+	DecryptSecretFor func(destinationID, ciphertext string) (string, error)
 	// ClientFor returns an HTTP client bound to the outbound policy for the
 	// service ("ntfy" or "webhook") and per-attempt timeout. Redirects must be
 	// disabled by the injected client.
@@ -91,6 +95,7 @@ type Engine struct {
 	store            Store
 	settings         Settings
 	decryptSecret    func(string) (string, error)
+	decryptSecretFor func(string, string) (string, error)
 	clientFor        func(string, time.Duration) *http.Client
 	validateEndpoint func(context.Context, string, string) error
 	clock            func() time.Time
@@ -116,6 +121,7 @@ func New(opts Options) (*Engine, error) {
 		store:            opts.Store,
 		settings:         opts.Settings,
 		decryptSecret:    opts.DecryptSecret,
+		decryptSecretFor: opts.DecryptSecretFor,
 		clientFor:        opts.ClientFor,
 		validateEndpoint: opts.ValidateEndpoint,
 		clock:            opts.Clock,
@@ -194,10 +200,16 @@ func (e *Engine) loadSecret(dest *domain.Destination) (*domain.DestinationSecret
 	if dest == nil || dest.SecretCiphertext == "" {
 		return &domain.DestinationSecret{}, nil
 	}
-	if e.decryptSecret == nil {
+	if e.decryptSecretFor == nil && e.decryptSecret == nil {
 		return nil, errors.New("secret_unavailable")
 	}
-	plain, err := e.decryptSecret(dest.SecretCiphertext)
+	var plain string
+	var err error
+	if e.decryptSecretFor != nil {
+		plain, err = e.decryptSecretFor(dest.ID, dest.SecretCiphertext)
+	} else {
+		plain, err = e.decryptSecret(dest.SecretCiphertext)
+	}
 	if err != nil {
 		return nil, errors.New("secret_unavailable")
 	}

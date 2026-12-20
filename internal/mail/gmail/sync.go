@@ -1,0 +1,479 @@
+package gmail
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+
+	"mail/internal/domain"
+)
+
+type historyCursor struct {
+	HistoryID string `json:"historyId"`
+}
+
+type flexString string
+
+func (f *flexString) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || string(trimmed) == "null" {
+		*f = ""
+		return nil
+	}
+	if trimmed[0] == '"' {
+		var s string
+		if err := json.Unmarshal(trimmed, &s); err != nil {
+			return err
+		}
+		*f = flexString(s)
+		return nil
+	}
+	if len(trimmed) > 0 && (trimmed[0] == '-' || (trimmed[0] >= '0' && trimmed[0] <= '9')) {
+		*f = flexString(string(trimmed))
+		return nil
+	}
+	return errors.New("invalid string value")
+}
+
+func parseHistoryCursor(raw json.RawMessage) (historyCursor, bool) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || string(trimmed) == "null" {
+		return historyCursor{}, false
+	}
+	var c struct {
+		HistoryID flexString `json:"historyId"`
+	}
+	if err := json.Unmarshal(trimmed, &c); err != nil {
+		return historyCursor{}, false
+	}
+	id := strings.TrimSpace(string(c.HistoryID))
+	if id == "" || strings.ContainsAny(id, " \t\r\n") {
+		return historyCursor{}, false
+	}
+	return historyCursor{HistoryID: id}, true
+}
+
+func marshalHistoryCursor(id string) json.RawMessage {
+	raw, _ := json.Marshal(historyCursor{HistoryID: id})
+	return raw
+}
+
+func maxHistoryID(a, b string) string {
+	if a == "" {
+		return b
+	}
+	if b == "" {
+		return a
+	}
+	ai, aerr := strconv.ParseUint(a, 10, 64)
+	bi, berr := strconv.ParseUint(b, 10, 64)
+	if aerr == nil && berr == nil {
+		if ai >= bi {
+			return a
+		}
+		return b
+	}
+	if a >= b {
+		return a
+	}
+	return b
+}
+
+func clampLimit(v, def, max int) int {
+	if v <= 0 {
+		v = def
+	}
+	if v > max {
+		v = max
+	}
+	if v < 1 {
+		v = 1
+	}
+	return v
+}
+
+func folderOrInbox(folderID string) string {
+	folderID = strings.TrimSpace(folderID)
+	if folderID == "" {
+		return "INBOX"
+	}
+	return folderID
+}
+
+// CaptureBoundary records the mailbox profile history ID before a baseline
+// listing so later history replay covers changes during the snapshot.
+func (p *Provider) CaptureBoundary(ctx context.Context, folderID string) (json.RawMessage, error) {
+	var profile profileResponse
+	if err := p.doGETJSON(ctx, "/users/me/profile", nil, &profile); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(profile.HistoryID) == "" {
+		return nil, domain.Errorf(domain.ErrUnavailable, "gmail profile omitted historyId")
+	}
+	return marshalHistoryCursor(profile.HistoryID), nil
+}
+
+// SyncPage implements the baseline snapshot and Gmail history replay streams.
+func (p *Provider) SyncPage(ctx context.Context, req domain.SyncPageRequest) (domain.SyncPageResult, error) {
+	folderID := folderOrInbox(req.FolderID)
+	if req.Baseline {
+		return p.syncBaseline(ctx, req, folderID)
+	}
+	return p.syncIncremental(ctx, req)
+}
+
+func (p *Provider) syncBaseline(ctx context.Context, req domain.SyncPageRequest, folderID string) (domain.SyncPageResult, error) {
+	boundary, ok := parseHistoryCursor(req.State)
+	if !ok {
+		raw, err := p.CaptureBoundary(ctx, folderID)
+		if err != nil {
+			return domain.SyncPageResult{}, err
+		}
+		boundary, ok = parseHistoryCursor(raw)
+		if !ok {
+			return domain.SyncPageResult{}, domain.Errorf(domain.ErrUnavailable, "gmail boundary is invalid")
+		}
+	}
+	limit := clampLimit(req.Limit, 50, 100)
+	q := url.Values{}
+	q.Set("labelIds", folderID)
+	q.Set("maxResults", strconv.Itoa(limit))
+	if req.PageToken != "" {
+		q.Set("pageToken", req.PageToken)
+	}
+	var list messagesListResponse
+	if err := p.doGETJSON(ctx, "/users/me/messages", q, &list); err != nil {
+		return domain.SyncPageResult{}, err
+	}
+	events := make([]domain.SyncEvent, 0, len(list.Messages))
+	for _, ref := range list.Messages {
+		if strings.TrimSpace(ref.ID) == "" {
+			continue
+		}
+		m, err := p.fetchMetadata(ctx, ref.ID)
+		if err != nil {
+			return domain.SyncPageResult{}, err
+		}
+		meta, ok := p.toMessageMeta(m)
+		if !ok {
+			continue
+		}
+		events = append(events, domain.SyncEvent{Kind: domain.SyncEventBaseline, Message: meta})
+	}
+	res := domain.SyncPageResult{
+		Events:        events,
+		NextPageToken: list.NextPageToken,
+		Done:          list.NextPageToken == "",
+	}
+	if res.Done {
+		res.CompletedCursor = marshalHistoryCursor(boundary.HistoryID)
+	}
+	return res, nil
+}
+
+type historyMessage struct {
+	ID       flexString `json:"id"`
+	ThreadID string     `json:"threadId"`
+	LabelIDs []string   `json:"labelIds"`
+}
+
+type historyLabelChange struct {
+	Message  historyMessage `json:"message"`
+	LabelIDs []string       `json:"labelIds"`
+}
+
+type historyEntry struct {
+	ID            flexString `json:"id"`
+	Messages      []historyMessage
+	MessagesAdded []struct {
+		Message historyMessage `json:"message"`
+	} `json:"messagesAdded"`
+	MessagesDeleted []struct {
+		Message historyMessage `json:"message"`
+	} `json:"messagesDeleted"`
+	LabelsAdded   []historyLabelChange `json:"labelsAdded"`
+	LabelsRemoved []historyLabelChange `json:"labelsRemoved"`
+}
+
+type historyResponse struct {
+	History       []historyEntry `json:"history"`
+	NextPageToken string         `json:"nextPageToken"`
+	HistoryID     flexString     `json:"historyId"`
+}
+
+type historyTracker struct {
+	order       []string
+	seen        map[string]bool
+	arrival     map[string]string
+	verifyInbox map[string]bool
+	remove      map[string]string
+	update      map[string]string
+}
+
+func newHistoryTracker() *historyTracker {
+	return &historyTracker{
+		seen:        make(map[string]bool),
+		arrival:     make(map[string]string),
+		verifyInbox: make(map[string]bool),
+		remove:      make(map[string]string),
+		update:      make(map[string]string),
+	}
+}
+
+func (t *historyTracker) touch(id string) {
+	if id == "" || t.seen[id] {
+		return
+	}
+	t.seen[id] = true
+	t.order = append(t.order, id)
+}
+
+func (t *historyTracker) addArrival(id, reason string, verify bool) {
+	if id == "" {
+		return
+	}
+	t.touch(id)
+	if _, ok := t.arrival[id]; !ok {
+		t.arrival[id] = reason
+	}
+	if verify {
+		t.verifyInbox[id] = true
+	}
+}
+
+func (t *historyTracker) addRemove(id, reason string) {
+	if id == "" {
+		return
+	}
+	t.touch(id)
+	if _, ok := t.remove[id]; !ok {
+		t.remove[id] = reason
+	}
+}
+
+func (t *historyTracker) addUpdate(id, reason string) {
+	if id == "" {
+		return
+	}
+	t.touch(id)
+	if _, ok := t.update[id]; !ok {
+		t.update[id] = reason
+	}
+}
+
+func messageID(m historyMessage) string { return strings.TrimSpace(string(m.ID)) }
+
+func isHistoryExpired(err error) bool {
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) {
+		return false
+	}
+	if apiErr.StatusCode == http.StatusNotFound || apiErr.StatusCode == http.StatusGone {
+		return true
+	}
+	msg := strings.ToLower(apiErr.Message)
+	return strings.Contains(msg, "history") && (strings.Contains(msg, "too old") || strings.Contains(msg, "expired"))
+}
+
+func (p *Provider) syncIncremental(ctx context.Context, req domain.SyncPageRequest) (domain.SyncPageResult, error) {
+	cursor, ok := parseHistoryCursor(req.State)
+	if !ok {
+		return domain.SyncPageResult{NeedRebuild: true, RebuildReason: "invalid_cursor"}, nil
+	}
+	q := url.Values{}
+	q.Set("startHistoryId", cursor.HistoryID)
+	q.Set("maxResults", "100")
+	for _, typ := range []string{"messageAdded", "messageDeleted", "labelAdded", "labelRemoved"} {
+		q.Add("historyTypes", typ)
+	}
+	if req.PageToken != "" {
+		q.Set("pageToken", req.PageToken)
+	}
+	var resp historyResponse
+	if err := p.doGETJSON(ctx, "/users/me/history", q, &resp); err != nil {
+		if isHistoryExpired(err) {
+			return domain.SyncPageResult{NeedRebuild: true, RebuildReason: "history_expired"}, nil
+		}
+		return domain.SyncPageResult{}, err
+	}
+
+	tracker := newHistoryTracker()
+	pageMax := ""
+	for _, entry := range resp.History {
+		if id := strings.TrimSpace(string(entry.ID)); id != "" {
+			pageMax = maxHistoryID(pageMax, id)
+		}
+		for _, added := range entry.MessagesAdded {
+			mid := messageID(added.Message)
+			labels := added.Message.LabelIDs
+			switch {
+			case hasLabel(labels, "INBOX"):
+				tracker.addArrival(mid, "message_added", false)
+			case len(labels) == 0:
+				tracker.addArrival(mid, "message_added", true)
+			default:
+				tracker.addUpdate(mid, "message_added")
+			}
+		}
+		for _, added := range entry.LabelsAdded {
+			mid := messageID(added.Message)
+			labels := added.LabelIDs
+			if len(labels) == 0 {
+				labels = added.Message.LabelIDs
+			}
+			if hasLabel(labels, "INBOX") {
+				tracker.addArrival(mid, "label_added", false)
+			} else {
+				tracker.addUpdate(mid, "label_changed")
+			}
+		}
+		for _, deleted := range entry.MessagesDeleted {
+			tracker.addRemove(messageID(deleted.Message), "message_deleted")
+		}
+		for _, removed := range entry.LabelsRemoved {
+			mid := messageID(removed.Message)
+			labels := removed.LabelIDs
+			if len(labels) == 0 {
+				labels = removed.Message.LabelIDs
+			}
+			if hasLabel(labels, "INBOX") {
+				tracker.addRemove(mid, "label_removed")
+			} else {
+				tracker.addUpdate(mid, "label_changed")
+			}
+		}
+		for _, changed := range entry.Messages {
+			tracker.addUpdate(messageID(changed), "message_changed")
+		}
+	}
+
+	metaCache := make(map[string]*domain.MessageMeta)
+	fetchMeta := func(id string) (*domain.MessageMeta, error) {
+		if cached, ok := metaCache[id]; ok {
+			return cached, nil
+		}
+		m, err := p.fetchMetadata(ctx, id)
+		if err != nil {
+			if errors.Is(err, domain.ErrNotFound) {
+				metaCache[id] = nil
+				return nil, nil
+			}
+			return nil, err
+		}
+		meta, ok := p.toMessageMeta(m)
+		if !ok {
+			metaCache[id] = nil
+			return nil, nil
+		}
+		metaCache[id] = meta
+		return meta, nil
+	}
+	events := make([]domain.SyncEvent, 0, len(tracker.order))
+	for _, id := range tracker.order {
+		if reason, ok := tracker.remove[id]; ok {
+			events = append(events, domain.SyncEvent{
+				Kind:       domain.SyncEventRemove,
+				ProviderID: id,
+				FolderIDs:  []string{"INBOX"},
+				Reason:     reason,
+			})
+			continue
+		}
+		if reason, ok := tracker.arrival[id]; ok {
+			meta, err := fetchMeta(id)
+			if err != nil {
+				return domain.SyncPageResult{}, err
+			}
+			if meta == nil {
+				continue
+			}
+			if tracker.verifyInbox[id] && !hasLabel(meta.FolderIDs, "INBOX") {
+				events = append(events, domain.SyncEvent{
+					Kind:    domain.SyncEventUpdate,
+					Message: meta,
+					Reason:  "label_changed",
+				})
+				continue
+			}
+			events = append(events, domain.SyncEvent{
+				Kind:    domain.SyncEventArrival,
+				Message: meta,
+				Reason:  reason,
+			})
+			continue
+		}
+		if reason, ok := tracker.update[id]; ok {
+			meta, err := fetchMeta(id)
+			if err != nil {
+				return domain.SyncPageResult{}, err
+			}
+			if meta == nil {
+				continue
+			}
+			events = append(events, domain.SyncEvent{
+				Kind:    domain.SyncEventUpdate,
+				Message: meta,
+				Reason:  reason,
+			})
+		}
+	}
+	res := domain.SyncPageResult{
+		Events:        events,
+		NextPageToken: resp.NextPageToken,
+		Done:          resp.NextPageToken == "",
+	}
+	if res.Done {
+		completed := maxHistoryID(cursor.HistoryID, pageMax)
+		// A trailing page may carry no records; prefer the provider's current
+		// historyId over regressing to the original start cursor.
+		if pageMax == "" && req.PageToken != "" {
+			if current := strings.TrimSpace(string(resp.HistoryID)); current != "" {
+				completed = maxHistoryID(completed, current)
+			}
+		}
+		res.CompletedCursor = marshalHistoryCursor(completed)
+	}
+	return res, nil
+}
+
+// ListFolderPage lists messages in one label newest-first. It only issues GET
+// requests and never changes read state.
+func (p *Provider) ListFolderPage(ctx context.Context, folderID, pageToken string, limit int) (domain.MessagePage, error) {
+	folderID = folderOrInbox(folderID)
+	limit = clampLimit(limit, 25, 100)
+	q := url.Values{}
+	q.Set("labelIds", folderID)
+	q.Set("maxResults", strconv.Itoa(limit))
+	if pageToken != "" {
+		q.Set("pageToken", pageToken)
+	}
+	var list messagesListResponse
+	if err := p.doGETJSON(ctx, "/users/me/messages", q, &list); err != nil {
+		return domain.MessagePage{}, err
+	}
+	msgs := make([]domain.MessageMeta, 0, len(list.Messages))
+	for _, ref := range list.Messages {
+		if strings.TrimSpace(ref.ID) == "" {
+			continue
+		}
+		m, err := p.fetchMetadata(ctx, ref.ID)
+		if err != nil {
+			return domain.MessagePage{}, err
+		}
+		meta, ok := p.toMessageMeta(m)
+		if !ok {
+			continue
+		}
+		msgs = append(msgs, *meta)
+	}
+	return domain.MessagePage{
+		Messages:      msgs,
+		NextPageToken: list.NextPageToken,
+		CountsKnown:   false,
+	}, nil
+}

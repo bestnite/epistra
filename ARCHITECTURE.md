@@ -418,7 +418,7 @@ All recoverable secrets use `crypto.Cipher.Seal/Open` with these exact AAD strin
 | Secret | AAD |
 |---|---|
 | Mailbox credential (`MailboxCredential.Ciphertext`) | `"mailbox-credential:" + mailboxID` |
-| Destination secret (`Destination.SecretCiphertext`) | `"destination-secret:" + destinationID` |
+| Destination secret (`Destination.SecretCiphertext`) | `"destination:" + destinationID` (`notifications.SecretAAD`) |
 | PostgreSQL password in profile | `"profile:db-password"` |
 | OAuth client secret in profile (provider `gmail` or `graph`) | `"profile:oauth-client-secret:" + provider` |
 | PKCE code verifier in `oauth_states` | `"oauth-state:" + stateHash` |

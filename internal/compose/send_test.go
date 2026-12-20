@@ -516,7 +516,7 @@ func TestSendDraftSizeLimitByProvider(t *testing.T) {
 	env.providers.set("mb_graph", pGraph)
 	env.providers.set("mb_gmail", pGmail)
 
-	// 2.9 MiB attachment becomes ~3.87 MiB base64: over Graph's 3.5 MiB raw cap
+	// 2.9 MiB attachment becomes ~3.87 MiB base64: over Graph's 3 MiB raw cap
 	// but well under Gmail's 25 MiB raw cap.
 	payload := bytes.Repeat([]byte("a"), 2900*1024)
 	uGraph := uploadBytes(t, env, "mb_graph", payload, "big.bin", "application/octet-stream", false)
@@ -651,7 +651,7 @@ func TestSendDraftZeroSizeLimitConstants(t *testing.T) {
 	if GmailMaxRawBytes != 25*1024*1024 || DefaultMaxRawBytes != 25*1024*1024 {
 		t.Fatalf("gmail/default limits = %d/%d", GmailMaxRawBytes, DefaultMaxRawBytes)
 	}
-	if MaxRawBytesForProvider(domain.ProviderGraph) != 3670016 || MaxRawBytesForProvider(domain.ProviderIMAP) != DefaultMaxRawBytes {
+	if MaxRawBytesForProvider(domain.ProviderGraph) != 3145728 || MaxRawBytesForProvider(domain.ProviderIMAP) != DefaultMaxRawBytes {
 		t.Fatal("provider limit mapping wrong")
 	}
 	// Unknown error classifier covers cancellation.

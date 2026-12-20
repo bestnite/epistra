@@ -1,0 +1,191 @@
+package graph
+
+import (
+	"context"
+	"encoding/base64"
+	"fmt"
+	"net/url"
+	"sort"
+	"strings"
+
+	"mail/internal/domain"
+)
+
+const (
+	folderSelect     = "id,displayName,parentFolderId,wellKnownName,totalItemCount,unreadItemCount"
+	maxFolderPages   = 50
+	maxFolderCount   = 2000
+	maxFolderFetches = 2500
+)
+
+type graphFolder struct {
+	ID              string `json:"id"`
+	DisplayName     string `json:"displayName"`
+	ParentFolderID  string `json:"parentFolderId"`
+	WellKnownName   string `json:"wellKnownName"`
+	TotalItemCount  *int64 `json:"totalItemCount"`
+	UnreadItemCount *int64 `json:"unreadItemCount"`
+}
+
+type graphFolderList struct {
+	Value    []graphFolder `json:"value"`
+	NextLink string        `json:"@odata.nextLink"`
+}
+
+func stableFolderID(mailboxID, providerID string) string {
+	return "gfg_" + base64.RawURLEncoding.EncodeToString([]byte(mailboxID+"\x00"+providerID))
+}
+
+func graphRole(wellKnownName string) domain.FolderRole {
+	switch strings.ToLower(strings.TrimSpace(wellKnownName)) {
+	case "inbox":
+		return domain.FolderInbox
+	case "sentitems":
+		return domain.FolderSent
+	case "drafts":
+		return domain.FolderDrafts
+	case "deleteditems":
+		return domain.FolderTrash
+	case "junkemail":
+		return domain.FolderJunk
+	case "archive":
+		return domain.FolderArchive
+	default:
+		return domain.FolderOther
+	}
+}
+
+type folderFetchState struct {
+	requests int
+	folders  int
+}
+
+// fetchFolderCollection follows @odata.nextLink pages for one folder
+// collection. It validates every link before sending credentials.
+func (p *Provider) fetchFolderCollection(ctx context.Context, path string, query url.Values, state *folderFetchState) ([]graphFolder, error) {
+	out := make([]graphFolder, 0)
+	fullURL := p.endpoint(path, query)
+	for page := 0; ; page++ {
+		if page >= maxFolderPages {
+			return nil, fmt.Errorf("%w: graph folder pagination exceeded the safety limit", domain.ErrUnavailable)
+		}
+		state.requests++
+		if state.requests > maxFolderFetches {
+			return nil, fmt.Errorf("%w: graph folder traversal exceeded the request limit", domain.ErrUnavailable)
+		}
+		var resp graphFolderList
+		if err := p.getJSONURL(ctx, fullURL, &resp); err != nil {
+			return nil, err
+		}
+		out = append(out, resp.Value...)
+		state.folders += len(resp.Value)
+		if state.folders > maxFolderCount {
+			return nil, fmt.Errorf("%w: graph folder count exceeded the safety limit", domain.ErrUnavailable)
+		}
+		if strings.TrimSpace(resp.NextLink) == "" {
+			return out, nil
+		}
+		next, err := p.validateLink(resp.NextLink)
+		if err != nil {
+			return nil, err
+		}
+		fullURL = next
+	}
+}
+
+func sortFolders(folders []graphFolder) {
+	sort.SliceStable(folders, func(i, j int) bool {
+		ni := strings.ToLower(strings.TrimSpace(folders[i].DisplayName))
+		nj := strings.ToLower(strings.TrimSpace(folders[j].DisplayName))
+		if ni != nj {
+			return ni < nj
+		}
+		return folders[i].ID < folders[j].ID
+	})
+}
+
+// ListFolders lists Microsoft Graph mail folders breadth-first, including
+// nested child folders, with deterministic sibling ordering.
+func (p *Provider) ListFolders(ctx context.Context) ([]domain.Folder, error) {
+	state := &folderFetchState{}
+	topQuery := url.Values{}
+	topQuery.Set("$select", folderSelect)
+	topQuery.Set("$top", "100")
+	top, err := p.fetchFolderCollection(ctx, "/me/mailFolders", topQuery, state)
+	if err != nil {
+		return nil, err
+	}
+	now := p.now()
+	seen := make(map[string]bool)
+	result := make([]domain.Folder, 0, len(top))
+
+	convert := func(f graphFolder) domain.Folder {
+		name := strings.TrimSpace(f.DisplayName)
+		if name == "" {
+			name = f.ID
+		}
+		parent := ""
+		if strings.TrimSpace(f.ParentFolderID) != "" {
+			parent = stableFolderID(p.mailboxID, f.ParentFolderID)
+		}
+		folder := domain.Folder{
+			ID:         stableFolderID(p.mailboxID, f.ID),
+			MailboxID:  p.mailboxID,
+			ProviderID: f.ID,
+			Name:       name,
+			ParentID:   parent,
+			Role:       graphRole(f.WellKnownName),
+			UpdatedAt:  now,
+		}
+		if f.TotalItemCount != nil || f.UnreadItemCount != nil {
+			folder.CountsKnown = true
+			if f.TotalItemCount != nil {
+				folder.TotalCount = int(*f.TotalItemCount)
+			}
+			if f.UnreadItemCount != nil {
+				folder.UnreadCount = int(*f.UnreadItemCount)
+			}
+		}
+		return folder
+	}
+
+	ingest := func(level []graphFolder) []graphFolder {
+		sortFolders(level)
+		accepted := make([]graphFolder, 0, len(level))
+		for _, f := range level {
+			if strings.TrimSpace(f.ID) == "" || seen[f.ID] {
+				continue
+			}
+			if state.folders > maxFolderCount || len(result) >= maxFolderCount {
+				break
+			}
+			seen[f.ID] = true
+			result = append(result, convert(f))
+			accepted = append(accepted, f)
+		}
+		return accepted
+	}
+
+	level := ingest(top)
+	for len(level) > 0 {
+		next := make([]graphFolder, 0)
+		for _, parent := range level {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			q := url.Values{}
+			q.Set("$select", folderSelect)
+			q.Set("$top", "100")
+			children, err := p.fetchFolderCollection(ctx, "/me/mailFolders/"+url.PathEscape(parent.ID)+"/childFolders", q, state)
+			if err != nil {
+				return nil, err
+			}
+			next = append(next, children...)
+		}
+		level = ingest(next)
+	}
+	for i := range result {
+		result[i].SortOrder = i
+	}
+	return result, nil
+}
