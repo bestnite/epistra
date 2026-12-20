@@ -2552,9 +2552,17 @@ export interface components {
             unread: boolean;
         };
         MessagePageResponse: {
+            exhausted?: boolean;
             messages: components["schemas"]["MessageRow"][] | null;
             nextCursor?: components["schemas"]["MessageCursor"];
+            providerErrors?: components["schemas"]["MessageProviderError"][] | null;
             source: string;
+        };
+        MessageProviderError: {
+            error: string;
+            mailboxEmail?: string;
+            mailboxId: string;
+            mailboxName?: string;
         };
         MessageRow: {
             /** Format: date-time */
@@ -9106,6 +9114,7 @@ export interface operations {
                 beforeTime?: string;
                 beforeId?: string;
                 limit?: number;
+                fallback?: boolean;
             };
             header?: never;
             path?: never;
