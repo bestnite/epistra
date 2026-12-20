@@ -281,6 +281,10 @@ func (r *Runtime) assembleCore(profile *bootstrap.Profile, st domain.Store, ciph
 	oauthMgr := oauth.NewManager(st, r.bs, cipher, r.policy, r.publicBaseURL)
 	composeSvc := compose.NewService(st, set, fac, fs)
 	poster := &oneClickPoster{policy: r.policy}
+	readerCacheFiles, err := files.New(filepath.Join(profile.DataDir, "reader-cache"))
+	if err != nil {
+		return nil, err
+	}
 	readerSvc := reader.NewService(reader.Config{
 		Store:          st,
 		Settings:       set,
@@ -288,6 +292,7 @@ func (r *Runtime) assembleCore(profile *bootstrap.Profile, st domain.Store, ciph
 		RawSender:      composeSvc,
 		DraftCreator:   composeSvc,
 		OneClickPoster: poster,
+		CacheFiles:     readerCacheFiles,
 	})
 	vapid := notifications.NewVAPIDKeyManager(
 		st.Meta(),

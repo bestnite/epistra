@@ -32,9 +32,10 @@
   let status = $state<StatusResponse | null>(null);
   let statusLoading = $state(true);
   let statusError = $state('');
-  let working = $state<'clear' | 'rebuild' | ''>('');
+  let working = $state<'clear' | 'rebuild' | 'body' | ''>('');
   let confirmClear = $state(false);
   let confirmRebuild = $state(false);
+  let confirmClearBody = $state(false);
   let statusTimer: ReturnType<typeof setTimeout> | null = null;
   let stopSyncEvents: (() => void) | undefined;
 
@@ -122,6 +123,21 @@
     }
   }
 
+  async function doClearBody() {
+    if (working) return;
+    working = 'body';
+    confirmClearBody = false;
+    try {
+      const res = await api.maintenance.clearBodyCache(mailboxId || undefined);
+      app.toast({ title: t('settings.cache.bodyCleared', { count: res.cleared }), variant: 'success' });
+      await loadStatus();
+    } catch (err) {
+      app.toast({ title: localizeError(err), variant: 'destructive' });
+    } finally {
+      working = '';
+    }
+  }
+
   const targetLabel = $derived(mailboxId ? mailboxes.find((m) => m.id === mailboxId)?.name || mailboxId : t('settings.cache.allMailboxes'));
   const cache = $derived(status?.cache || null);
 </script>
@@ -177,13 +193,15 @@
         <span class="flex-1">{statusError}</span>
       </Banner>
     {:else if statusLoading && !cache}
-      <div class="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
-        {#each Array(4) as _, i (i)}<Skeleton className="h-16 w-full" />{/each}
+      <div class="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3">
+        {#each Array(6) as _, i (i)}<Skeleton className="h-16 w-full" />{/each}
       </div>
     {:else if cache}
-      <dl class="mt-3 grid grid-cols-2 gap-2 text-xs sm:grid-cols-4">
+      <dl class="mt-3 grid grid-cols-2 gap-2 text-xs sm:grid-cols-3">
         <div class="rounded-md border border-border bg-muted/25 p-2.5"><dt class="text-xs text-muted-foreground">{t('settings.cache.messages')}</dt><dd class="mt-0.5 text-base font-semibold tabular-nums">{formatNumber(cache.messages)}</dd></div>
         <div class="rounded-md border border-border bg-muted/25 p-2.5"><dt class="text-xs text-muted-foreground">{t('settings.cache.messageBytes')}</dt><dd class="mt-0.5 text-base font-semibold tabular-nums">{formatBytes(cache.messageBytes)}</dd></div>
+        <div class="rounded-md border border-border bg-muted/25 p-2.5"><dt class="text-xs text-muted-foreground">{t('settings.cache.messageBodies')}</dt><dd class="mt-0.5 text-base font-semibold tabular-nums">{formatNumber(cache.messageBodies)}</dd></div>
+        <div class="rounded-md border border-border bg-muted/25 p-2.5"><dt class="text-xs text-muted-foreground">{t('settings.cache.messageBodyBytes')}</dt><dd class="mt-0.5 text-base font-semibold tabular-nums">{formatBytes(cache.messageBodyBytes)}</dd></div>
         <div class="rounded-md border border-border bg-muted/25 p-2.5"><dt class="text-xs text-muted-foreground">{t('settings.cache.drafts')}</dt><dd class="mt-0.5 text-base font-semibold tabular-nums">{formatNumber(cache.drafts)}</dd></div>
         <div class="rounded-md border border-border bg-muted/25 p-2.5"><dt class="text-xs text-muted-foreground">{t('settings.cache.uploads')}</dt><dd class="mt-0.5 text-base font-semibold tabular-nums">{formatNumber(cache.uploads)} · {formatBytes(cache.uploadBytes)}</dd></div>
       </dl>
@@ -205,6 +223,9 @@
         </Button>
         <Button variant="outline" size="sm" loading={working === 'rebuild' || rebuilding} disabled={Boolean(working) || targetBusy} onclick={() => { confirmRebuild = true; }}>
           <HardDrive class="size-3.5" aria-hidden="true" /> {t('settings.cache.rebuildButton')}
+        </Button>
+        <Button variant="outline" size="sm" loading={working === 'body'} disabled={Boolean(working) || targetBusy} onclick={() => { confirmClearBody = true; }}>
+          <Trash2 class="size-3.5" aria-hidden="true" /> {t('settings.cache.clearBodyButton')}
         </Button>
       </div>
     </div>
@@ -228,4 +249,13 @@
   destructive
   pending={working === 'rebuild'}
   onConfirm={doRebuild}
+/>
+<AlertDialog
+  bind:open={confirmClearBody}
+  title={t('settings.cache.clearBodyConfirmTitle')}
+  description={t('settings.cache.clearBodyConfirmBody', { target: targetLabel })}
+  confirmLabel={t('settings.cache.clearBodyButton')}
+  destructive
+  pending={working === 'body'}
+  onConfirm={doClearBody}
 />

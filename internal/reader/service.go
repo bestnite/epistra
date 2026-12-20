@@ -27,6 +27,7 @@ type Service struct {
 	dispatchTimeout time.Duration
 	inlineLimits    sanitizeLimits
 	contentCache    *contentCache
+	contentFiles    *contentFileCache
 
 	mu               sync.Mutex
 	actions          map[string]*confirmAction
@@ -85,6 +86,9 @@ func NewService(cfg Config) *Service {
 	}
 	if s.cfg.URLValidator == nil {
 		s.cfg.URLValidator = ValidatePublicHTTPSURL
+	}
+	if cfg.CacheFiles != nil {
+		s.contentFiles = newContentFileCache(cfg.CacheFiles)
 	}
 	return s
 }
@@ -251,6 +255,9 @@ func (s *Service) loadMessageContent(ctx context.Context, lm *loadedMessage, fal
 			return nil, err
 		}
 		s.contentCache.put(key, content, s.now())
+		if s.contentFiles != nil && content.capsOK {
+			_ = s.contentFiles.persist(ctx, lm.mailboxID, lm.messageID, lm.providerID, content, s.now())
+		}
 		return content, nil
 	}
 	for {
@@ -270,11 +277,28 @@ func (s *Service) loadMessageContent(ctx context.Context, lm *loadedMessage, fal
 		if content, ok := s.contentCache.get(key, s.now()); ok {
 			return content, nil
 		}
+		if s.contentFiles != nil {
+			persisted, perr := s.contentFiles.load(ctx, contentFileKey(lm.mailboxID, lm.messageID, lm.providerID), s.maxRawBytes)
+			if perr != nil {
+				return nil, perr
+			}
+			if persisted != nil {
+				content, berr := s.buildMessageContent(lm.mailboxID, lm.providerID, persisted.raw, persisted.capabilities, persisted.capsOK, fallback)
+				if berr == nil {
+					s.contentCache.put(key, content, s.now())
+					return content, nil
+				}
+				s.contentFiles.drop(contentFileKey(lm.mailboxID, lm.messageID, lm.providerID))
+			}
+		}
 		content, err := s.fetchMessageContent(ctx, lm.mailbox, lm.providerID, fallback)
 		if err != nil {
 			return nil, err
 		}
 		s.contentCache.put(key, content, s.now())
+		if s.contentFiles != nil && content.capsOK {
+			_ = s.contentFiles.persist(ctx, lm.mailboxID, lm.messageID, lm.providerID, content, s.now())
+		}
 		return content, nil
 	}
 }
@@ -303,6 +327,10 @@ func (s *Service) fetchMessageContent(ctx context.Context, mb *domain.Mailbox, p
 			caps.OneClickReason = "capability_unavailable"
 		}
 	}
+	return s.buildMessageContent(mb.ID, providerID, raw, caps, capsOK, fallback)
+}
+
+func (s *Service) buildMessageContent(mailboxID, providerID string, raw []byte, caps domain.CapabilitySet, capsOK bool, fallback time.Time) (*messageContent, error) {
 	opts := mimeparse.DefaultOptions()
 	opts.MaxRawBytes = s.maxRawBytes
 	parsed, perr := mimeparse.ParseWithOptions(raw, fallback, opts)
@@ -321,7 +349,7 @@ func (s *Service) fetchMessageContent(ctx context.Context, mb *domain.Mailbox, p
 		plainText = san.PlainFromHTML
 	}
 	content := &messageContent{
-		mailboxID:    mb.ID,
+		mailboxID:    mailboxID,
 		providerID:   providerID,
 		raw:          raw,
 		parsed:       parsed,
@@ -339,13 +367,35 @@ func (s *Service) fetchMessageContent(ctx context.Context, mb *domain.Mailbox, p
 	return content, nil
 }
 
-// InvalidateMailbox drops cached message contents for a mailbox after its
-// local cache is cleared, rebuilt or removed.
-func (s *Service) InvalidateMailbox(mailboxID string) {
-	if s == nil || s.contentCache == nil {
-		return
+// ContentCacheStats reports the durable reader body cache footprint.
+func (s *Service) ContentCacheStats(ctx context.Context) (ContentCacheStats, error) {
+	if s == nil || s.contentFiles == nil {
+		return ContentCacheStats{}, nil
 	}
-	s.contentCache.removeMailbox(mailboxID)
+	return s.contentFiles.stats(ctx)
+}
+
+// ClearContentCache removes durable reader body cache entries for one mailbox
+// (or all mailboxes when mailboxID is empty). Metadata, drafts, uploads and
+// the arrival ledger are untouched.
+func (s *Service) ClearContentCache(ctx context.Context, mailboxID string) (int64, error) {
+	if s == nil {
+		return 0, nil
+	}
+	var removed int64
+	var err error
+	if s.contentFiles != nil {
+		removed, err = s.contentFiles.clear(ctx, mailboxID)
+		if err != nil {
+			return removed, err
+		}
+	}
+	if mailboxID == "" {
+		s.contentCache.clear()
+	} else {
+		s.contentCache.removeMailbox(mailboxID)
+	}
+	return removed, nil
 }
 
 // Detail returns the read-only message view. mode selects the initial viewer

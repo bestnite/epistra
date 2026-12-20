@@ -1067,6 +1067,9 @@ func TestIntegrationSetupAuthSettingsInstanceStatus(t *testing.T) {
 	if _, ok := cache["messages"].(float64); !ok {
 		t.Fatalf("status cache = %#v", cache)
 	}
+	if _, ok := cache["messageBodies"].(float64); !ok {
+		t.Fatalf("status body cache = %#v", cache)
+	}
 	notif := intMap(t, "status", doc, "notifications")
 	if _, ok := notif["pendingJobs"].(float64); !ok {
 		t.Fatalf("status notifications = %#v", notif)
@@ -1091,6 +1094,12 @@ func TestIntegrationSetupAuthSettingsInstanceStatus(t *testing.T) {
 	}
 	status, _, body = c.mutate(http.MethodPost, "/api/maintenance/clear-cache", nil)
 	intExpect(t, "clear cache all", status, http.StatusOK, body)
+	status, _, body = c.mutate(http.MethodPost, "/api/maintenance/clear-body-cache", map[string]any{"mailboxId": "mb_work01"})
+	intExpect(t, "clear body cache", status, http.StatusOK, body)
+	doc = intJSON(t, "clear body cache", body)
+	if _, ok := doc["cleared"].(float64); !ok {
+		t.Fatalf("clear body cache body = %#v", doc)
+	}
 
 	// --- Listener manager apply/confirm (real HTTP listener) ----------------
 	if err := rt.StartHTTP(ctx, srv.Handler(), ""); err != nil {

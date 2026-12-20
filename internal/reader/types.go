@@ -101,6 +101,7 @@ type Config struct {
 	DispatchTimeout      time.Duration
 	MaxInlineImageBytes  int64
 	MaxInlineImagePixels int
+	CacheFiles           ContentFileStore
 }
 
 // ReasonError wraps a sentinel error with a stable machine-readable reason.

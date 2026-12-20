@@ -676,6 +676,8 @@ export interface SyncProgress {
 export interface CacheStats {
   messages: number;
   messageBytes: number;
+  messageBodies: number;
+  messageBodyBytes: number;
   mailboxes: number;
   drafts: number;
   uploads: number;

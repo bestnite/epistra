@@ -640,7 +640,7 @@ func (s *Server) handleMailboxDelete(ctx context.Context, in *mailboxDeleteInput
 		_ = core.Sync.OnMailboxRemoved(ctx, mailboxID)
 	}
 	if core.Reader != nil {
-		core.Reader.InvalidateMailbox(mailboxID)
+		_, _ = core.Reader.ClearContentCache(ctx, mailboxID)
 	}
 	for _, key := range storageKeys {
 		if core.Files != nil {
@@ -857,9 +857,6 @@ func (s *Server) handleMailboxClearCache(ctx context.Context, in *mailboxIDInput
 	}
 	if err := core.Sync.ClearCache(ctx, in.ID); err != nil {
 		return nil, MapError(err)
-	}
-	if core.Reader != nil {
-		core.Reader.InvalidateMailbox(in.ID)
 	}
 	out := &mailboxClearCacheOutput{}
 	out.Body.OK = true

@@ -131,6 +131,14 @@ func (c *contentCache) removeMailbox(mailboxID string) {
 	}
 }
 
+func (c *contentCache) clear() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.entries = map[string]*list.Element{}
+	c.order.Init()
+	c.bytes = 0
+}
+
 // beginLoad coalesces concurrent fetches for the same message. The leader
 // fetches and stores the content; waiters wake when endLoad runs.
 func (c *contentCache) beginLoad(key string) (<-chan struct{}, bool) {

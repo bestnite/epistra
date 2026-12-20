@@ -1,12 +1,27 @@
 package reader
 
 import (
+	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
+	"mail/internal/files"
 	"mail/internal/settings"
 )
+
+func attachPersistentCache(t *testing.T, e *testEnv) *files.Store {
+	t.Helper()
+	store, err := files.New(t.TempDir())
+	if err != nil {
+		t.Fatalf("files.New: %v", err)
+	}
+	e.svc.cfg.CacheFiles = store
+	e.svc = NewService(e.svc.cfg)
+	return store
+}
 
 func TestDetailReusesCachedMessageContent(t *testing.T) {
 	raw := htmlMessage("", `<p>Hello <b>world</b></p>`)
@@ -72,14 +87,62 @@ func TestDetailCacheExpiresAfterTTL(t *testing.T) {
 	}
 }
 
-func TestDetailCacheInvalidatedForMailbox(t *testing.T) {
+func TestDetailPersistsBodyCacheAcrossServiceRestart(t *testing.T) {
 	raw := htmlMessage("", `<p>Hello</p>`)
 	e := newTestEnv(t, raw, baseCaps())
+	attachPersistentCache(t, e)
+	first := e.detail("html")
+	if e.provider.fetches != 1 {
+		t.Fatalf("initial fetch = %d, want 1", e.provider.fetches)
+	}
+	e.provider.fetches = 0
+	e.svc = NewService(e.svc.cfg)
+	second := e.detail("html")
+	if e.provider.fetches != 0 {
+		t.Fatalf("persistent cache hit fetched provider %d times, want 0", e.provider.fetches)
+	}
+	if first.Viewer.HTML != second.Viewer.HTML || first.Viewer.PlainText != second.Viewer.PlainText {
+		t.Fatalf("persistent cached detail differs from original")
+	}
+	stats, err := e.svc.ContentCacheStats(context.Background())
+	if err != nil {
+		t.Fatalf("ContentCacheStats: %v", err)
+	}
+	if stats.Messages != 1 || stats.Bytes <= 0 {
+		t.Fatalf("cache stats = %+v, want 1 entry with bytes", stats)
+	}
+	cleared, err := e.svc.ClearContentCache(context.Background(), "mb1")
+	if err != nil || cleared != 1 {
+		t.Fatalf("ClearContentCache = %d, %v; want 1, nil", cleared, err)
+	}
+	e.provider.fetches = 0
+	e.svc = NewService(e.svc.cfg)
 	e.detail("html")
-	e.svc.InvalidateMailbox("mb1")
+	if e.provider.fetches != 1 {
+		t.Fatalf("provider fetches after clear = %d, want 1", e.provider.fetches)
+	}
+}
+
+func TestDetailPersistentCacheRecoversFromCorruption(t *testing.T) {
+	raw := htmlMessage("", `<p>Hello</p>`)
+	e := newTestEnv(t, raw, baseCaps())
+	cacheStore := attachPersistentCache(t, e)
 	e.detail("html")
-	if e.provider.fetches != 2 {
-		t.Fatalf("provider fetches after invalidation = %d, want 2", e.provider.fetches)
+	entries, err := os.ReadDir(cacheStore.Root())
+	if err != nil {
+		t.Fatalf("ReadDir: %v", err)
+	}
+	if len(entries) != 1 {
+		t.Fatalf("cache files = %d, want 1", len(entries))
+	}
+	if err := os.WriteFile(filepath.Join(cacheStore.Root(), entries[0].Name()), []byte("corrupt"), 0o600); err != nil {
+		t.Fatalf("corrupt cache file: %v", err)
+	}
+	e.provider.fetches = 0
+	e.svc = NewService(e.svc.cfg)
+	e.detail("html")
+	if e.provider.fetches != 1 {
+		t.Fatalf("provider fetches after corrupt cache = %d, want 1", e.provider.fetches)
 	}
 }
 

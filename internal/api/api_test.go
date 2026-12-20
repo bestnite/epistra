@@ -64,7 +64,8 @@ func TestOpenAPISpecContainsOperations(t *testing.T) {
 		"/api/database/test", "/api/database/apply",
 		"/api/status", "/api/maintenance/pause-workers",
 		"/api/maintenance/resume-workers", "/api/maintenance/clear-cache",
-		"/api/maintenance/rebuild-cache", "/api/security/master-key/rotate",
+		"/api/maintenance/rebuild-cache", "/api/maintenance/clear-body-cache",
+		"/api/security/master-key/rotate",
 		"/api/security/master-key/import",
 	} {
 		item, ok := paths[want].(map[string]any)

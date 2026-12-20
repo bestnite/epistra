@@ -217,6 +217,14 @@ func (s *Server) handleStatus(ctx context.Context, in *struct {
 	if err != nil {
 		return nil, MapError(err)
 	}
+	if core.Reader != nil {
+		bodyStats, berr := core.Reader.ContentCacheStats(ctx)
+		if berr != nil {
+			return nil, MapError(berr)
+		}
+		stats.MessageBodies = bodyStats.Messages
+		stats.MessageBodyBytes = bodyStats.Bytes
+	}
 	resp.Cache = stats
 	resp.Notifications = statusNotifications{
 		PendingJobs: stats.PendingJobs,
@@ -302,9 +310,6 @@ func (s *Server) handleClearCache(ctx context.Context, in *maintenanceInput) (*c
 		if err := core.Sync.ClearCache(ctx, id); err != nil {
 			return nil, MapError(err)
 		}
-		if core.Reader != nil {
-			core.Reader.InvalidateMailbox(id)
-		}
 		cleared += count
 	}
 	out := &clearCacheOutput{}
@@ -341,9 +346,6 @@ func (s *Server) handleRebuildCache(ctx context.Context, in *maintenanceInput) (
 	started := 0
 	coalesced := make([]string, 0)
 	for _, id := range targets {
-		if core.Reader != nil {
-			core.Reader.InvalidateMailbox(id)
-		}
 		res, err := core.Sync.StartRebuild(ctx, id)
 		if err != nil {
 			return nil, MapError(err)
@@ -360,6 +362,35 @@ func (s *Server) handleRebuildCache(ctx context.Context, in *maintenanceInput) (
 	if len(coalesced) > 0 {
 		out.Body.Coalesced = coalesced
 	}
+	return out, nil
+}
+
+type clearBodyCacheOutput struct {
+	Body struct {
+		Cleared int64 `json:"cleared"`
+	}
+}
+
+func (s *Server) handleClearBodyCache(ctx context.Context, in *maintenanceInput) (*clearBodyCacheOutput, error) {
+	_, core, err := s.authWeb(ctx, in.Session, in.CSRF, true)
+	if err != nil {
+		return nil, err
+	}
+	if core.Reader == nil {
+		return nil, APIError(http.StatusServiceUnavailable, "unavailable", "reader is unavailable")
+	}
+	mailboxID := in.mailboxID()
+	if mailboxID != "" {
+		if _, missErr := loadMailbox(ctx, core, mailboxID); missErr != nil {
+			return nil, missErr
+		}
+	}
+	cleared, err := core.Reader.ClearContentCache(ctx, mailboxID)
+	if err != nil {
+		return nil, MapError(err)
+	}
+	out := &clearBodyCacheOutput{}
+	out.Body.Cleared = cleared
 	return out, nil
 }
 
@@ -409,5 +440,14 @@ func init() {
 			Tags:        []string{"maintenance"},
 			Errors:      []int{400, 401, 403, 404, 409, 503},
 		}), s.handleRebuildCache)
+
+		huma.Register(api, WithJSONBodyLimit(huma.Operation{
+			OperationID: "maintenance-clear-body-cache",
+			Method:      http.MethodPost,
+			Path:        "/api/maintenance/clear-body-cache",
+			Summary:     "Clear durable cached message bodies for one or all mailboxes",
+			Tags:        []string{"maintenance"},
+			Errors:      []int{400, 401, 403, 404, 409, 503},
+		}), s.handleClearBodyCache)
 	})
 }

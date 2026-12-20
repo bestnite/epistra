@@ -348,7 +348,8 @@ export const api = {
     pauseWorkers: () => POST<{ workersPaused: boolean }>('/api/maintenance/pause-workers'),
     resumeWorkers: () => POST<{ workersPaused: boolean }>('/api/maintenance/resume-workers'),
     clearCache: (mailboxId?: string) => POST<{ cleared: number }>('/api/maintenance/clear-cache', mailboxId ? { mailboxId } : {}),
-    rebuildCache: (mailboxId?: string) => POST<{ rebuilding: boolean; started?: number; coalesced?: string[] }>('/api/maintenance/rebuild-cache', mailboxId ? { mailboxId } : {})
+    rebuildCache: (mailboxId?: string) => POST<{ rebuilding: boolean; started?: number; coalesced?: string[] }>('/api/maintenance/rebuild-cache', mailboxId ? { mailboxId } : {}),
+    clearBodyCache: (mailboxId?: string) => POST<{ cleared: number }>('/api/maintenance/clear-body-cache', mailboxId ? { mailboxId } : {})
   },
   instance: {
     get: () => GET<InstanceResponse>('/api/instance'),
