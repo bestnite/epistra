@@ -488,7 +488,6 @@
     inset: 0;
     z-index: 70;
     background: var(--overlay);
-    backdrop-filter: blur(1px);
   }
   .dialog-content {
     position: fixed;
