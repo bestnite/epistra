@@ -2060,7 +2060,7 @@ export const en: Record<MessageKey, string> = {
   'browserNotify.testTitle': 'Test notification',
   'browserNotify.testBody': 'Browser notifications are working.',
   'browserNotify.more': 'And {count} more new messages',
-  'statusDock.region': 'Mail download progress',
+  'statusDock.region': 'Mail status and progress',
   'statusDock.archiveTitle': 'Downloading mail history',
   'statusDock.enumerating': 'Scanning mail folders',
   'statusDock.enumeratingCounts': '{processed} downloaded / {total} found',

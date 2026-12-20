@@ -2059,7 +2059,7 @@ export const zhCN = {
   'browserNotify.testTitle': '测试通知',
   'browserNotify.testBody': '浏览器通知工作正常。',
   'browserNotify.more': '另有 {count} 封新邮件',
-  'statusDock.region': '邮件下载进度',
+  'statusDock.region': '邮件状态与进度',
   'statusDock.archiveTitle': '正在下载邮件历史',
   'statusDock.enumerating': '正在扫描邮件文件夹',
   'statusDock.enumeratingCounts': '已下载 {processed} / 已发现 {total} 封邮件',

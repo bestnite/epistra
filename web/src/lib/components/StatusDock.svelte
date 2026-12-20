@@ -114,6 +114,45 @@
     return lines.join('\n') || undefined;
   });
 
+  const syncStates = $derived(mailboxes.filter((m) => Boolean(m.progress)));
+  const syncTotal = $derived(syncStates.reduce((sum, m) => sum + (m.progress?.total || 0), 0));
+  const syncProcessed = $derived(
+    syncStates.reduce((sum, m) => {
+      const p = m.progress;
+      if (!p) return sum;
+      return sum + Math.min(p.processed || 0, p.total || p.processed || 0);
+    }, 0)
+  );
+  const syncUnknown = $derived(syncStates.some((m) => !m.progress?.total));
+  const syncPercent = $derived(
+    syncTotal > 0 && !syncUnknown
+      ? Math.max(0, Math.min(100, Math.floor((syncProcessed / syncTotal) * 100)))
+      : null
+  );
+  const syncDisplayLabel = $derived.by(() => {
+    const p = syncStates[0]?.progress;
+    if (!p) return t('sync.waiting');
+    if (p.phase === 'baseline') {
+      if (syncTotal > 0 && !syncUnknown) {
+        return t('sync.baselineTotal', { processed: syncProcessed, total: syncTotal });
+      }
+      return t('sync.baseline', { processed: syncProcessed });
+    }
+    if (p.phase === 'incremental') {
+      return syncProcessed > 0
+        ? t('sync.incrementalProcessed', { processed: syncProcessed })
+        : t('sync.incremental');
+    }
+    if (p.phase === 'rebuild') {
+      if (syncTotal > 0 && !syncUnknown) {
+        return t('sync.rebuildTotal', { processed: syncProcessed, total: syncTotal });
+      }
+      return t('sync.rebuild', { processed: syncProcessed });
+    }
+    return t('sync.preparing');
+  });
+  const showSync = $derived(!showArchive && (syncBusy || refreshing));
+
   const totals = $derived.by(() => {
     let total = 0;
     let processed = 0;
@@ -548,6 +587,31 @@
         >
           <X class="size-3.5" aria-hidden="true" />
         </button>
+      {/if}
+    </div>
+  {:else if showSync}
+    <div class="flex min-w-0 items-center gap-1.5 sm:gap-2.5" aria-live="polite">
+      <LoaderCircle class="size-4 shrink-0 animate-spin text-muted-foreground" aria-hidden="true" />
+      <span class="hidden truncate text-foreground/90 sm:inline">{syncDisplayLabel}</span>
+      <span class="shrink-0 tabular-nums sm:hidden">
+        {#if syncPercent !== null}{syncPercent}%{:else if syncProcessed > 0}{syncProcessed}{/if}
+      </span>
+      <div
+        class="hidden h-1 w-16 shrink-0 overflow-hidden rounded-full bg-muted sm:block md:w-24"
+        role="progressbar"
+        aria-valuemin="0"
+        aria-valuemax="100"
+        aria-valuenow={syncPercent ?? undefined}
+        aria-valuetext={syncDisplayLabel}
+      >
+        {#if syncPercent !== null}
+          <div class="h-full rounded-full bg-primary transition-[width] duration-300" style={`width:${syncPercent}%`}></div>
+        {:else}
+          <div class="h-full w-1/3 animate-pulse rounded-full bg-primary/60"></div>
+        {/if}
+      </div>
+      {#if syncPercent !== null}
+        <span class="hidden shrink-0 tabular-nums text-muted-foreground sm:inline">{syncPercent}%</span>
       {/if}
     </div>
   {:else if workersPaused}
