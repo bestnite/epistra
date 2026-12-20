@@ -15,9 +15,10 @@
   import ScrollArea from '$lib/components/ui/ScrollArea.svelte';
   import Skeleton from '$lib/components/ui/Skeleton.svelte';
   import HintTip from '$lib/components/ui/HintTip.svelte';
+  import Banner from '$lib/components/ui/Banner.svelte';
   import {
     Menu, Pencil, Search, RefreshCw, PanelLeftClose, PanelLeftOpen, Inbox, Mail, MailOpen, Star,
-    StarOff, Archive, Trash2, Paperclip, CircleAlert, TriangleAlert, LoaderCircle, X, CheckCircle2,
+    StarOff, Archive, Trash2, Paperclip, TriangleAlert, LoaderCircle, X, CheckCircle2,
     FolderSearch, Settings, WifiOff, CheckCheck
   } from '@lucide/svelte';
 
@@ -809,19 +810,17 @@
       {/if}
 
       {#if notice === 'message_unavailable' && !noticeDismissed}
-        <div class="banner banner-warning mx-3 mt-2" role="status">
-          <TriangleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+        <Banner variant="warning" className="mx-3 mt-2">
+          {#snippet actions()}<IconButton label={t('common.dismiss')} size="sm" onclick={dismissNotice}><X class="size-3.5" aria-hidden="true" /></IconButton>{/snippet}
           <span class="min-w-0 flex-1">{t('main.noticeUnavailable')}</span>
-          <IconButton label={t('common.dismiss')} size="sm" onclick={dismissNotice}><X class="size-3.5" aria-hidden="true" /></IconButton>
-        </div>
+        </Banner>
       {/if}
 
       {#if listError && messages.length > 0}
-        <div class="banner banner-destructive mx-3 mt-2" role="alert">
-          <CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+        <Banner variant="destructive" className="mx-3 mt-2">
+          {#snippet actions()}<Button variant="outline" size="sm" onclick={() => loadMessages(false)}>{t('list.retry')}</Button>{/snippet}
           <span class="min-w-0 flex-1">{listError}</span>
-          <Button variant="outline" size="sm" onclick={() => loadMessages(false)}>{t('list.retry')}</Button>
-        </div>
+        </Banner>
       {/if}
 
       <ScrollArea className="min-h-0 flex-1" viewportClass="message-scroll" bind:viewport={listViewport} onscroll={onListScroll}>

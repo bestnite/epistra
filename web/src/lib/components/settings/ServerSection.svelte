@@ -13,9 +13,10 @@
   import AlertDialog from '$lib/components/ui/AlertDialog.svelte';
   import Skeleton from '$lib/components/ui/Skeleton.svelte';
   import HintTip from '$lib/components/ui/HintTip.svelte';
+  import Banner from '$lib/components/ui/Banner.svelte';
   import {
-    Server, Globe, FolderInput, Copy, Check, Plus, Trash2, RefreshCw, Play, CircleAlert,
-    CheckCircle2, Clock, TriangleAlert, Info, ArrowRight, Pause, Radio, Network, Link2
+    Server, Globe, FolderInput, Copy, Check, Plus, Trash2, RefreshCw, Play,
+    Clock, TriangleAlert, ArrowRight, Pause, Radio, Network, Link2
   } from '@lucide/svelte';
 
   let instance = $state<InstanceResponse | null>(null);
@@ -375,18 +376,21 @@
   {/if}
 
   {#if pendingListener}
-    <div class="banner banner-warning" role="status">
-      <Clock class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+    <Banner variant="warning">
+      {#snippet icon()}<Clock class="size-4" aria-hidden="true" />{/snippet}
+      {#snippet actions()}<Button variant="outline" size="sm" loading={listenerConfirmBusy} onclick={confirmListenerFromCurrent}>{t('settings.server.confirmNewAddress')}</Button>{/snippet}
       <div class="flex flex-1 flex-col gap-0.5 text-xs">
         <span class="font-semibold">{t('settings.server.pendingListenerTitle')}</span>
         <span>{t('settings.server.pendingListenerBody', { host: pendingListener.host, port: pendingListener.port, time: listenersDeadlineText })}</span>
       </div>
-      <Button variant="outline" size="sm" loading={listenerConfirmBusy} onclick={confirmListenerFromCurrent}>{t('settings.server.confirmNewAddress')}</Button>
-    </div>
+    </Banner>
   {/if}
 
   {#if loadError}
-    <div class="banner banner-destructive" role="alert"><CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span class="flex-1">{loadError}</span><Button variant="outline" size="sm" onclick={loadInstance}>{t('common.retry')}</Button></div>
+    <Banner variant="destructive">
+      {#snippet actions()}<Button variant="outline" size="sm" onclick={loadInstance}>{t('common.retry')}</Button>{/snippet}
+      <span class="flex-1">{loadError}</span>
+    </Banner>
   {:else if loading && !instance}
     <div class="flex flex-col gap-3"><Skeleton className="h-28 w-full" /><Skeleton className="h-28 w-full" /><Skeleton className="h-40 w-full" /></div>
   {:else if instance}
@@ -409,12 +413,11 @@
           <Input type="number" min={1} max={65535} bind:value={listenerPort} aria-label={t('settings.server.port')} />
         </label>
       </div>
-      {#if listenerError}<div class="banner banner-destructive mt-2" role="alert"><CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span>{listenerError}</span></div>{/if}
+      {#if listenerError}<Banner variant="destructive" className="mt-2">{listenerError}</Banner>{/if}
       {#if listenerTestResult}
-        <div class={cn('banner mt-2', listenerTestResult.ok ? 'banner-success' : 'banner-destructive')} role="status">
-          {#if listenerTestResult.ok}<CheckCircle2 class="mt-0.5 size-4 shrink-0" aria-hidden="true" />{:else}<CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" />{/if}
+        <Banner variant={listenerTestResult.ok ? 'success' : 'destructive'} className="mt-2" role="status">
           <span>{listenerTestResult.message}</span>
-        </div>
+        </Banner>
       {/if}
       <div class="mt-3 flex flex-wrap items-center justify-end gap-2">
         <div class="flex flex-wrap gap-2">
@@ -435,7 +438,7 @@
         <Globe class="size-4" aria-hidden="true" /> {t('settings.server.publicUrl')}
         <HintTip text={t('settings.server.publicUrlHint')} ariaLabel={t('common.helpLabel', { label: t('settings.server.publicUrl') })} />
       </h2>
-      {#if publicError}<div class="banner banner-destructive mt-2" role="alert"><CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span>{publicError}</span></div>{/if}
+      {#if publicError}<Banner variant="destructive" className="mt-2">{publicError}</Banner>{/if}
       <div class="mt-3 flex flex-wrap items-end gap-2">
         <label class="flex min-w-[14rem] flex-1 flex-col gap-1">
           <span class="label-text">{t('settings.server.publicUrl')}</span>
@@ -468,7 +471,7 @@
         <Network class="size-4" aria-hidden="true" /> {t('settings.server.allowlistTitle')}
         <HintTip text={t('settings.server.allowlistIntro')} ariaLabel={t('common.helpLabel', { label: t('settings.server.allowlistTitle') })} />
       </h2>
-      {#if allowError}<div class="banner banner-destructive mt-2" role="alert"><CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span>{allowError}</span></div>{/if}
+      {#if allowError}<Banner variant="destructive" className="mt-2">{allowError}</Banner>{/if}
       {#if allowlist.length === 0}
         <p class="mt-3 rounded-md border border-dashed border-border p-4 text-center text-xs text-muted-foreground">{t('settings.server.allowlistEmpty')}</p>
       {:else}
@@ -514,18 +517,18 @@
         <HintTip text={t('settings.server.dataDirHint')} ariaLabel={t('common.helpLabel', { label: t('settings.server.dataDirTitle') })} />
       </h2>
       {#if !workersPaused}
-        <div class="banner banner-warning mt-2" role="status">
-          <Pause class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+        <Banner variant="warning" className="mt-2">
+          {#snippet icon()}<Pause class="size-4" aria-hidden="true" />{/snippet}
+          {#snippet actions()}<Button variant="outline" size="sm" loading={pausing} onclick={pauseForDataDir}>{t('settings.maintenance.pauseWorkers')}</Button>{/snippet}
           <span class="flex-1 text-xs">{t('settings.server.dataDirPauseFirst')}</span>
-          <Button variant="outline" size="sm" loading={pausing} onclick={pauseForDataDir}>{t('settings.maintenance.pauseWorkers')}</Button>
-        </div>
+        </Banner>
       {:else}
-        <div class="banner mt-2" role="status">
-          <Pause class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+        <Banner className="mt-2">
+          {#snippet icon()}<Pause class="size-4" aria-hidden="true" />{/snippet}
           <span class="flex-1 text-xs">{t('settings.server.dataDirPaused')}</span>
-        </div>
+        </Banner>
       {/if}
-      {#if dataDirError}<div class="banner banner-destructive mt-2" role="alert"><CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span>{dataDirError}</span></div>{/if}
+      {#if dataDirError}<Banner variant="destructive" className="mt-2">{dataDirError}</Banner>{/if}
       <div class="mt-3 flex flex-wrap items-end gap-2">
         <label class="flex min-w-[14rem] flex-1 flex-col gap-1">
           <span class="label-text">{t('settings.server.dataDir')}</span>

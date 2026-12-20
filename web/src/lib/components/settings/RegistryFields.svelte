@@ -13,6 +13,7 @@
   import ErrorSummary, { type SummaryError } from '$lib/components/ui/ErrorSummary.svelte';
   import AlertDialog from '$lib/components/ui/AlertDialog.svelte';
   import HintTip from '$lib/components/ui/HintTip.svelte';
+  import Banner from '$lib/components/ui/Banner.svelte';
   import { Save, ChevronDown, ChevronRight, TriangleAlert } from '@lucide/svelte';
 
   let {
@@ -259,11 +260,11 @@
 <div class="flex flex-col gap-3">
   <ErrorSummary title={t('settings.errorSummaryTitle')} errors={summaryErrors} />
   {#if saveError}
-    <div class="banner banner-destructive" role="alert">
-      <TriangleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+    <Banner variant="destructive">
+      {#snippet icon()}<TriangleAlert class="size-4" aria-hidden="true" />{/snippet}
+      {#snippet actions()}{#if stale}<Button variant="outline" size="sm" onclick={reloadSettings}>{t('settings.staleReload')}</Button>{/if}{/snippet}
       <span class="min-w-0 flex-1">{saveError}</span>
-      {#if stale}<Button variant="outline" size="sm" onclick={reloadSettings}>{t('settings.staleReload')}</Button>{/if}
-    </div>
+    </Banner>
   {/if}
 
   <div class="settings-card">

@@ -23,9 +23,10 @@
   import ConnectionsSection from '$lib/components/settings/ConnectionsSection.svelte';
   import MaintenanceSection from '$lib/components/settings/MaintenanceSection.svelte';
   import HintTip from '$lib/components/ui/HintTip.svelte';
+  import Banner from '$lib/components/ui/Banner.svelte';
   import {
     ArrowLeft, SlidersHorizontal, RefreshCw, BookOpen, Shield, PencilLine, AtSign, BellRing,
-    ListOrdered, Gauge, LockKeyhole, Server, Database, Plug, Activity, CircleAlert
+    ListOrdered, Gauge, LockKeyhole, Server, Database, Plug, Activity
   } from '@lucide/svelte';
 
   type SectionKey =
@@ -310,11 +311,10 @@
 
         <div class="settings-section-body">
           {#if loadError}
-            <div class="banner banner-destructive" role="alert">
-              <CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+            <Banner variant="destructive">
+              {#snippet actions()}<Button variant="outline" size="sm" onclick={loadSettings}>{t('common.retry')}</Button>{/snippet}
               <span class="flex-1">{loadError}</span>
-              <Button variant="outline" size="sm" onclick={loadSettings}>{t('common.retry')}</Button>
-            </div>
+            </Banner>
           {/if}
 
           {#if needsSettings}

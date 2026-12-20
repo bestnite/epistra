@@ -22,7 +22,7 @@
       role={toast.variant === 'destructive' ? 'alert' : 'status'}
       transition:fly={{ y: 8, duration: 140 }}
     >
-      <span class="mt-0.5 shrink-0" aria-hidden="true">
+      <span class="flex h-5 shrink-0 items-center" aria-hidden="true">
         {#if toast.variant === 'destructive'}
           <CircleAlert class="size-4 text-destructive" />
         {:else if toast.variant === 'success'}
@@ -34,7 +34,7 @@
         {/if}
       </span>
       <div class="min-w-0 flex-1">
-        <p class="text-sm font-medium leading-snug">{toast.title}</p>
+        <p class="text-sm font-medium leading-5">{toast.title}</p>
         {#if toast.description}
           <p class="mt-0.5 text-xs leading-relaxed text-muted-foreground">{toast.description}</p>
         {/if}
@@ -53,7 +53,7 @@
       </div>
       <button
         type="button"
-        class="icon-btn icon-btn-sm -mr-1 -mt-1 shrink-0"
+        class="icon-btn icon-btn-sm -mr-1 -mt-1.5 shrink-0"
         aria-label={t('toast.close')}
         onclick={() => app.dismissToast(toast.id)}
       >

@@ -173,7 +173,7 @@ func oauthCallbackURL(publicBaseURL, provider string) string {
 	if base == "" {
 		return ""
 	}
-	return base + "/api/oauth/callback/" + provider
+	return base + "/api/oauth/callback/" + oauthCallbackProvider(provider)
 }
 
 func (s *Server) handleSetupValidate(ctx context.Context, in *setupValidateInput) (*setupValidateOutput, error) {

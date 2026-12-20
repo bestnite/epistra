@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -17,12 +18,20 @@ import (
 )
 
 const (
-	oauthProviderGmail = "gmail"
-	oauthProviderGraph = "graph"
+	oauthProviderGmail   = "gmail"
+	oauthProviderGraph   = "graph"
+	oauthProviderOutlook = "outlook"
 )
 
 func validOAuthProvider(provider string) bool {
 	return provider == oauthProviderGmail || provider == oauthProviderGraph
+}
+
+func oauthCallbackProvider(provider string) string {
+	if provider == oauthProviderGraph {
+		return oauthProviderOutlook
+	}
+	return provider
 }
 
 type connectionProviderView struct {
@@ -45,7 +54,7 @@ func profileCallbackURL(profile *bootstrap.Profile, provider string) string {
 	if base == "" {
 		return ""
 	}
-	return base + "/api/oauth/callback/" + provider
+	return base + "/api/oauth/callback/" + oauthCallbackProvider(provider)
 }
 
 func buildConnectionProviderView(profile *bootstrap.Profile, provider string) connectionProviderView {
@@ -273,7 +282,7 @@ func (s *Server) handleConnectionsAuthorize(ctx context.Context, in *connectionA
 	return out, nil
 }
 
-func connectionRedirectURL(kind, provider, mailboxID, reason string, reconnected bool) string {
+func connectionRedirectURL(kind, provider, mailboxID, reason, providerError, providerDetail string, reconnected bool) string {
 	q := url.Values{}
 	q.Set("oauth", kind)
 	q.Set("provider", provider)
@@ -282,6 +291,12 @@ func connectionRedirectURL(kind, provider, mailboxID, reason string, reconnected
 	}
 	if reason != "" {
 		q.Set("reason", reason)
+	}
+	if providerError != "" {
+		q.Set("providerError", providerError)
+	}
+	if providerDetail != "" {
+		q.Set("providerDetail", providerDetail)
 	}
 	if reconnected {
 		q.Set("reconnected", "1")
@@ -313,17 +328,60 @@ func oauthCallbackErrorReason(err error) string {
 	}
 }
 
+// sanitizeProviderText keeps provider-supplied error text display-safe:
+// control characters, format characters and whitespace runs collapse to single
+// spaces, invalid UTF-8 is dropped, and the result is truncated to max runes
+// without splitting a multi-byte character.
+func sanitizeProviderText(raw string, max int) string {
+	if raw == "" || max <= 0 {
+		return ""
+	}
+	raw = strings.ToValidUTF8(raw, "")
+	var b strings.Builder
+	pendingSpace := false
+	for _, r := range raw {
+		if unicode.IsSpace(r) || unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			pendingSpace = b.Len() > 0
+			continue
+		}
+		if pendingSpace {
+			b.WriteByte(' ')
+			pendingSpace = false
+		}
+		b.WriteRune(r)
+	}
+	return strings.TrimSpace(truncateUTF8Runes(b.String(), max))
+}
+
+func truncateUTF8Runes(s string, max int) string {
+	if max <= 0 {
+		return ""
+	}
+	count := 0
+	for i := range s {
+		if count == max {
+			return s[:i]
+		}
+		count++
+	}
+	return s
+}
+
 // handleOAuthCallback is a browser navigation endpoint. Every failure is
-// reported by redirecting to a fixed local route with a short reason token;
-// no provider error text, code, state, or URL is echoed.
+// reported by redirecting to a fixed local route with a short reason token and,
+// for provider denials, sanitized provider error code and description query
+// params for display; authorization code, state, and URLs are never echoed.
 func (s *Server) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 	rawProvider := strings.ToLower(strings.TrimSpace(chi.URLParam(r, "provider")))
 	provider := "unknown"
-	if validOAuthProvider(rawProvider) {
-		provider = rawProvider
+	switch rawProvider {
+	case oauthProviderGmail:
+		provider = oauthProviderGmail
+	case oauthProviderGraph, oauthProviderOutlook:
+		provider = oauthProviderGraph
 	}
 	redirectError := func(reason string) {
-		writeLocalRedirect(w, connectionRedirectURL("error", provider, "", reason, false))
+		writeLocalRedirect(w, connectionRedirectURL("error", provider, "", reason, "", "", false))
 	}
 	if provider == "unknown" {
 		redirectError("invalid_provider")
@@ -347,7 +405,12 @@ func (s *Server) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	q := r.URL.Query()
 	if strings.TrimSpace(q.Get("error")) != "" {
-		redirectError("provider_denied")
+		writeLocalRedirect(w, connectionRedirectURL(
+			"error", provider, "", "provider_denied",
+			sanitizeProviderText(q.Get("error"), 100),
+			sanitizeProviderText(q.Get("error_description"), 500),
+			false,
+		))
 		return
 	}
 	state := strings.TrimSpace(q.Get("state"))
@@ -372,7 +435,7 @@ func (s *Server) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 	if mb != nil && mb.State == domain.MailboxActive && !s.RT.Paused() {
 		triggerInboxAsync(core, result.MailboxID)
 	}
-	writeLocalRedirect(w, connectionRedirectURL("success", provider, result.MailboxID, "", result.Reconnected))
+	writeLocalRedirect(w, connectionRedirectURL("success", provider, result.MailboxID, "", "", "", result.Reconnected))
 }
 
 func init() {

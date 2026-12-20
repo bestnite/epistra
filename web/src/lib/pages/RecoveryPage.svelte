@@ -9,6 +9,7 @@
   import Checkbox from '$lib/components/ui/Checkbox.svelte';
   import Badge from '$lib/components/ui/Badge.svelte';
   import Link from '$lib/components/ui/Link.svelte';
+  import Banner from '$lib/components/ui/Banner.svelte';
   import FormField from '$lib/components/FormField.svelte';
   import { KeyRound, LoaderCircle, CircleAlert, CheckCircle2, Database, ArrowLeft, ShieldAlert } from '@lucide/svelte';
 
@@ -179,8 +180,11 @@
 
     {#if !unlocked}
       <div class="panel mx-auto flex w-full max-w-md flex-col gap-4 p-5">
-        <div class="banner"><ShieldAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span>{t('recovery.readOnlyNotice')}</span></div>
-        {#if unlockError}<div class="banner banner-destructive" role="alert">{unlockError}</div>{/if}
+        <Banner>
+          {#snippet icon()}<ShieldAlert class="size-4" aria-hidden="true" />{/snippet}
+          <span>{t('recovery.readOnlyNotice')}</span>
+        </Banner>
+        {#if unlockError}<Banner variant="destructive">{unlockError}</Banner>{/if}
         <form class="flex flex-col gap-3" onsubmit={(e) => { e.preventDefault(); unlock(); }}>
           <FormField label={t('recovery.credential')} id="recovery-cred" required>
             <Input id="recovery-cred" type="password" className="font-mono" bind:value={credential} autocomplete="off" invalid={Boolean(unlockError)} />
@@ -191,12 +195,15 @@
     {:else if loading}
       <div class="panel flex items-center gap-2 text-sm text-muted-foreground"><LoaderCircle class="size-4 animate-spin" aria-hidden="true" /> {t('common.loading')}</div>
     {:else if loadError}
-      <div class="panel flex flex-col items-start gap-3"><div class="banner banner-destructive w-full">{loadError}</div><Button variant="outline" onclick={loadStatus}>{t('common.retry')}</Button></div>
+      <div class="panel flex flex-col items-start gap-3"><Banner variant="destructive" className="w-full">{loadError}</Banner><Button variant="outline" onclick={loadStatus}>{t('common.retry')}</Button></div>
     {:else if status}
       <div class="panel flex flex-col gap-3">
         <h2 class="text-sm font-semibold">{t('recovery.databaseStatus')}</h2>
         {#if !status.healthy}
-          <div class="banner banner-warning" role="status"><CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span>{t('recovery.unreachable')}</span></div>
+          <Banner variant="warning">
+            {#snippet icon()}<CircleAlert class="size-4" aria-hidden="true" />{/snippet}
+            <span>{t('recovery.unreachable')}</span>
+          </Banner>
         {/if}
         <dl class="grid gap-x-4 gap-y-2 text-xs sm:grid-cols-[9rem_1fr]">
           <dt class="text-muted-foreground">{t('recovery.engine')}</dt><dd class="font-mono">{status.database.engine}</dd>
@@ -216,9 +223,9 @@
           <p class="mt-1 text-xs text-muted-foreground">{t('recovery.masterKeyHint')}</p>
         </div>
         {#if masterKeyDone}
-          <div class="banner banner-success" role="status"><CheckCircle2 class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span>{t('recovery.masterKeyApplied')}</span></div>
+          <Banner variant="success"><span>{t('recovery.masterKeyApplied')}</span></Banner>
         {/if}
-        {#if masterKeyError}<div class="banner banner-destructive" role="alert">{masterKeyError}</div>{/if}
+        {#if masterKeyError}<Banner variant="destructive">{masterKeyError}</Banner>{/if}
         <form class="flex flex-col gap-3 sm:flex-row sm:items-end" onsubmit={(e) => { e.preventDefault(); importMasterKey(); }}>
           <FormField label={t('recovery.masterKeyLabel')} id="recovery-master-key" className="flex-1">
             <Input id="recovery-master-key" type="password" className="font-mono" autocomplete="off" placeholder={t('recovery.masterKeyPlaceholder')} bind:value={masterKey} invalid={Boolean(masterKeyError)} />
@@ -233,10 +240,10 @@
           <p class="mt-1 text-xs text-muted-foreground">{t('recovery.repairHint')}</p>
         </div>
         {#if applied}
-          <div class="banner banner-success" role="status"><CheckCircle2 class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span>{t('recovery.applied')}</span></div>
+          <Banner variant="success"><span>{t('recovery.applied')}</span></Banner>
         {/if}
-        {#if testError}<div class="banner banner-destructive" role="alert">{testError}</div>{/if}
-        {#if applyError}<div class="banner banner-destructive" role="alert">{applyError}</div>{/if}
+        {#if testError}<Banner variant="destructive">{testError}</Banner>{/if}
+        {#if applyError}<Banner variant="destructive">{applyError}</Banner>{/if}
         <form class="grid gap-4 sm:grid-cols-2" onsubmit={(e) => { e.preventDefault(); testConnection(); }} oninput={() => { if (testResult) testResult = null; }}>
           {#if isPostgres}
             <FormField label={t('setup.pgHost')} id="recovery-pghost" required><Input id="recovery-pghost" bind:value={pgHost} /></FormField>

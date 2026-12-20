@@ -15,9 +15,10 @@
   import AlertDialog from '$lib/components/ui/AlertDialog.svelte';
   import Skeleton from '$lib/components/ui/Skeleton.svelte';
   import HintTip from '$lib/components/ui/HintTip.svelte';
+  import Banner from '$lib/components/ui/Banner.svelte';
   import {
     KeyRound, Lock, ShieldCheck, Download, Upload, Copy, CheckCircle2, CircleAlert, LoaderCircle,
-    RefreshCw, Trash2, FileJson, TriangleAlert, Info, LogOut, ScrollText, RotateCw, Eye, EyeOff
+    RefreshCw, Trash2, FileJson, TriangleAlert, LogOut, ScrollText, RotateCw, Eye, EyeOff
   } from '@lucide/svelte';
 
   interface SessionView {
@@ -492,7 +493,10 @@
       <Button variant="ghost" size="sm" loading={sessionsLoading} onclick={loadSessions}><RefreshCw class="size-3.5" aria-hidden="true" /> {t('common.refresh')}</Button>
     </div>
     {#if sessionsError}
-      <div class="banner banner-destructive mt-3" role="alert"><CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span class="flex-1">{sessionsError}</span><Button variant="outline" size="sm" onclick={loadSessions}>{t('common.retry')}</Button></div>
+      <Banner variant="destructive" className="mt-3">
+        {#snippet actions()}<Button variant="outline" size="sm" onclick={loadSessions}>{t('common.retry')}</Button>{/snippet}
+        <span class="flex-1">{sessionsError}</span>
+      </Banner>
     {:else if sessionsLoading && sessions.length === 0}
       <div class="mt-3 flex flex-col gap-2"><Skeleton className="h-10 w-full" /><Skeleton className="h-10 w-full" /></div>
     {:else if sessions.length === 0}
@@ -593,7 +597,7 @@
 <!-- Password dialog -->
 <Dialog bind:open={pwOpen} title={t('settings.security.changePassword')} description={t('settings.security.passwordTitle')} size="sm">
   <form class="flex flex-col gap-3" onsubmit={(e) => { e.preventDefault(); void changePassword(); }}>
-    {#if pwError}<div class="banner banner-destructive" role="alert"><CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span>{pwError}</span></div>{/if}
+    {#if pwError}<Banner variant="destructive">{pwError}</Banner>{/if}
     <label class="flex flex-col gap-1">
       <span class="label-text">{t('auth.currentPassword')}</span>
       <Input type={showPw ? 'text' : 'password'} autocomplete="current-password" bind:value={currentPw} invalid={Boolean(pwFieldErrors.currentPassword)} aria-label={t('auth.currentPassword')} />
@@ -617,8 +621,8 @@
 <!-- Master key dialog -->
 <Dialog bind:open={mkOpen} title={t('settings.security.masterKeyTitle')} description={t('settings.security.masterKeyIntro')} size="md">
   <form class="flex flex-col gap-3" onsubmit={(e) => { e.preventDefault(); void rotateMasterKey(); }}>
-    {#if mkError}<div class="banner banner-destructive" role="alert"><CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span>{mkError}</span></div>{/if}
-    <div class="banner banner-warning"><TriangleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span>{t('settings.security.masterKeyConfirmBody')}</span></div>
+    {#if mkError}<Banner variant="destructive">{mkError}</Banner>{/if}
+    <Banner variant="warning">{t('settings.security.masterKeyConfirmBody')}</Banner>
     <div class="inline-flex w-fit rounded-lg bg-muted p-0.5" role="group" aria-label={t('settings.security.masterKeyTitle')}>
       <button type="button" class="rounded-md px-3 py-1.5 text-xs font-medium" aria-pressed={mkMode === 'generate'} class:bg-background={mkMode === 'generate'} class:shadow-xs={mkMode === 'generate'} onclick={() => { mkMode = 'generate'; mkError = ''; }}>{t('settings.security.masterKeyGenerate')}</button>
       <button type="button" class="rounded-md px-3 py-1.5 text-xs font-medium" aria-pressed={mkMode === 'import'} class:bg-background={mkMode === 'import'} class:shadow-xs={mkMode === 'import'} onclick={() => { mkMode = 'import'; mkError = ''; }}>{t('settings.security.masterKeyImport')}</button>
@@ -641,8 +645,8 @@
 <!-- Recovery renew password dialog -->
 <Dialog bind:open={renewOpen} title={t('settings.security.renewRecovery')} description={t('settings.security.renewConfirmBody')} size="sm">
   <form class="flex flex-col gap-3" onsubmit={(e) => { e.preventDefault(); void renewRecovery(); }}>
-    {#if renewError}<div class="banner banner-destructive" role="alert"><CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span>{renewError}</span></div>{/if}
-    <div class="banner banner-warning"><TriangleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span>{t('settings.security.renewConfirmBody')}</span></div>
+    {#if renewError}<Banner variant="destructive">{renewError}</Banner>{/if}
+    <Banner variant="warning">{t('settings.security.renewConfirmBody')}</Banner>
     <label class="flex flex-col gap-1">
       <span class="label-text">{t('auth.currentPassword')}</span>
       <Input type="password" autocomplete="current-password" bind:value={renewPw} aria-label={t('auth.currentPassword')} />
@@ -657,7 +661,7 @@
 <!-- New recovery credential shown once -->
 <Dialog bind:open={recoveryDialogOpen} title={t('settings.security.newRecoveryCredential')} description={t('settings.security.recoveryIntro')} size="md" onOpenChange={(o) => { if (!o && !recoveryAck) recoveryDialogOpen = true; }}>
   <div class="flex flex-col gap-3">
-    <div class="banner banner-warning"><TriangleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span>{t('setup.recoveryShownOnce')}</span></div>
+    <Banner variant="warning">{t('setup.recoveryShownOnce')}</Banner>
     <pre class="scroll-area break-all rounded-md border border-border bg-muted/30 p-3 font-mono text-xs">{recoveryCredential}</pre>
     <Button variant="outline" size="sm" className="self-start" onclick={copyRecovery}>
       {#if recoveryCopied}<CheckCircle2 class="size-3.5" aria-hidden="true" />{:else}<Copy class="size-3.5" aria-hidden="true" />{/if}
@@ -676,7 +680,7 @@
 <!-- Import dialog -->
 <Dialog bind:open={importOpen} title={t('settings.security.importTitle')} description={t('settings.security.importIntro')} size="lg">
   <div class="flex flex-col gap-3">
-    {#if importError}<div class="banner banner-destructive" role="alert"><CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span>{importError}</span></div>{/if}
+    {#if importError}<Banner variant="destructive">{importError}</Banner>{/if}
     <div class="flex flex-wrap items-end gap-2">
       <label class="flex flex-1 flex-col gap-1">
         <span class="label-text">{t('settings.security.importFile')}</span>
@@ -698,19 +702,18 @@
 
     {#if importPreview}
       {#if !importValid && importPreview.errors?.length}
-        <div class="banner banner-destructive" role="alert">
-          <CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+        <Banner variant="destructive">
           <ul class="flex flex-col gap-0.5 text-xs">
             {#each importPreview.errors as e, i (e.field + i)}
               <li><span class="font-mono">{e.field}</span>: {e.message}</li>
             {/each}
           </ul>
-        </div>
+        </Banner>
       {/if}
-      <div class={importPreview.valid === false ? 'banner banner-destructive' : 'banner banner-success'} role="status">
-        {#if importPreview.valid === false}<CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span>{t('settings.security.importInvalid')}</span>
-        {:else}<CheckCircle2 class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span>{t('settings.security.importPreview')}: {importChanges.length}</span>{/if}
-      </div>
+      <Banner variant={importPreview.valid === false ? 'destructive' : 'success'} role="status">
+        {#if importPreview.valid === false}<span>{t('settings.security.importInvalid')}</span>
+        {:else}<span>{t('settings.security.importPreview')}: {importChanges.length}</span>{/if}
+      </Banner>
 
       {#if importNewHosts.length > 0}
         <div class="rounded-md border border-warning-border bg-warning-bg p-2.5 text-xs text-warning-fg" role="status">
@@ -765,7 +768,7 @@
       {/if}
 
       {#if importRulesDisabled > 0}
-        <div class="banner banner-warning" role="status"><TriangleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span>{t('settings.security.importDisabledRules', { count: importRulesDisabled })}</span></div>
+        <Banner variant="warning">{t('settings.security.importDisabledRules', { count: importRulesDisabled })}</Banner>
       {/if}
       {#if importRulesErrors.length > 0}
         <ul class="flex flex-col gap-1 text-xs text-warning-fg">
@@ -809,5 +812,3 @@
   onConfirm={revokeSession}
   onCancel={() => { revokeTarget = null; revokeOpen = false; }}
 />
-
-

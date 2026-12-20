@@ -9,7 +9,8 @@
   import Badge from '$lib/components/ui/Badge.svelte';
   import Skeleton from '$lib/components/ui/Skeleton.svelte';
   import HintTip from '$lib/components/ui/HintTip.svelte';
-  import { Save, RefreshCw, CircleAlert, Info, FolderTree, LoaderCircle } from '@lucide/svelte';
+  import Banner from '$lib/components/ui/Banner.svelte';
+  import { Save, RefreshCw, CircleAlert, FolderTree, LoaderCircle } from '@lucide/svelte';
 
   const MAPPABLE_ROLES = ['inbox', 'sent', 'drafts', 'trash', 'junk', 'archive'] as const;
 
@@ -221,7 +222,10 @@
     </div>
   </div>
 {:else if !mailbox}
-  <div class="banner banner-warning" role="status"><CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span>{t('settings.identity.noMailboxes')}</span></div>
+  <Banner variant="warning">
+    {#snippet icon()}<CircleAlert class="size-4" aria-hidden="true" />{/snippet}
+    <span>{t('settings.identity.noMailboxes')}</span>
+  </Banner>
 {:else}
   <div class="flex flex-col gap-4">
     <section class="panel">
@@ -235,7 +239,7 @@
           <Badge variant="outline">{mailbox.email}</Badge>
         </div>
       </div>
-      {#if saveError}<div class="banner banner-destructive mt-3" role="alert"><CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span>{saveError}</span></div>{/if}
+      {#if saveError}<Banner variant="destructive" className="mt-3">{saveError}</Banner>{/if}
       <div class="mt-3 grid gap-3 sm:grid-cols-2">
         <label class="flex flex-col gap-1">
           <span class="label-text">{t('settings.identity.name')}</span>
@@ -276,9 +280,9 @@
         </div>
       </div>
       {#if !isImap}
-        <div class="banner mt-3"><Info class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span>{t('settings.identity.providerManaged')}</span></div>
+        <Banner className="mt-3">{t('settings.identity.providerManaged')}</Banner>
       {/if}
-      {#if foldersError}<div class="banner banner-destructive mt-3" role="alert"><CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span>{foldersError}</span></div>{/if}
+      {#if foldersError}<Banner variant="destructive" className="mt-3">{foldersError}</Banner>{/if}
       {#if foldersLoading && folders.length === 0}
         <div class="mt-3 flex flex-col gap-2"><Skeleton className="h-9 w-full" /><Skeleton className="h-9 w-full" /><Skeleton className="h-9 w-full" /></div>
       {:else if folders.length === 0}

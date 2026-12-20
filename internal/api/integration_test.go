@@ -385,7 +385,7 @@ func TestIntegrationSetupAuthSettingsInstanceStatus(t *testing.T) {
 	if got, want := intString(t, "setup validate", callbacks, "gmail"), publicBase+"/api/oauth/callback/gmail"; got != want {
 		t.Fatalf("gmail callback = %q, want %q", got, want)
 	}
-	if got, want := intString(t, "setup validate", callbacks, "graph"), publicBase+"/api/oauth/callback/graph"; got != want {
+	if got, want := intString(t, "setup validate", callbacks, "graph"), publicBase+"/api/oauth/callback/outlook"; got != want {
 		t.Fatalf("graph callback = %q, want %q", got, want)
 	}
 
@@ -877,7 +877,7 @@ func TestIntegrationSetupAuthSettingsInstanceStatus(t *testing.T) {
 	if len(allow) != 1 || allow[0].(map[string]any)["service"] != "ntfy" {
 		t.Fatalf("network allowlist = %#v", allow)
 	}
-	if intMap(t, "instance network put", doc, "callbacks")["graph"] != "https://mail.example.com/api/oauth/callback/graph" {
+	if intMap(t, "instance network put", doc, "callbacks")["graph"] != "https://mail.example.com/api/oauth/callback/outlook" {
 		t.Fatalf("network callbacks = %#v", doc["callbacks"])
 	}
 	status, _, body = c.mutate(http.MethodPut, "/api/instance/network", map[string]any{

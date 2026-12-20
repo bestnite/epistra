@@ -15,9 +15,10 @@
   import AlertDialog from '$lib/components/ui/AlertDialog.svelte';
   import HintTip from '$lib/components/ui/HintTip.svelte';
   import ErrorSummary, { type SummaryError } from '$lib/components/ui/ErrorSummary.svelte';
+  import Banner from '$lib/components/ui/Banner.svelte';
   import {
     Plus, Send, Pencil, Trash2, KeyRound, Bell, Webhook, Radio, CheckCircle2, CircleAlert,
-    LoaderCircle, TriangleAlert, BellRing, RefreshCw, ShieldOff
+    LoaderCircle, BellRing, RefreshCw, ShieldOff
   } from '@lucide/svelte';
 
   let {
@@ -345,7 +346,7 @@
 
 <div class="flex flex-col gap-4">
   {#if workersPaused}
-    <div class="banner banner-warning" role="status"><TriangleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span>{t('settings.notifications.pausedBanner')}</span></div>
+    <Banner variant="warning">{t('settings.notifications.pausedBanner')}</Banner>
   {/if}
 
   <section>
@@ -371,10 +372,10 @@
     </div>
 
     {#if loadError}
-      <div class="banner banner-destructive m-4" role="alert">
-        <CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span class="flex-1">{loadError}</span>
-        <Button variant="outline" size="sm" onclick={() => loadDestinations(false)}>{t('common.retry')}</Button>
-      </div>
+      <Banner variant="destructive" className="m-4">
+        {#snippet actions()}<Button variant="outline" size="sm" onclick={() => loadDestinations(false)}>{t('common.retry')}</Button>{/snippet}
+        <span class="flex-1">{loadError}</span>
+      </Banner>
     {:else if loading && destinations.length === 0}
       <div class="flex items-center gap-2 p-5 text-xs text-muted-foreground"><LoaderCircle class="size-3.5 animate-spin" aria-hidden="true" /> {t('common.loading')}</div>
     {:else if destinations.length === 0}
@@ -447,7 +448,7 @@
           <HintTip text={t('settings.notifications.fallbackHint')} ariaLabel={t('common.helpLabel', { label: t('settings.notifications.fallbackTitle') })} />
         </h3>
       </div>
-      {#if fallbackError}<div class="banner banner-destructive mt-2" role="alert"><CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span>{fallbackError}</span></div>{/if}
+      {#if fallbackError}<Banner variant="destructive" className="mt-2">{fallbackError}</Banner>{/if}
       {#if destinations.length === 0}
         <p class="mt-2 text-xs text-muted-foreground">{t('settings.notifications.noDestinations')}</p>
       {:else}
@@ -478,7 +479,7 @@
 >
   <form class="flex flex-col gap-3" onsubmit={(e) => { e.preventDefault(); void saveDestination(); }}>
     <ErrorSummary errors={formSummaryErrors} />
-    {#if formError}<div class="banner banner-destructive" role="alert"><CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span>{formError}</span></div>{/if}
+    {#if formError}<Banner variant="destructive">{formError}</Banner>{/if}
     <div class="grid gap-3 sm:grid-cols-2">
       <label class="flex flex-col gap-1">
         <span class="label-text">{t('settings.notifications.name')}</span>

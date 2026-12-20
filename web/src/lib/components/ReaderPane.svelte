@@ -23,6 +23,7 @@
   import Badge from '$lib/components/ui/Badge.svelte';
   import Skeleton from '$lib/components/ui/Skeleton.svelte';
   import ScrollArea from '$lib/components/ui/ScrollArea.svelte';
+  import Banner from '$lib/components/ui/Banner.svelte';
   import FormField from '$lib/components/FormField.svelte';
   import {
     ArrowLeft, Reply, ReplyAll, Forward, MailOpen, Mail, Star, StarOff, Archive, FolderInput,
@@ -1771,8 +1772,8 @@ hr{border:0;border-top:1px solid ${border};margin:1em 0;}
 
         <div class="flex min-w-0 flex-col gap-3">
         {#if detail.message.junk || detail.message.phishing || detail.viewer.remoteContentDisabledReason}
-          <div class="banner banner-warning" role="status">
-            <ShieldAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+          <Banner variant="warning">
+            {#snippet icon()}<ShieldAlert class="size-4" aria-hidden="true" />{/snippet}
             <div class="min-w-0">
               <p class="font-semibold">{t('reader.junkNoticeTitle')}</p>
               <p class="mt-0.5">{detail.message.phishing ? t('reader.junkNoticeBodyPhishing') : t('reader.junkNoticeBody')}</p>
@@ -1780,15 +1781,15 @@ hr{border:0;border-top:1px solid ${border};margin:1em 0;}
                 <p class="mt-0.5 opacity-90">{reasonText(detail.viewer.remoteContentDisabledReason)}</p>
               {/if}
             </div>
-          </div>
+          </Banner>
         {:else if remoteHasBlocked && contentMode !== 'html'}
-          <div class="banner" role="status">
-            <ImageOff class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+          <Banner>
+            {#snippet icon()}<ImageOff class="size-4" aria-hidden="true" />{/snippet}
             <div class="min-w-0 flex-1">
               <p class="font-medium">{t('remote.blockedTitle')} · {t('remote.blockedSites', { sites: remoteBlockedSites.length, resources: remoteBlockedSites.reduce((n, s) => n + s.count, 0) })}</p>
               <p class="mt-0.5 text-muted-foreground">{t('remote.readOnlyMode')}</p>
             </div>
-          </div>
+          </Banner>
         {:else if remoteHasBlocked && contentMode === 'html'}
           <div class="rounded-lg border border-border bg-muted/45 p-2.5" role="status" aria-label={t('remote.blockedTitle')}>
             <div class="flex flex-col gap-2 sm:flex-row sm:items-start">
@@ -1922,7 +1923,7 @@ hr{border:0;border-top:1px solid ${border};margin:1em 0;}
   {#if moveLoading}
     <div class="flex items-center gap-2 text-xs text-muted-foreground"><LoaderCircle class="size-3.5 animate-spin" aria-hidden="true" /> {t('common.loading')}</div>
   {:else if moveError}
-    <div class="banner banner-destructive">{moveError}</div>
+    <Banner variant="destructive">{moveError}</Banner>
   {:else if moveFolders.length === 0}
     <p class="text-xs text-muted-foreground">{t('reader.noDestinationFolders')}</p>
   {:else}
@@ -1954,7 +1955,7 @@ hr{border:0;border-top:1px solid ${border};margin:1em 0;}
         </div>
       {/if}
       {#if !caps.move && !caps.labels}
-        <div class="banner">{t('reader.unsupportedAction', { action: t('reader.moveTo'), reason: caps.move ? t('reader.unsupported.labels') : t('reader.unsupported.move') })}</div>
+        <Banner>{t('reader.unsupportedAction', { action: t('reader.moveTo'), reason: caps.move ? t('reader.unsupported.labels') : t('reader.unsupported.move') })}</Banner>
       {/if}
     </div>
   {/if}
@@ -2002,11 +2003,17 @@ hr{border:0;border-top:1px solid ${border};margin:1em 0;}
   {#if detail}
     <div class="flex flex-col gap-3">
       {#if ruleDlg.decision === 'allow'}
-        <div class="banner banner-warning"><CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span>{t('remote.allowBroadWarning')}</span></div>
+        <Banner variant="warning">
+          {#snippet icon()}<CircleAlert class="size-4" aria-hidden="true" />{/snippet}
+          <span>{t('remote.allowBroadWarning')}</span>
+        </Banner>
       {:else}
-        <div class="banner banner-warning"><CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span>{t('remote.blockBroadWarning')}</span></div>
+        <Banner variant="warning">
+          {#snippet icon()}<CircleAlert class="size-4" aria-hidden="true" />{/snippet}
+          <span>{t('remote.blockBroadWarning')}</span>
+        </Banner>
       {/if}
-      {#if ruleDlg.error}<div class="banner banner-destructive" role="alert">{ruleDlg.error}</div>{/if}
+      {#if ruleDlg.error}<Banner variant="destructive">{ruleDlg.error}</Banner>{/if}
       <FormField label={t('remote.targetLabel')} id="remote-target-type">
         <Select value={ruleDlg.type} onValueChange={onRuleTypeChange} ariaLabel={t('remote.targetLabel')} options={[
           { value: 'resource_origin', label: t('remote.targetOrigin', { value: detail.viewer.remote.sites[0]?.origin || '…' }) },
@@ -2049,15 +2056,18 @@ hr{border:0;border-top:1px solid ${border};margin:1em 0;}
   {#if detail}
     <div class="flex flex-col gap-3">
       {#if (dataUrl?.bodyHint || Boolean(dataUrl?.bodyHintLinkIds?.length)) && !junkBlocked}
-        <div class="banner"><Info class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span>{t('unsub.bodyHint')}</span></div>
+        <Banner><span>{t('unsub.bodyHint')}</span></Banner>
       {/if}
       <dl class="grid gap-x-3 gap-y-1.5 rounded-md border border-border bg-muted/35 p-2.5 text-xs sm:grid-cols-[8.5rem_1fr]">
         <dt class="text-muted-foreground">{t('unsub.receivingMailbox')}</dt><dd class="font-medium">{detail.message.mailboxName} &lt;{detail.message.mailboxEmail}&gt;</dd>
         <dt class="text-muted-foreground">{t('unsub.sender')}</dt><dd class="break-all">{displayFrom}</dd>
         <dt class="text-muted-foreground">{t('unsub.listId')}</dt><dd class="break-all font-mono">{listId || t('unsub.listIdUnknown')}</dd>
       </dl>
-      <div class="banner banner-warning"><CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span>{t('unsub.forwardedWarning')}</span></div>
-      {#if unsubError}<div class="banner banner-destructive" role="alert">{unsubError}</div>{/if}
+      <Banner variant="warning">
+        {#snippet icon()}<CircleAlert class="size-4" aria-hidden="true" />{/snippet}
+        <span>{t('unsub.forwardedWarning')}</span>
+      </Banner>
+      {#if unsubError}<Banner variant="destructive">{unsubError}</Banner>{/if}
       {#if unsubOutcome}
         <div class={cn('rounded-md border p-3 text-xs', unsubOutcome.status === 'accepted' ? 'border-success-border bg-success-bg' : unsubOutcome.status === 'rejected' ? 'border-destructive/40 bg-destructive/5' : 'border-warning-border bg-warning-bg')} role="status">
           <p class="flex items-center gap-1.5 font-semibold">
@@ -2213,10 +2223,9 @@ hr{border:0;border-top:1px solid ${border};margin:1em 0;}
           <span>{t('related.scopeWiden')}</span>
         </label>
       </div>
-      {#if relatedError}<div class="banner banner-destructive" role="alert">{relatedError}</div>{/if}
+      {#if relatedError}<Banner variant="destructive">{relatedError}</Banner>{/if}
       {#if relatedResult}
-        <div class="banner" role="status">
-          <Info class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+        <Banner>
           <div>
             <p>{t('related.archived', { ok: relatedResult.ok, failed: relatedResult.failed.length })}</p>
             {#if relatedResult.failed.length}
@@ -2225,7 +2234,7 @@ hr{border:0;border-top:1px solid ${border};margin:1em 0;}
               </ul>
             {/if}
           </div>
-        </div>
+        </Banner>
       {/if}
       {#if relatedLoading}
         <div class="flex items-center gap-2 py-4 text-xs text-muted-foreground"><LoaderCircle class="size-3.5 animate-spin" aria-hidden="true" /> {t('related.searching')}</div>
@@ -2244,24 +2253,23 @@ hr{border:0;border-top:1px solid ${border};margin:1em 0;}
         {#if relatedGroups.some((g) => g.status !== 'ok')}
           <div class="flex flex-col gap-1.5">
             {#each relatedGroups.filter((g) => g.status !== 'ok') as g (g.mailboxId)}
-              <div class="banner banner-warning">
-                <CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+              <Banner variant="warning">
+                {#snippet icon()}<CircleAlert class="size-4" aria-hidden="true" />{/snippet}
                 <span><strong>{g.mailboxName || g.mailboxId}</strong> — {g.status === 'timeout' ? t('search.providerTimeout') : g.error ? t('related.error', { reason: g.error }) : t('search.providerFailed')}</span>
-              </div>
+              </Banner>
             {/each}
           </div>
         {/if}
         {#if relatedGroups.some((g) => g.unsupported?.length || g.partial || g.warning)}
           {#each relatedGroups.filter((g) => g.unsupported?.length || g.partial || g.warning) as g (g.mailboxId)}
-            <div class="banner">
-              <Info class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+            <Banner>
               <span class="min-w-0">
                 <strong>{g.mailboxName}</strong>:
                 {#if g.unsupported?.length} {t('search.unsupported')}: {g.unsupported.join(', ')}.{/if}
                 {#if g.warning} {t('search.providerWarning', { warning: g.warning })}.{/if}
                 {#if g.partial} {t('search.providerPartialNote')}{/if}
               </span>
-            </div>
+            </Banner>
           {/each}
         {/if}
         {#if relatedMessages.length === 0}
@@ -2296,29 +2304,26 @@ hr{border:0;border-top:1px solid ${border};margin:1em 0;}
         <p class="mt-1 text-muted-foreground">{t('mute.position', { position: muteRuleCount + 1 })}</p>
       </div>
       {#if muteError}
-        <div class="banner banner-destructive" role="alert"><CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span>{muteError}</span></div>
+        <Banner variant="destructive"><span>{muteError}</span></Banner>
       {/if}
       {#if muteSavedRule}
-        <div class="banner banner-success" role="status">
-          <CheckCircle2 class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-          <div class="flex flex-1 flex-wrap items-center justify-between gap-2">
-            <span>{t('mute.saved')}</span>
-            <Button variant="outline" size="sm" loading={muteUndoing} onclick={undoMuteRule}><Undo2 class="size-3.5" aria-hidden="true" /> {t('mute.undo')}</Button>
-          </div>
-        </div>
+        <Banner variant="success">
+          {#snippet actions()}<Button variant="outline" size="sm" loading={muteUndoing} onclick={undoMuteRule}><Undo2 class="size-3.5" aria-hidden="true" /> {t('mute.undo')}</Button>{/snippet}
+          <span>{t('mute.saved')}</span>
+        </Banner>
       {:else if muteLoading}
         <div class="flex items-center gap-2 py-3 text-xs text-muted-foreground"><LoaderCircle class="size-3.5 animate-spin" aria-hidden="true" /> {t('mute.previewing')}</div>
       {:else if mutePreview}
         <div class="flex flex-col gap-2 rounded-md border border-border p-2.5 text-xs">
           <p class="font-semibold">{t('mute.previewTitle')}</p>
           {#if mutePreview.wouldBeOverriddenBy}
-            <div class="banner banner-warning">
-              <CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+            <Banner variant="warning">
+              {#snippet icon()}<CircleAlert class="size-4" aria-hidden="true" />{/snippet}
               <div>
                 <p class="font-semibold">{t('mute.higherPriority')}</p>
                 <p class="mt-0.5">{t('mute.higherPriorityBody', { position: ('position' in mutePreview.wouldBeOverriddenBy && mutePreview.wouldBeOverriddenBy.position) || 1, rule: overrideRuleText(mutePreview.wouldBeOverriddenBy) })}</p>
               </div>
-            </div>
+            </Banner>
           {:else}
             <p class="flex items-center gap-1.5 text-muted-foreground"><CheckCircle2 class="size-3.5 text-success-fg" aria-hidden="true" /> {t('mute.noHigherPriority')}</p>
           {/if}
@@ -2360,19 +2365,28 @@ hr{border:0;border-top:1px solid ${border};margin:1em 0;}
   {#if detail}
     <div class="flex flex-col gap-3">
       {#if receiptResult?.status === 'sent' || receiptResult?.status === 'already_sent'}
-        <div class="banner banner-success" role="status"><CheckCircle2 class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span>{receiptStatusText(receiptResult.status)}</span></div>
+        <Banner variant="success"><span>{receiptStatusText(receiptResult.status)}</span></Banner>
       {:else if receiptResult?.status === 'suppressed' || receiptResult?.status === 'failed'}
-        <div class="banner banner-warning" role="status"><CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span>{receiptStatusText(receiptResult.status)}</span></div>
+        <Banner variant="warning">
+          {#snippet icon()}<CircleAlert class="size-4" aria-hidden="true" />{/snippet}
+          <span>{receiptStatusText(receiptResult.status)}</span>
+        </Banner>
       {:else if receiptResult?.status === 'unknown'}
-        <div class="banner banner-warning" role="status"><CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span>{t('receipt.unknown')}</span></div>
+        <Banner variant="warning">
+          {#snippet icon()}<CircleAlert class="size-4" aria-hidden="true" />{/snippet}
+          <span>{t('receipt.unknown')}</span>
+        </Banner>
       {:else if receiptError}
-        <div class="banner banner-destructive" role="alert">{receiptError}</div>
+        <Banner variant="destructive">{receiptError}</Banner>
       {/if}
       <dl class="grid gap-x-3 gap-y-1.5 rounded-md border border-border bg-muted/35 p-2.5 text-xs sm:grid-cols-[9rem_1fr]">
         <dt class="text-muted-foreground">{t('receipt.target')}</dt><dd class="break-all font-mono">{receipt?.target || '—'}</dd>
         <dt class="text-muted-foreground">{t('receipt.sendingMailbox')}</dt><dd>{detail.message.mailboxName} &lt;{detail.message.mailboxEmail}&gt;</dd>
       </dl>
-      <div class="banner banner-warning"><CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span>{t('receipt.warning')} {t('receipt.providerMaySend')}</span></div>
+      <Banner variant="warning">
+        {#snippet icon()}<CircleAlert class="size-4" aria-hidden="true" />{/snippet}
+        <span>{t('receipt.warning')} {t('receipt.providerMaySend')}</span>
+      </Banner>
       {#if !receiptResult}
         <div class="flex flex-wrap justify-end gap-2">
           <Button variant="outline" disabled={receiptBusy} autofocus onclick={() => decideReceipt('decline')}>{t('receipt.decline')}</Button>

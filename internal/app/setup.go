@@ -60,7 +60,7 @@ func setupCallbacks(publicURL string) map[string]string {
 	base := strings.TrimRight(publicURL, "/")
 	return map[string]string{
 		"gmail": base + "/api/oauth/callback/gmail",
-		"graph": base + "/api/oauth/callback/graph",
+		"graph": base + "/api/oauth/callback/outlook",
 	}
 }
 

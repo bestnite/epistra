@@ -8,8 +8,9 @@
   import Badge from '$lib/components/ui/Badge.svelte';
   import Link from '$lib/components/ui/Link.svelte';
   import IconButton from '$lib/components/ui/IconButton.svelte';
+  import Banner from '$lib/components/ui/Banner.svelte';
   import FormField from '$lib/components/FormField.svelte';
-  import { Mail, Lock, LoaderCircle, CircleAlert, Info, Sun, Moon, KeyRound } from '@lucide/svelte';
+  import { Mail, Lock, LoaderCircle, CircleAlert, Sun, Moon, KeyRound } from '@lucide/svelte';
 
   let password = $state('');
   let busy = $state(false);
@@ -77,13 +78,13 @@
       </div>
       <div class="panel flex flex-col gap-4 p-5 shadow-sm">
         {#if app.session.expiredNotice}
-          <div class="banner banner-warning" role="status">
-            <CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+          <Banner variant="warning">
+            {#snippet icon()}<CircleAlert class="size-4" aria-hidden="true" />{/snippet}
             <div><p class="font-semibold">{t('auth.sessionExpiredTitle')}</p><p>{t('auth.sessionExpiredBody')}</p></div>
-          </div>
+          </Banner>
         {/if}
         {#if error}
-          <div class="banner banner-destructive" role="alert"><CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span>{error}</span></div>
+          <Banner variant="destructive">{error}</Banner>
         {/if}
         <form class="flex flex-col gap-3" onsubmit={(e) => { e.preventDefault(); submit(); }}>
           <FormField label={t('auth.password')} id="login-password" error={fieldError} required>
@@ -95,13 +96,12 @@
           </Button>
         </form>
         {#if app.session.needsSetup}
-          <div class="banner">
-            <Info class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+          <Banner>
             <div class="flex flex-1 flex-wrap items-center justify-between gap-2">
               <span>{t('auth.setupNeeded')}</span>
               <Link href="/setup" className="font-medium underline underline-offset-2">{t('auth.goSetup')}</Link>
             </div>
-          </div>
+          </Banner>
         {:else}
           <div class="flex items-center justify-between gap-2 border-t border-border pt-3 text-xs">
             <Link href="/recovery" className="inline-flex items-center gap-1.5 text-muted-foreground hover:text-foreground">

@@ -16,6 +16,7 @@
   import Badge from '$lib/components/ui/Badge.svelte';
   import ScrollArea from '$lib/components/ui/ScrollArea.svelte';
   import Skeleton from '$lib/components/ui/Skeleton.svelte';
+  import Banner from '$lib/components/ui/Banner.svelte';
   import {
     ArrowLeft, Search, X, LoaderCircle, CircleAlert, Mail, MailOpen, Star, Paperclip, FolderSearch,
     SearchX, RotateCw, Info, TriangleAlert, CheckCircle2, Clock
@@ -734,7 +735,7 @@
               </div>
             {:else if localError}
               <div class="panel flex flex-col items-start gap-2">
-                <div class="banner banner-destructive w-full" role="alert"><CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span>{localError}</span></div>
+                <Banner variant="destructive" className="w-full">{localError}</Banner>
                 <Button variant="outline" size="sm" onclick={executeLocal}>{t('common.retry')}</Button>
               </div>
             {:else if localLoaded}
@@ -797,7 +798,7 @@
               </div>
             {:else if providerError}
               <div class="panel flex flex-col items-start gap-2">
-                <div class="banner banner-destructive w-full" role="alert"><CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span>{providerError}</span></div>
+                <Banner variant="destructive" className="w-full">{providerError}</Banner>
                 <Button variant="outline" size="sm" onclick={retryProviders}>{t('common.retry')}</Button>
               </div>
             {:else if providerLoaded}

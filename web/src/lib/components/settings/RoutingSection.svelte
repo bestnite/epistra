@@ -13,7 +13,8 @@
   import Dialog from '$lib/components/ui/Dialog.svelte';
   import AlertDialog from '$lib/components/ui/AlertDialog.svelte';
   import HintTip from '$lib/components/ui/HintTip.svelte';
-  import { Plus, Pencil, Trash2, ArrowUp, ArrowDown, Play, Bell, BellOff, X, CircleAlert, CheckCircle2, LoaderCircle, TriangleAlert, ListOrdered, Info, ShieldAlert } from '@lucide/svelte';
+  import Banner from '$lib/components/ui/Banner.svelte';
+  import { Plus, Pencil, Trash2, ArrowUp, ArrowDown, Play, Bell, BellOff, X, CheckCircle2, LoaderCircle, TriangleAlert, ListOrdered, ShieldAlert } from '@lucide/svelte';
 
   type ListField = 'matchFromAddresses' | 'matchFromDomains' | 'matchListIds' | 'matchSubjectContains';
 
@@ -429,7 +430,10 @@
   </div>
 
   {#if loadError}
-    <div class="banner banner-destructive" role="alert"><CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span class="flex-1">{loadError}</span><Button variant="outline" size="sm" onclick={loadAll}>{t('common.retry')}</Button></div>
+    <Banner variant="destructive">
+      {#snippet actions()}<Button variant="outline" size="sm" onclick={loadAll}>{t('common.retry')}</Button>{/snippet}
+      <span class="flex-1">{loadError}</span>
+    </Banner>
   {:else if loading && rules.length === 0}
     <div class="panel flex items-center gap-2 text-xs text-muted-foreground"><LoaderCircle class="size-3.5 animate-spin" aria-hidden="true" /> {t('common.loading')}</div>
   {:else if rules.length === 0}
@@ -498,17 +502,16 @@
 >
   <form class="flex flex-col gap-3" onsubmit={(e) => { e.preventDefault(); void saveRule(); }}>
     {#if formError}
-      <div class="banner banner-destructive" role="alert"><CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span>{formError}</span></div>
+      <Banner variant="destructive">{formError}</Banner>
     {/if}
     {#if fieldSummaryErrors().length}
-      <div class="banner banner-destructive" role="alert">
-        <CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+      <Banner variant="destructive">
         <ul class="flex flex-col gap-0.5 text-xs">
           {#each fieldSummaryErrors() as fe (fe.key)}
             <li>{featureKey(fe.key)}: {fe.message}</li>
           {/each}
         </ul>
-      </div>
+      </Banner>
     {/if}
 
     <div class="grid gap-3 sm:grid-cols-3">
@@ -607,7 +610,7 @@
 <!-- Dry-run preview dialog -->
 <Dialog bind:open={previewOpen} title={t('settings.routing.previewTitle')} description={t('settings.routing.previewIntro')} size="lg">
   <div class="flex flex-col gap-3">
-    {#if previewError}<div class="banner banner-destructive" role="alert"><CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span>{previewError}</span></div>{/if}
+    {#if previewError}<Banner variant="destructive">{previewError}</Banner>{/if}
     <div class="rounded-lg border border-border p-3">
       <h3 class="text-xs font-semibold">{t('settings.routing.previewEventTitle')}</h3>
       <div class="mt-2 grid gap-2 sm:grid-cols-2">

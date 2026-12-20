@@ -12,9 +12,9 @@
   import AlertDialog from '$lib/components/ui/AlertDialog.svelte';
   import Skeleton from '$lib/components/ui/Skeleton.svelte';
   import HintTip from '$lib/components/ui/HintTip.svelte';
+  import Banner from '$lib/components/ui/Banner.svelte';
   import {
-    Database, Play, CheckCircle2, CircleAlert, LoaderCircle, RefreshCw, TriangleAlert, Info,
-    ShieldAlert, Lock, ServerCog
+    Database, Play, CheckCircle2, CircleAlert, LoaderCircle, RefreshCw, Lock, ServerCog
   } from '@lucide/svelte';
 
   let instance = $state<InstanceResponse | null>(null);
@@ -183,17 +183,19 @@
 
 <div class="flex flex-col gap-4">
   {#if loadError}
-    <div class="banner banner-destructive" role="alert"><CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span class="flex-1">{loadError}</span><Button variant="outline" size="sm" onclick={load}>{t('common.retry')}</Button></div>
+    <Banner variant="destructive">
+      {#snippet actions()}<Button variant="outline" size="sm" onclick={load}>{t('common.retry')}</Button>{/snippet}
+      <span class="flex-1">{loadError}</span>
+    </Banner>
   {:else if loading && !instance}
     <div class="flex flex-col gap-3"><Skeleton className="h-24 w-full" /><Skeleton className="h-48 w-full" /></div>
   {:else if instance}
-    <div class="banner banner-warning" role="note">
-      <TriangleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+    <Banner variant="warning" role="note">
       <div class="flex flex-col gap-0.5 text-xs">
         <span class="font-medium">{t('settings.database.maintenanceNotice')}</span>
         <span>{t('settings.database.sameEngineOnly')} · {t('settings.database.pauseWorkersFirst')}</span>
       </div>
-    </div>
+    </Banner>
 
     <section class="panel">
       <div class="flex flex-wrap items-start justify-between gap-2">
@@ -209,10 +211,10 @@
       </div>
 
       {#if actionError}
-        <div class="banner banner-destructive mt-3" role="alert"><CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span>{actionError}</span></div>
+        <Banner variant="destructive" className="mt-3">{actionError}</Banner>
       {/if}
       {#if appliedAt}
-        <div class="banner banner-success mt-3" role="status"><CheckCircle2 class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span>{t('settings.database.applied')}</span></div>
+        <Banner variant="success" className="mt-3">{t('settings.database.applied')}</Banner>
       {/if}
 
       {#if !isPostgres}

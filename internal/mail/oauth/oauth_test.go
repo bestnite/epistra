@@ -228,7 +228,7 @@ func TestCallbackURLAndAuthorizationURLs(t *testing.T) {
 	if got := m.CallbackURL(ProviderGmail); got != "https://mail.example.test/api/oauth/callback/gmail" {
 		t.Fatalf("CallbackURL(gmail) = %q", got)
 	}
-	if got := m.CallbackURL(ProviderGraph); got != "https://mail.example.test/api/oauth/callback/graph" {
+	if got := m.CallbackURL(ProviderGraph); got != "https://mail.example.test/api/oauth/callback/outlook" {
 		t.Fatalf("CallbackURL(graph) = %q", got)
 	}
 
@@ -266,6 +266,9 @@ func TestCallbackURLAndAuthorizationURLs(t *testing.T) {
 		q.Get("scope") != "offline_access User.Read Mail.ReadWrite Mail.Send" ||
 		q.Get("response_mode") != "query" || q.Get("response_type") != "code" {
 		t.Fatalf("graph params = %v", q)
+	}
+	if q.Get("redirect_uri") != "https://mail.example.test/api/oauth/callback/outlook" {
+		t.Fatalf("graph redirect_uri = %q", q.Get("redirect_uri"))
 	}
 	if q.Get("access_type") != "" || q.Get("prompt") != "" {
 		t.Fatalf("graph carried Gmail-only params: %v", q)
@@ -454,7 +457,8 @@ func TestHandleCallbackGraphUsesIdentityAndSortOrder(t *testing.T) {
 			t.Errorf("ParseForm: %v", err)
 		}
 		if r.Form.Get("client_id") != "graph-client-id" || r.Form.Get("client_secret") != "graph-client-secret" ||
-			r.Form.Get("grant_type") != "authorization_code" || r.Form.Get("code") != "auth-code-123" {
+			r.Form.Get("grant_type") != "authorization_code" || r.Form.Get("code") != "auth-code-123" ||
+			r.Form.Get("redirect_uri") != "https://mail.example.test/api/oauth/callback/outlook" {
 			t.Errorf("graph token form = %v", r.Form)
 		}
 		w.Header().Set("Content-Type", "application/json")

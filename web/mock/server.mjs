@@ -39,8 +39,8 @@ let instanceAllowlist = [{ service: 'ntfy', host: 'ntfy.example.com', port: 443 
 let instanceListener = { host: '127.0.0.1', port: PORT };
 
 const providerState = {
-  gmail: { configured: true, clientId: 'demo-gmail-client-id', hasSecret: true, callbackUrl: 'https://mail.example.test/oauth/gmail/callback' },
-  graph: { configured: false, clientId: '', hasSecret: false, callbackUrl: 'https://mail.example.test/oauth/graph/callback' }
+  gmail: { configured: true, clientId: 'demo-gmail-client-id', hasSecret: true, callbackUrl: 'https://mail.example.test/api/oauth/callback/gmail' },
+  graph: { configured: false, clientId: '', hasSecret: false, callbackUrl: 'https://mail.example.test/api/oauth/callback/outlook' }
 };
 
 function makeFolders(mbId, counts) {
@@ -509,7 +509,7 @@ async function handleApi(req, res, url) {
         { name: 'database', ok: true, message: 'Database reachable and schema compatible' },
         { name: 'dataDir', ok: true, message: 'Data directory is writable' }
       ],
-      callbacks: { gmail: `${jsonBody.publicBaseUrl || instancePublicUrl}/oauth/gmail/callback`, graph: `${jsonBody.publicBaseUrl || instancePublicUrl}/oauth/graph/callback` }
+      callbacks: { gmail: `${jsonBody.publicBaseUrl || instancePublicUrl}/api/oauth/callback/gmail`, graph: `${jsonBody.publicBaseUrl || instancePublicUrl}/api/oauth/callback/outlook` }
     });
   }
   if (p === '/api/setup/master-key') {
@@ -1319,23 +1319,23 @@ async function handleApi(req, res, url) {
       publicBaseUrl: instancePublicUrl, dataDir: instanceDataDir,
       database: { engine: 'sqlite', sqlitePath: '/var/lib/mail/mail.db' },
       allowlist: clone(instanceAllowlist),
-      callbacks: { gmail: `${instancePublicUrl}/oauth/gmail/callback`, graph: `${instancePublicUrl}/oauth/graph/callback` },
-      oauth: { gmail: { clientId: providerState.gmail.clientId, hasSecret: providerState.gmail.hasSecret, callbackUrl: `${instancePublicUrl}/oauth/gmail/callback` }, graph: { clientId: providerState.graph.clientId, hasSecret: providerState.graph.hasSecret, callbackUrl: `${instancePublicUrl}/oauth/graph/callback` } }
+      callbacks: { gmail: `${instancePublicUrl}/api/oauth/callback/gmail`, graph: `${instancePublicUrl}/api/oauth/callback/outlook` },
+      oauth: { gmail: { clientId: providerState.gmail.clientId, hasSecret: providerState.gmail.hasSecret, callbackUrl: `${instancePublicUrl}/api/oauth/callback/gmail` }, graph: { clientId: providerState.graph.clientId, hasSecret: providerState.graph.hasSecret, callbackUrl: `${instancePublicUrl}/api/oauth/callback/outlook` } }
     });
   }
   if (p === '/api/instance/network' && method === 'PUT') {
     if (jsonBody.publicBaseUrl !== undefined) {
       if (jsonBody.publicBaseUrl) { try { const u = new URL(jsonBody.publicBaseUrl); if (!['http:', 'https:'].includes(u.protocol)) throw new Error(); } catch { return sendError(res, 422, 'validation_failed', 'Invalid public URL', { errors: [{ field: 'publicBaseUrl', message: 'must be an http(s) URL' }] }); } }
       instancePublicUrl = jsonBody.publicBaseUrl || '';
-      providerState.gmail.callbackUrl = `${instancePublicUrl}/oauth/gmail/callback`;
-      providerState.graph.callbackUrl = `${instancePublicUrl}/oauth/graph/callback`;
+      providerState.gmail.callbackUrl = `${instancePublicUrl}/api/oauth/callback/gmail`;
+      providerState.graph.callbackUrl = `${instancePublicUrl}/api/oauth/callback/outlook`;
     }
     if (Array.isArray(jsonBody.privateAllowlist)) instanceAllowlist = jsonBody.privateAllowlist.map((e) => ({ service: e.service, host: e.host, port: Number(e.port) }));
     return send(res, 200, {
       listener: instanceListener, pendingListener, listenerDeadline: listenerDeadline || undefined, publicBaseUrl: instancePublicUrl, dataDir: instanceDataDir,
       database: { engine: 'sqlite', sqlitePath: '/var/lib/mail/mail.db' }, allowlist: clone(instanceAllowlist),
-      callbacks: { gmail: `${instancePublicUrl}/oauth/gmail/callback`, graph: `${instancePublicUrl}/oauth/graph/callback` },
-      oauth: { gmail: { clientId: providerState.gmail.clientId, hasSecret: providerState.gmail.hasSecret, callbackUrl: `${instancePublicUrl}/oauth/gmail/callback` }, graph: { clientId: providerState.graph.clientId, hasSecret: providerState.graph.hasSecret, callbackUrl: `${instancePublicUrl}/oauth/graph/callback` } }
+      callbacks: { gmail: `${instancePublicUrl}/api/oauth/callback/gmail`, graph: `${instancePublicUrl}/api/oauth/callback/outlook` },
+      oauth: { gmail: { clientId: providerState.gmail.clientId, hasSecret: providerState.gmail.hasSecret, callbackUrl: `${instancePublicUrl}/api/oauth/callback/gmail` }, graph: { clientId: providerState.graph.clientId, hasSecret: providerState.graph.hasSecret, callbackUrl: `${instancePublicUrl}/api/oauth/callback/outlook` } }
     });
   }
   if (p === '/api/instance/listener/test' && method === 'POST') {

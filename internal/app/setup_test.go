@@ -192,7 +192,7 @@ func TestSetupValidateFieldErrorsAndChecks(t *testing.T) {
 			t.Errorf("missing check %q", name)
 		}
 	}
-	if val.Callbacks["graph"] != "https://mail.example.test/api/oauth/callback/graph" {
+	if val.Callbacks["graph"] != "https://mail.example.test/api/oauth/callback/outlook" {
 		t.Fatalf("graph callback = %q", val.Callbacks["graph"])
 	}
 	if data, err := os.ReadFile(marker); err != nil || string(data) != "keep" {

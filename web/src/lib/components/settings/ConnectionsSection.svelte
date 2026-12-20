@@ -5,11 +5,11 @@
     type ConnectionsResponse, type ConnectionProvider, type Folder, type MailboxTestResult, type MailboxView
   } from '$lib/api';
   import {
-    t, localizeError, localizeApiErrorWithCode, errorCategory, mailboxStateLabel, providerName, folderRoleLabel
+    t, localizeError, localizeApiErrorWithCode, errorCategory, mailboxStateLabel, providerName, folderRoleLabel, hasKey
   } from '$lib/i18n/index.svelte';
   import { app } from '$lib/state.svelte';
   import { router } from '$lib/router.svelte';
-  import { cn, copyText, formatBytes, formatDate as fmtDate } from '$lib/utils';
+  import { copyText, formatDate as fmtDate } from '$lib/utils';
   import Button from '$lib/components/ui/Button.svelte';
   import IconButton from '$lib/components/ui/IconButton.svelte';
   import Input from '$lib/components/ui/Input.svelte';
@@ -22,10 +22,11 @@
   import Skeleton from '$lib/components/ui/Skeleton.svelte';
   import Tooltip from '$lib/components/ui/Tooltip.svelte';
   import HintTip from '$lib/components/ui/HintTip.svelte';
+  import Banner from '$lib/components/ui/Banner.svelte';
   import {
     Mail, Link2, Copy, Check, RefreshCw, Plus, Settings2, Play, CircleAlert, CheckCircle2,
     LoaderCircle, Pause, RotateCw, Trash2, ShieldAlert, Info, TriangleAlert, KeyRound,
-    FolderTree, Clock, ChevronDown, ChevronRight, Server, Send
+    FolderTree, Clock, ChevronDown, ChevronRight, Server, Send, WandSparkles, PlugZap
   } from '@lucide/svelte';
 
   interface Props {
@@ -39,7 +40,6 @@
   let mailboxes = $state<MailboxView[]>([]);
   let loading = $state(true);
   let loadError = $state('');
-  let oauthNotice = $state<{ kind: 'ok' | 'error'; text: string } | null>(null);
 
   // Provider client configuration
   let providerEdits = $state<Record<'gmail' | 'graph', { clientId: string; secret: string; saving: boolean; error: string }>>({
@@ -52,7 +52,6 @@
 
   // Per-mailbox action state
   let actionBusy = $state<Record<string, string>>({});
-  let actionErrors = $state<Record<string, string>>({});
   let clearCacheTarget = $state<MailboxView | null>(null);
   let clearCacheOpen = $state(false);
   let removingTarget = $state<MailboxView | null>(null);
@@ -97,9 +96,7 @@
   let discoverState = $state<'idle' | 'busy' | 'ok' | 'none' | 'error'>('idle');
   let discoverSource = $state('');
   let discoverError = $state('');
-  let discoverTimer: ReturnType<typeof setTimeout> | undefined;
   let discoverSeq = 0;
-  let discoverEmail = '';
   let serverTouched = $state({
     imapHost: false,
     imapPort: false,
@@ -126,6 +123,7 @@
   ]);
   const isBlockedOpen = $derived(blockedOpen);
   const folderCandidates = $derived(testFolders.map((f) => ({ id: f.providerId || '', name: f.name || f.providerId || '', role: f.role || '' })).filter((f) => f.id));
+  const testBusy = $derived(imapTest === 'busy' || smtpTest === 'busy');
 
   onMount(() => {
     void loadAll();
@@ -133,12 +131,28 @@
     const oauth = q.get('oauth');
     const provider = q.get('provider') || q.get('connected') || '';
     if (oauth === 'success' || q.get('connected')) {
-      oauthNotice = { kind: 'ok', text: t('settings.connections.oauthConnected', { provider: providerName(provider) || provider }) };
+      app.toast({ title: t('settings.connections.oauthConnected', { provider: providerName(provider) || provider }), variant: 'success' });
     } else if (oauth === 'error' || q.get('error')) {
-      oauthNotice = { kind: 'error', text: t('settings.connections.oauthError', { reason: q.get('reason') || q.get('error') || '' }) };
+      app.toast({
+        title: t('settings.connections.oauthErrorTitle'),
+        description: oauthErrorDescription(q),
+        variant: 'destructive',
+        duration: 0
+      });
     }
     if (oauth || q.get('connected') || q.get('error')) router.replaceQuery({}, '/settings/connections');
   });
+
+  function oauthErrorDescription(q: URLSearchParams): string {
+    const reason = q.get('reason') || q.get('error') || '';
+    const key = `settings.connections.oauthErrorReason.${reason}`;
+    let text = reason && hasKey(key) ? t(key) : t('settings.connections.oauthErrorReason.unknown', { reason });
+    const providerError = q.get('providerError') || '';
+    const providerDetail = q.get('providerDetail') || '';
+    const detail = providerError && providerDetail ? `${providerError}: ${providerDetail}` : (providerError || providerDetail);
+    if (detail) text += ` ${t('settings.connections.oauthErrorDetail', { detail })}`;
+    return text;
+  }
 
   async function loadAll() {
     loading = true;
@@ -201,7 +215,10 @@
       app.toast({ title: t('settings.connections.providerSaved'), variant: 'success' });
       await loadAll();
     } catch (err) {
-      ed.error = err instanceof ApiError && err.status === 422 ? localizeApiErrorWithCode(err) : localizeError(err);
+      app.toast({
+        title: err instanceof ApiError && err.status === 422 ? localizeApiErrorWithCode(err) : localizeError(err),
+        variant: 'destructive'
+      });
     } finally {
       ed.saving = false;
     }
@@ -243,7 +260,6 @@
   async function mailboxAction(m: MailboxView, action: 'pause' | 'resume' | 'reconnect' | 'refresh') {
     if (actionBusy[m.id]) return;
     actionBusy = { ...actionBusy, [m.id]: action };
-    actionErrors = { ...actionErrors, [m.id]: '' };
     try {
       if (action === 'pause') {
         await api.mailboxes.pause(m.id);
@@ -264,7 +280,7 @@
       }
       await refreshMailboxes();
     } catch (err) {
-      actionErrors = { ...actionErrors, [m.id]: localizeError(err) };
+      app.toast({ title: localizeError(err), variant: 'destructive' });
     } finally {
       const next = { ...actionBusy };
       delete next[m.id];
@@ -297,7 +313,7 @@
       await refreshMailboxes();
     } catch (err) {
       clearCacheOpen = false;
-      actionErrors = { ...actionErrors, [m.id]: localizeError(err) };
+      app.toast({ title: localizeError(err), variant: 'destructive' });
     } finally {
       const next = { ...actionBusy };
       delete next[m.id];
@@ -395,15 +411,10 @@
 
   // -------- IMAP/SMTP form --------
   function resetAddForm() {
-    if (discoverTimer) {
-      clearTimeout(discoverTimer);
-      discoverTimer = undefined;
-    }
     discoverSeq += 1;
     discoverState = 'idle';
     discoverSource = '';
     discoverError = '';
-    discoverEmail = '';
     serverTouched = {
       imapHost: false,
       imapPort: false,
@@ -440,13 +451,6 @@
     return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v.trim());
   }
 
-  function clearDiscoverTimer() {
-    if (discoverTimer) {
-      clearTimeout(discoverTimer);
-      discoverTimer = undefined;
-    }
-  }
-
   function discoverSourceLabel(): string {
     switch (discoverSource) {
       case 'provider': return t('settings.connections.discover.source.provider');
@@ -458,34 +462,17 @@
     }
   }
 
-  function scheduleDiscover() {
-    clearDiscoverTimer();
-    if (!validEmail(form.email)) {
-      discoverSeq += 1;
-      discoverState = 'idle';
-      discoverSource = '';
-      discoverError = '';
-      return;
-    }
-    discoverTimer = setTimeout(() => {
-      discoverTimer = undefined;
-      void runDiscover();
-    }, 600);
-  }
-
   async function runDiscover() {
     const email = form.email.trim();
-    if (!validEmail(email)) return;
-    const key = email.toLowerCase();
-    if (key === discoverEmail && (discoverState === 'busy' || discoverState === 'ok' || discoverState === 'none')) return;
+    if (!validEmail(email) || discoverState === 'busy') return;
+    const emailKey = email.toLowerCase();
     const seq = ++discoverSeq;
-    discoverEmail = key;
     discoverState = 'busy';
     discoverSource = '';
     discoverError = '';
     try {
       const res = await api.mailboxes.discover(email);
-      if (seq !== discoverSeq) return;
+      if (seq !== discoverSeq || form.email.trim().toLowerCase() !== emailKey) return;
       let filled = false;
       if (res.imap?.host) {
         if (!serverTouched.imapHost) form.imapHost = res.imap.host;
@@ -503,10 +490,24 @@
       }
       discoverSource = res.source || '';
       discoverState = filled ? 'ok' : 'none';
+      if (filled) {
+        app.toast({
+          title: t('settings.connections.discover.ok'),
+          description: res.source ? discoverSourceLabel() : undefined,
+          variant: 'success'
+        });
+      } else {
+        app.toast({ title: t('settings.connections.discover.none'), variant: 'warning' });
+      }
     } catch (err) {
-      if (seq !== discoverSeq) return;
+      if (seq !== discoverSeq || form.email.trim().toLowerCase() !== emailKey) return;
+      const reason = localizeError(err);
       discoverState = 'error';
-      discoverError = localizeError(err);
+      discoverError = reason;
+      app.toast({
+        title: t('settings.connections.discover.failedToast', { reason }),
+        variant: 'destructive'
+      });
     }
   }
 
@@ -554,49 +555,38 @@
     return errs;
   }
 
-  async function testSide(side: 'imap' | 'smtp') {
-    if (side === 'imap' ? imapTest === 'busy' : smtpTest === 'busy') return;
-    createFieldErrors = validateSide(side);
+  async function testConnection() {
+    if (testBusy || creating) return;
+    createFieldErrors = { ...validateSide('imap'), ...validateSide('smtp') };
     if (Object.keys(createFieldErrors).length) return;
-    if (side === 'imap') {
-      imapTest = 'busy';
-      imapTestError = '';
-    } else {
-      smtpTest = 'busy';
-      smtpTestError = '';
-    }
+    imapTest = 'busy';
+    smtpTest = 'busy';
+    imapTestError = '';
+    smtpTestError = '';
     try {
       const res = await api.mailboxes.test(buildMailboxPayload());
-      if (side === 'imap') {
-        const ok = Boolean(res.imap?.ok);
-        imapTest = ok ? 'ok' : 'fail';
-        imapTestError = res.imap?.error || '';
-        const list = res.folders || res.imap?.folders || [];
-        if (list.length) {
-          testFolders = list;
-          showMapping = true;
-          if (Object.keys(folderMapping).length === 0) {
-            const mapped: Record<string, string> = {};
-            for (const f of list) {
-              if (f.role && MAPPABLE_ROLES.includes(f.role as (typeof MAPPABLE_ROLES)[number]) && !mapped[f.role]) mapped[f.role] = f.providerId || '';
-            }
-            folderMapping = mapped;
+      imapTest = res.imap?.ok ? 'ok' : 'fail';
+      smtpTest = res.smtp?.ok ? 'ok' : 'fail';
+      imapTestError = res.imap?.error || '';
+      smtpTestError = res.smtp?.error || '';
+      const list = res.folders || res.imap?.folders || [];
+      if (list.length) {
+        testFolders = list;
+        showMapping = true;
+        if (Object.keys(folderMapping).length === 0) {
+          const mapped: Record<string, string> = {};
+          for (const f of list) {
+            if (f.role && MAPPABLE_ROLES.includes(f.role as (typeof MAPPABLE_ROLES)[number]) && !mapped[f.role]) mapped[f.role] = f.providerId || '';
           }
+          folderMapping = mapped;
         }
-      } else {
-        const ok = Boolean(res.smtp?.ok);
-        smtpTest = ok ? 'ok' : 'fail';
-        smtpTestError = res.smtp?.error || '';
       }
     } catch (err) {
       const msg = err instanceof ApiError && err.status === 422 ? localizeApiErrorWithCode(err) : localizeError(err);
-      if (side === 'imap') {
-        imapTest = 'fail';
-        imapTestError = msg;
-      } else {
-        smtpTest = 'fail';
-        smtpTestError = msg;
-      }
+      imapTest = 'fail';
+      smtpTest = 'fail';
+      imapTestError = msg;
+      smtpTestError = msg;
     }
   }
 
@@ -644,16 +634,11 @@
 </script>
 
 <div class="flex flex-col gap-4">
-  {#if oauthNotice}
-    <div class={cn('banner', oauthNotice.kind === 'ok' ? 'banner-success' : 'banner-destructive')} role="status">
-      {#if oauthNotice.kind === 'ok'}<CheckCircle2 class="mt-0.5 size-4 shrink-0" aria-hidden="true" />{:else}<CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" />{/if}
-      <span class="flex-1">{oauthNotice.text}</span>
-      <Button variant="ghost" size="sm" onclick={() => { oauthNotice = null; }}>{t('common.dismiss')}</Button>
-    </div>
-  {/if}
-
   {#if loadError}
-    <div class="banner banner-destructive" role="alert"><CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span class="flex-1">{loadError}</span><Button variant="outline" size="sm" onclick={loadAll}>{t('common.retry')}</Button></div>
+    <Banner variant="destructive" role="alert">
+      {#snippet children()}<span>{loadError}</span>{/snippet}
+      {#snippet actions()}<Button variant="outline" size="sm" onclick={loadAll}>{t('common.retry')}</Button>{/snippet}
+    </Banner>
   {:else if loading && !providers && mailboxes.length === 0}
     <div class="flex flex-col gap-3"><Skeleton className="h-36 w-full" /><Skeleton className="h-36 w-full" /><Skeleton className="h-28 w-full" /></div>
   {:else}
@@ -683,7 +668,6 @@
                 </IconButton>
               </div>
             </div>
-            {#if ed.error}<div class="banner banner-destructive" role="alert"><CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span>{ed.error}</span></div>{/if}
             <div class="grid gap-2 sm:grid-cols-2">
               <label class="flex flex-col gap-1">
                 <span class="label-text">{t('settings.connections.clientId')}</span>
@@ -691,9 +675,10 @@
               </label>
               <label class="flex flex-col gap-1">
                 <span class="label-text">{t('settings.connections.clientSecret')}</span>
-                <Input type="password" autocomplete="new-password" value={ed.secret} placeholder={p.info?.hasSecret ? t('settings.connections.secretKeep') : t('common.optional')} aria-label={t('settings.connections.clientSecret')} oninput={(e) => { ed.secret = e.currentTarget.value; }} />
+                <Input type="password" autocomplete="new-password" value={ed.secret} placeholder={p.info?.hasSecret ? t('settings.connections.secretKeep') : undefined} aria-label={t('settings.connections.clientSecret')} oninput={(e) => { ed.secret = e.currentTarget.value; }} />
               </label>
             </div>
+            {#if ed.error}<p class="field-error" role="alert">{ed.error}</p>{/if}
             <div class="flex flex-wrap items-center justify-end gap-1.5">
               <Button variant="outline" size="sm" loading={ed.saving} onclick={() => saveProvider(p.id)}>{t('settings.connections.saveProvider')}</Button>
               <Button variant="primary" size="sm" disabled={!p.configured} onclick={() => authorize(p.id)}><Link2 class="size-3.5" aria-hidden="true" /> {p.id === 'gmail' ? t('settings.connections.connectGmail') : t('settings.connections.connectGraph')}</Button>
@@ -743,7 +728,6 @@
                   </dl>
                   {#if m.lastError}<p class="mt-1 flex items-start gap-1 text-xs text-destructive"><CircleAlert class="mt-0.5 size-3.5 shrink-0" aria-hidden="true" /><span>{errorCategory(m.lastError)} · <span class="break-all">{m.lastError}</span></span></p>{/if}
                   {#if m.possibleGap}<p class="mt-1 flex items-start gap-1 text-xs text-warning-fg"><TriangleAlert class="mt-0.5 size-3.5 shrink-0" aria-hidden="true" /><span>{m.gapNote || t('settings.connections.gap')}</span></p>{/if}
-                  {#if actionErrors[m.id]}<p class="mt-1 text-xs text-destructive" role="alert">{actionErrors[m.id]}</p>{/if}
                 </div>
                 <div class="flex flex-wrap items-center gap-1">
                   {#if m.state === 'paused'}
@@ -813,8 +797,15 @@
 <!-- Blocked removal dialog -->
 <Dialog bind:open={blockedOpen} title={t('settings.connections.removeBlockedTitle')} description={t('settings.connections.removeBlockedBody')} size="md">
   <div class="flex flex-col gap-3">
-    {#if blockedError}<div class="banner banner-destructive" role="alert"><CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span>{blockedError}</span></div>{/if}
-    <div class="banner banner-warning"><ShieldAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span>{t('settings.connections.removeBlockedBody')}</span></div>
+    {#if blockedError}
+      <Banner variant="destructive" role="alert">
+        {#snippet children()}<span>{blockedError}</span>{/snippet}
+      </Banner>
+    {/if}
+    <Banner variant="warning">
+      {#snippet icon()}<ShieldAlert class="size-4" />{/snippet}
+      {#snippet children()}<span>{t('settings.connections.removeBlockedBody')}</span>{/snippet}
+    </Banner>
     <dl class="grid grid-cols-2 gap-2 text-xs">
       <div class="rounded-md border border-border bg-muted/25 p-2.5"><dt class="text-xs text-muted-foreground">{t('settings.connections.draftCountLabel')}</dt><dd class="mt-0.5 text-lg font-semibold tabular-nums">{blockedInfo.draftCount}</dd></div>
       <div class="rounded-md border border-border bg-muted/25 p-2.5"><dt class="text-xs text-muted-foreground">{t('settings.connections.unresolvedAttemptsLabel')}</dt><dd class="mt-0.5 text-lg font-semibold tabular-nums">{blockedInfo.unresolvedAttempts}</dd></div>
@@ -841,7 +832,11 @@
 <!-- IMAP/SMTP add dialog -->
 <Dialog bind:open={addOpen} title={t('settings.connections.addImapTitle')} size="xl">
   <form class="flex flex-col gap-3" onsubmit={(e) => { e.preventDefault(); void createMailbox(); }}>
-    {#if createError}<div class="banner banner-destructive" role="alert"><CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span>{createError}</span></div>{/if}
+    {#if createError}
+      <Banner variant="destructive" role="alert">
+        {#snippet children()}<span>{createError}</span>{/snippet}
+      </Banner>
+    {/if}
     <div class="grid gap-3 sm:grid-cols-3">
       <label class="flex flex-col gap-1">
         <span class="label-text">{t('settings.connections.mailboxName')}</span>
@@ -875,8 +870,6 @@
           bind:value={form.email}
           invalid={Boolean(createFieldErrors.email)}
           aria-label={t('settings.connections.mailboxEmail')}
-          oninput={scheduleDiscover}
-          onblur={() => { clearDiscoverTimer(); void runDiscover(); }}
         />
         {#if createFieldErrors.email}<p class="field-error">{createFieldErrors.email}</p>{/if}
       </div>
@@ -884,6 +877,35 @@
         <span class="label-text">{t('settings.connections.displayName')}</span>
         <Input bind:value={form.displayName} aria-label={t('settings.connections.displayName')} />
       </label>
+    </div>
+    <div class="flex flex-wrap items-center gap-2">
+      <Button
+        variant="outline"
+        size="sm"
+        loading={discoverState === 'busy'}
+        disabled={!validEmail(form.email) || discoverState === 'busy'}
+        onclick={() => void runDiscover()}
+      >
+        {#if discoverState !== 'busy'}<WandSparkles class="size-3.5" aria-hidden="true" />{/if}
+        {t('settings.connections.discover.button')}
+      </Button>
+      {#if discoverState === 'busy'}
+        <span class="flex items-center gap-1 text-xs text-muted-foreground" role="status">
+          <LoaderCircle class="size-3.5 animate-spin" aria-hidden="true" /> {t('settings.connections.discover.busy')}
+        </span>
+      {:else if discoverState === 'ok'}
+        <span class="flex items-center gap-1 text-xs text-success-fg" role="status">
+          <CheckCircle2 class="size-3.5" aria-hidden="true" /> {discoverSourceLabel()}
+        </span>
+      {:else if discoverState === 'none'}
+        <span class="flex items-center gap-1 text-xs text-warning-fg" role="status">
+          <TriangleAlert class="size-3.5" aria-hidden="true" /> {t('settings.connections.discover.none')}
+        </span>
+      {:else if discoverState === 'error'}
+        <span class="flex items-start gap-1 text-xs text-destructive" role="alert">
+          <CircleAlert class="mt-0.5 size-3.5 shrink-0" aria-hidden="true" /> {discoverError || t('settings.connections.discover.failedLabel')}
+        </span>
+      {/if}
     </div>
 
     <!-- Incoming -->
@@ -914,11 +936,6 @@
           <Input type="password" autocomplete="new-password" bind:value={form.imapPassword} invalid={Boolean(createFieldErrors.imapPassword)} aria-label={t('settings.connections.password')} />
           {#if createFieldErrors.imapPassword}<p class="field-error">{createFieldErrors.imapPassword}</p>{/if}
         </label>
-      </div>
-      <div class="mt-2 flex flex-wrap items-center gap-2">
-        <Button variant="outline" size="sm" loading={imapTest === 'busy'} onclick={() => testSide('imap')}><Play class="size-3.5" aria-hidden="true" /> {t('settings.connections.testIncoming')}</Button>
-        {#if imapTest === 'ok'}<span class="flex items-center gap-1 text-xs text-success-fg"><CheckCircle2 class="size-3.5" aria-hidden="true" /> {t('settings.connections.testSummaryIncomingOk')}</span>
-        {:else if imapTest === 'fail'}<span class="flex items-center gap-1 text-xs text-destructive" role="alert"><CircleAlert class="size-3.5" aria-hidden="true" /> {imapTestError || t('settings.connections.testFailed', { reason: t('common.error') })}</span>{/if}
       </div>
     </fieldset>
 
@@ -961,11 +978,6 @@
           </label>
         {/if}
       </div>
-      <div class="mt-2 flex flex-wrap items-center gap-2">
-        <Button variant="outline" size="sm" loading={smtpTest === 'busy'} onclick={() => testSide('smtp')}><Play class="size-3.5" aria-hidden="true" /> {t('settings.connections.testOutgoing')}</Button>
-        {#if smtpTest === 'ok'}<span class="flex items-center gap-1 text-xs text-success-fg"><CheckCircle2 class="size-3.5" aria-hidden="true" /> {t('settings.connections.testSummaryOutgoingOk')}</span>
-        {:else if smtpTest === 'fail'}<span class="flex items-center gap-1 text-xs text-destructive" role="alert"><CircleAlert class="size-3.5" aria-hidden="true" /> {smtpTestError || t('settings.connections.testFailed', { reason: t('common.error') })}</span>{/if}
-      </div>
     </fieldset>
 
     <!-- Sent policy -->
@@ -985,6 +997,44 @@
             onValueChange={(v) => { form.sentFolderId = v; }}
           />
         </label>
+      {/if}
+    </div>
+
+    <!-- Connection test -->
+    <div class="rounded-lg border border-border p-3">
+      <div class="flex flex-wrap items-center gap-2">
+        <Button variant="outline" size="sm" loading={testBusy} disabled={creating} onclick={() => void testConnection()}>
+          {#if !testBusy}<PlugZap class="size-3.5" aria-hidden="true" />{/if}
+          {testBusy ? t('settings.connections.testingConnection') : t('settings.connections.testConnection')}
+        </Button>
+        {#if imapTest === 'ok' && smtpTest === 'ok'}
+          <span class="flex items-center gap-1 text-xs text-success-fg" role="status">
+            <CheckCircle2 class="size-3.5" aria-hidden="true" /> {t('settings.connections.testOk')}
+          </span>
+        {/if}
+      </div>
+      {#if imapTest === 'fail' || smtpTest === 'fail'}
+        <div class="mt-2 flex flex-col gap-1 text-xs text-destructive" role="alert">
+          {#if imapTest === 'fail' && smtpTest === 'fail' && imapTestError && imapTestError === smtpTestError}
+            <span class="flex items-start gap-1">
+              <CircleAlert class="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+              <span>{imapTestError}</span>
+            </span>
+          {:else}
+            {#if imapTest === 'fail'}
+              <span class="flex items-start gap-1">
+                <CircleAlert class="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+                <span>{t('settings.connections.incomingTitle')}: {imapTestError || t('common.error')}</span>
+              </span>
+            {/if}
+            {#if smtpTest === 'fail'}
+              <span class="flex items-start gap-1">
+                <CircleAlert class="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+                <span>{t('settings.connections.outgoingTitle')}: {smtpTestError || t('common.error')}</span>
+              </span>
+            {/if}
+          {/if}
+        </div>
       {/if}
     </div>
 

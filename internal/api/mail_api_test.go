@@ -15,6 +15,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"mail/internal/app"
 	"mail/internal/bootstrap"
@@ -316,7 +317,7 @@ func TestMailAPIConnectionsAndOAuthFlows(t *testing.T) {
 		t.Fatalf("gmail callbackUrl = %#v", got)
 	}
 	graph := mailTestObj(t, "graph view", providers["graph"])
-	if graph["callbackUrl"] != "https://mail.example.test/api/oauth/callback/graph" {
+	if graph["callbackUrl"] != "https://mail.example.test/api/oauth/callback/outlook" {
 		t.Fatalf("graph callbackUrl = %#v", graph)
 	}
 	if mbs, ok := doc["mailboxes"].([]any); !ok || len(mbs) != 0 {
@@ -380,17 +381,54 @@ func TestMailAPIConnectionsAndOAuthFlows(t *testing.T) {
 	if loc.Query().Get("oauth") != "error" || loc.Query().Get("provider") != "gmail" || loc.Query().Get("reason") != "session" {
 		t.Fatalf("callback no session query = %#v", loc.Query())
 	}
-	status, hdr, _ = e.do(http.MethodGet, "/api/oauth/callback/gmail?error=access_denied&state=st&code=cd", nil, true, false)
+	deniedQuery := url.Values{}
+	deniedQuery.Set("error", " access_denied\x00 ")
+	deniedQuery.Set("error_description", "User\x00 denied\r\nby\tadmin")
+	deniedQuery.Set("state", "st")
+	deniedQuery.Set("code", "cd")
+	status, hdr, _ = mailTestQueryGet(t, e, "/api/oauth/callback/gmail", deniedQuery)
 	mailTestWantStatus(t, "callback provider denied", status, http.StatusFound, nil)
-	loc, _ = url.Parse(hdr.Get("Location"))
-	if loc.Query().Get("reason") != "provider_denied" || strings.Contains(hdr.Get("Location"), "access_denied") {
-		t.Fatalf("callback provider denied Location = %q", hdr.Get("Location"))
+	location := hdr.Get("Location")
+	loc, err = url.Parse(location)
+	if err != nil || loc.IsAbs() || loc.Host != "" || loc.Scheme != "" || loc.Path != "/settings/connections" {
+		t.Fatalf("callback provider denied off-site or invalid Location = %q err=%v", location, err)
+	}
+	denied := loc.Query()
+	if denied.Get("oauth") != "error" || denied.Get("provider") != "gmail" ||
+		denied.Get("reason") != "provider_denied" || denied.Get("providerError") != "access_denied" ||
+		denied.Get("providerDetail") != "User denied by admin" {
+		t.Fatalf("callback provider denied query = %#v (Location = %q)", denied, location)
+	}
+	if strings.ContainsAny(location, "\x00\r\n\t") || mailHasControl(location) {
+		t.Fatalf("callback provider denied Location contains control chars = %q", location)
+	}
+	longQuery := url.Values{}
+	longQuery.Set("error", strings.Repeat("x", 150))
+	longQuery.Set("error_description", strings.Repeat("é", 520))
+	status, hdr, _ = mailTestQueryGet(t, e, "/api/oauth/callback/gmail", longQuery)
+	mailTestWantStatus(t, "callback provider long error", status, http.StatusFound, nil)
+	loc, err = url.Parse(hdr.Get("Location"))
+	if err != nil || loc.IsAbs() || loc.Path != "/settings/connections" {
+		t.Fatalf("callback provider long error Location = %q err=%v", hdr.Get("Location"), err)
+	}
+	longQ := loc.Query()
+	if got := longQ.Get("providerError"); got != strings.Repeat("x", 100) {
+		t.Fatalf("callback providerError len = %d, want 100", utf8.RuneCountInString(got))
+	}
+	if got := longQ.Get("providerDetail"); !utf8.ValidString(got) || got != strings.Repeat("é", 500) {
+		t.Fatalf("callback providerDetail len = %d valid=%v", utf8.RuneCountInString(got), utf8.ValidString(got))
 	}
 	status, hdr, _ = e.do(http.MethodGet, "/api/oauth/callback/graph?state=bogus&code=bogus", nil, true, false)
 	mailTestWantStatus(t, "callback invalid state", status, http.StatusFound, nil)
 	loc, _ = url.Parse(hdr.Get("Location"))
 	if loc.Query().Get("reason") != "invalid_state" || loc.Query().Get("provider") != "graph" {
 		t.Fatalf("callback invalid state Location = %q", hdr.Get("Location"))
+	}
+	status, hdr, _ = e.do(http.MethodGet, "/api/oauth/callback/outlook?state=bogus&code=bogus", nil, true, false)
+	mailTestWantStatus(t, "callback outlook invalid state", status, http.StatusFound, nil)
+	loc, _ = url.Parse(hdr.Get("Location"))
+	if loc.Query().Get("reason") != "invalid_state" || loc.Query().Get("provider") != "graph" {
+		t.Fatalf("callback outlook invalid state Location = %q", hdr.Get("Location"))
 	}
 	status, hdr, _ = e.do(http.MethodGet, "/api/oauth/callback/other", nil, true, false)
 	mailTestWantStatus(t, "callback unknown provider", status, http.StatusFound, nil)

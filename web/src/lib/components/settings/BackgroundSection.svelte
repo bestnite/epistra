@@ -10,6 +10,7 @@
   import Badge from '$lib/components/ui/Badge.svelte';
   import Skeleton from '$lib/components/ui/Skeleton.svelte';
   import HintTip from '$lib/components/ui/HintTip.svelte';
+  import Banner from '$lib/components/ui/Banner.svelte';
   import { Database, Trash2, RefreshCw, TriangleAlert, Globe, HardDrive } from '@lucide/svelte';
 
   let {
@@ -126,7 +127,11 @@
       <Button variant="ghost" size="sm" onclick={loadStatus}><RefreshCw class="size-3.5" aria-hidden="true" /> {t('common.refresh')}</Button>
     </div>
     {#if statusError}
-      <div class="banner banner-destructive mt-3" role="alert"><TriangleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span class="flex-1">{statusError}</span><Button variant="outline" size="sm" onclick={loadStatus}>{t('common.retry')}</Button></div>
+      <Banner variant="destructive" className="mt-3">
+        {#snippet icon()}<TriangleAlert class="size-4" aria-hidden="true" />{/snippet}
+        {#snippet actions()}<Button variant="outline" size="sm" onclick={loadStatus}>{t('common.retry')}</Button>{/snippet}
+        <span class="flex-1">{statusError}</span>
+      </Banner>
     {:else if statusLoading && !cache}
       <div class="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
         {#each Array(4) as _, i (i)}<Skeleton className="h-16 w-full" />{/each}

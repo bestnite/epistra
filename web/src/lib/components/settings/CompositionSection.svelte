@@ -13,7 +13,8 @@
   import ErrorSummary, { type SummaryError } from '$lib/components/ui/ErrorSummary.svelte';
   import Badge from '$lib/components/ui/Badge.svelte';
   import HintTip from '$lib/components/ui/HintTip.svelte';
-  import { Save, RotateCcw, ImagePlus, Eye, X, LoaderCircle, CircleAlert, Image as ImageIcon } from '@lucide/svelte';
+  import Banner from '$lib/components/ui/Banner.svelte';
+  import { Save, RotateCcw, ImagePlus, Eye, X, LoaderCircle, Image as ImageIcon } from '@lucide/svelte';
 
   let {
     response,
@@ -294,7 +295,7 @@
 
     <ErrorSummary errors={summaryErrors} />
     {#if sigError}
-      <div class="banner banner-destructive mt-2" role="alert"><CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span>{sigError}</span></div>
+      <Banner variant="destructive" className="mt-2">{sigError}</Banner>
     {/if}
 
     <div class="mt-3 grid gap-3 lg:grid-cols-2">

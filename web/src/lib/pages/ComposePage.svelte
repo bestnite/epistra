@@ -23,10 +23,11 @@
   import Badge from '$lib/components/ui/Badge.svelte';
   import Skeleton from '$lib/components/ui/Skeleton.svelte';
   import ScrollArea from '$lib/components/ui/ScrollArea.svelte';
+  import Banner from '$lib/components/ui/Banner.svelte';
   import {
     ArrowLeft, Send, Paperclip, ImagePlus, Pencil, Save, LoaderCircle, CircleAlert, CheckCircle2,
-    X, Trash2, RotateCw, FileText, Image as ImageIcon, Upload as UploadIcon, Info, Eye, Copy,
-    MoreHorizontal, Ellipsis, TriangleAlert, Clock, ShieldAlert, PencilLine
+    X, Trash2, RotateCw, FileText, Image as ImageIcon, Upload as UploadIcon, Eye, Copy,
+    MoreHorizontal, Ellipsis, TriangleAlert, ShieldAlert, PencilLine
   } from '@lucide/svelte';
 
   interface PendingUpload {
@@ -1615,13 +1616,13 @@
     <ScrollArea className="min-h-0 flex-1" viewportClass="scroll-area">
       <div class="mx-auto flex w-full max-w-5xl flex-col gap-3 px-2.5 py-3 md:px-4 md:py-4">
         {#if loadError}
-          <div class="banner banner-destructive" role="alert">
-            <CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-            <div class="flex flex-1 flex-wrap items-center justify-between gap-2"><span>{loadError}</span><Button variant="outline" size="sm" onclick={() => { if (activeDraftId) void loadDraft(activeDraftId); else void init(); }}>{t('common.retry')}</Button></div>
-          </div>
+          <Banner variant="destructive">
+            {#snippet actions()}<Button variant="outline" size="sm" onclick={() => { if (activeDraftId) void loadDraft(activeDraftId); else void init(); }}>{t('common.retry')}</Button>{/snippet}
+            <span>{loadError}</span>
+          </Banner>
         {/if}
-        {#if senderError}<div class="banner banner-destructive" role="alert"><CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span>{senderError}</span></div>{/if}
-        {#if saveError}<div class="banner banner-destructive" role="alert"><CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span>{saveError}</span></div>{/if}
+        {#if senderError}<Banner variant="destructive"><span>{senderError}</span></Banner>{/if}
+        {#if saveError}<Banner variant="destructive"><span>{saveError}</span></Banner>{/if}
 
         {#if loading}
           <div class="panel flex flex-col gap-3">
@@ -1704,7 +1705,7 @@
           </div>
 
           {#if draft.unsubscribeDraft}
-            <div class="banner"><Info class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span>{t('compose.signature.unsubscribeDraft')}</span></div>
+            <Banner><span>{t('compose.signature.unsubscribeDraft')}</span></Banner>
           {/if}
 
           <!-- Editor -->
@@ -1722,7 +1723,7 @@
               </div>
             {:else}
               <div class="flex flex-col">
-                <div class="banner rounded-none border-0 border-b border-border bg-muted/40"><Info class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span>{t('compose.modePlainNotice')}</span></div>
+                <Banner className="rounded-none border-0 border-b border-border bg-muted/40"><span>{t('compose.modePlainNotice')}</span></Banner>
                 <Textarea
                   id="compose-plain-body"
                   className="min-h-[18rem] resize-y rounded-none border-0 bg-transparent px-4 py-3 text-base focus-visible:outline-offset-[-2px]"
@@ -1887,7 +1888,7 @@
 >
   {#if convert.preview}
     <div class="flex flex-col gap-3">
-      {#if convert.error}<div class="banner banner-destructive" role="alert">{convert.error}</div>{/if}
+      {#if convert.error}<Banner variant="destructive">{convert.error}</Banner>{/if}
       {#if convert.target === 'plain'}
         <div class="rounded-md border border-warning-border bg-warning-bg p-2.5 text-xs text-warning-fg">
           <p class="font-semibold">{t('compose.convert.lostTitle')}</p>
@@ -1944,8 +1945,8 @@
 <!-- Conflict dialog -->
 <Dialog bind:open={conflict.open} title={t('compose.conflictTitle')} description={t('compose.conflictBody', { version: conflict.serverVersion || '…' })} size="lg" onOpenChange={onConflictOpenChange}>
   <div class="flex flex-col gap-3">
-    {#if conflict.error}<div class="banner banner-destructive" role="alert">{conflict.error}</div>{/if}
-    <div class="banner banner-warning"><TriangleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span>{t('compose.conflictLocalNotice')}</span></div>
+    {#if conflict.error}<Banner variant="destructive">{conflict.error}</Banner>{/if}
+    <Banner variant="warning"><span>{t('compose.conflictLocalNotice')}</span></Banner>
     <div class="flex flex-wrap justify-end gap-2">
       <Button variant="ghost" disabled={Boolean(conflict.busy)} onclick={() => { conflict.open = false; }}>{t('compose.conflictKeepLocal')}</Button>
       <Button variant="outline" loading={conflict.busy === 'reload'} disabled={Boolean(conflict.busy)} onclick={reloadLatest}>
@@ -1961,8 +1962,8 @@
 <!-- Signature sender change dialog -->
 <Dialog bind:open={sigAsk.open} title={t('compose.signature.changeSenderTitle')} description={t('compose.signature.changeSenderBody')} size="md">
   <div class="flex flex-col gap-3">
-    {#if sigAsk.error}<div class="banner banner-destructive" role="alert">{sigAsk.error}</div>{/if}
-    <div class="banner"><Info class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span>{t('compose.signature.editedNote')}</span></div>
+    {#if sigAsk.error}<Banner variant="destructive">{sigAsk.error}</Banner>{/if}
+    <Banner><span>{t('compose.signature.editedNote')}</span></Banner>
     <div class="flex flex-wrap justify-end gap-2">
       <Button variant="ghost" disabled={sigAsk.busy} onclick={cancelSigChange}>{t('common.cancel')}</Button>
       <Button variant="outline" disabled={sigAsk.busy} onclick={keepCurrentSignature}>{t('compose.signature.keep')}</Button>
@@ -1991,10 +1992,9 @@
     {@const failedList = failedRecipients(attempt)}
     {@const acceptedList = acceptedRecipients(attempt)}
     <div class="flex flex-col gap-3">
-      <div class="banner banner-warning" role="status">
-        <TriangleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+      <Banner variant="warning">
         <span class="break-all">{t('compose.sendUnknownBody')}</span>
-      </div>
+      </Banner>
       {#if attempt.warning}
         <div class="rounded-md border border-warning-border bg-warning-bg p-2.5 text-xs text-warning-fg" role="status">
           <p class="font-semibold">{t('compose.sendWarningLabel')}</p>
@@ -2024,7 +2024,7 @@
         </div>
       {/if}
       {#if attempt.status === 'unknown'}
-        <div class="banner"><Info class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span>{t('compose.sendRetryConfirmBody')}</span></div>
+        <Banner><span>{t('compose.sendRetryConfirmBody')}</span></Banner>
       {/if}
       {#if attempt.id}
         <p class="break-all font-mono text-xs text-muted-foreground">{attempt.id} · v{attempt.draftVersion}</p>

@@ -15,9 +15,10 @@
   import AlertDialog from '$lib/components/ui/AlertDialog.svelte';
   import Skeleton from '$lib/components/ui/Skeleton.svelte';
   import HintTip from '$lib/components/ui/HintTip.svelte';
+  import Banner from '$lib/components/ui/Banner.svelte';
   import {
-    ShieldAlert, Plus, Pencil, Trash2, X, CheckCircle2, CircleAlert, LoaderCircle, Filter,
-    Globe, Mail, Link2, Info, TriangleAlert
+    ShieldAlert, Plus, Pencil, Trash2, X, LoaderCircle, Filter,
+    Globe, Mail, Link2
   } from '@lucide/svelte';
 
   interface Entry extends PrivacyExceptionView {
@@ -301,10 +302,7 @@
 </script>
 
 <div class="flex flex-col gap-4">
-  <div class="banner banner-warning" role="note">
-    <TriangleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-    <span>{t('settings.privacy.warningBanner')}</span>
-  </div>
+  <Banner variant="warning" role="note">{t('settings.privacy.warningBanner')}</Banner>
 
   <section>
     <h2 class="mb-2 text-sm font-semibold">{t('settings.privacy.remoteCardTitle')}</h2>
@@ -337,7 +335,7 @@
             <h3 class="text-xs font-semibold">{editing ? t('settings.privacy.exceptionsEdit') : t('settings.privacy.exceptionsAdd')}</h3>
             <Button variant="ghost" size="sm" type="button" onclick={cancelForm}><X class="size-3.5" aria-hidden="true" /> {t('common.cancel')}</Button>
           </div>
-          {#if formError}<div class="banner banner-destructive" role="alert"><CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span>{formError}</span></div>{/if}
+          {#if formError}<Banner variant="destructive">{formError}</Banner>{/if}
           <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
             <label class="flex flex-col gap-1">
               <span class="label-text">{t('settings.privacy.exceptionsScope')}</span>
@@ -420,7 +418,10 @@
         {#each Array(2) as _, i (i)}<Skeleton className="h-10 w-full" />{/each}
       </div>
     {:else if loadError}
-      <div class="banner banner-destructive" role="alert"><CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span class="flex-1">{loadError}</span><Button variant="outline" size="sm" onclick={loadExceptions}>{t('common.retry')}</Button></div>
+      <Banner variant="destructive">
+        {#snippet actions()}<Button variant="outline" size="sm" onclick={loadExceptions}>{t('common.retry')}</Button>{/snippet}
+        <span class="flex-1">{loadError}</span>
+      </Banner>
     {:else if entries.length === 0}
       <div class="panel flex flex-col items-center gap-2 py-8 text-center">
         <ShieldAlert class="size-6 text-muted-foreground" aria-hidden="true" />

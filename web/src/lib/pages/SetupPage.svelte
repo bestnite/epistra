@@ -11,6 +11,7 @@
   import Checkbox from '$lib/components/ui/Checkbox.svelte';
   import Badge from '$lib/components/ui/Badge.svelte';
   import Link from '$lib/components/ui/Link.svelte';
+  import Banner from '$lib/components/ui/Banner.svelte';
   import FormField from '$lib/components/FormField.svelte';
   import { Mail, Check, Copy, ArrowRight, ArrowLeft, ShieldCheck, Database, Server, KeyRound, Lock, LoaderCircle, CircleAlert, CheckCircle2 } from '@lucide/svelte';
 
@@ -389,7 +390,7 @@
       <div class="panel flex items-center gap-2 text-sm text-muted-foreground"><LoaderCircle class="size-4 animate-spin" /> {t('common.loading')}</div>
     {:else if statusError}
       <div class="panel flex flex-col items-start gap-3">
-        <div class="banner banner-destructive w-full">{statusError}</div>
+        <Banner variant="destructive" className="w-full">{statusError}</Banner>
         <Button variant="outline" onclick={loadStatus}>{t('common.retry')}</Button>
       </div>
     {:else if completed}
@@ -439,7 +440,7 @@
             <h2 class="text-base font-semibold">{t('setup.unlockTitle')}</h2>
             <p class="mt-1 text-xs text-muted-foreground">{t('setup.unlockHint')}</p>
           </div>
-          {#if unlockError}<div class="banner banner-destructive" role="alert">{unlockError}</div>{/if}
+          {#if unlockError}<Banner variant="destructive">{unlockError}</Banner>{/if}
           <form class="flex max-w-md flex-col gap-3" onsubmit={(e) => { e.preventDefault(); submitUnlock(); }}>
             <FormField label={t('setup.unlockCode')} id="setup-code" error={fieldErrors.code || ''} required>
               <Input id="setup-code" className="font-mono" bind:value={code} autocomplete="one-time-code" invalid={Boolean(fieldErrors.code || unlockError)} placeholder="XXXX-XXXX-XXXX" />
@@ -453,7 +454,7 @@
             <h2 class="text-base font-semibold">{t('setup.passwordTitle')}</h2>
             <p class="mt-1 text-xs text-muted-foreground">{t('setup.passwordHint')} {t('auth.passwordHint')}</p>
           </div>
-          {#if passwordError}<div class="banner banner-destructive" role="alert">{passwordError}</div>{/if}
+          {#if passwordError}<Banner variant="destructive">{passwordError}</Banner>{/if}
           <form class="flex max-w-md flex-col gap-3" onsubmit={(e) => { e.preventDefault(); submitPassword(); }}>
             <FormField label={t('auth.password')} id="setup-pw" required hint={t('auth.passwordHint')}>
               <Input id="setup-pw" type="password" bind:value={password} autocomplete="new-password" invalid={Boolean(passwordError)} />
@@ -480,7 +481,7 @@
             <h2 class="text-base font-semibold">{t('setup.serverTitle')}</h2>
             <p class="mt-1 text-xs text-muted-foreground">{t('setup.serverHint')}</p>
           </div>
-          {#if serverError}<div class="banner banner-destructive" role="alert">{serverError}</div>{/if}
+          {#if serverError}<Banner variant="destructive">{serverError}</Banner>{/if}
           <form class="grid max-w-2xl gap-4 sm:grid-cols-2" onsubmit={(e) => { e.preventDefault(); submitServer(); }}>
             <FormField label={t('setup.listenerHost')} id="setup-host" required error={fieldErrors['listener.host'] || fieldErrors.host || ''}>
               <Input id="setup-host" bind:value={host} invalid={!host.trim()} />
@@ -504,7 +505,7 @@
             <h2 class="text-base font-semibold">{t('setup.databaseTitle')}</h2>
             <p class="mt-1 text-xs text-muted-foreground">{t('setup.databaseHint')}</p>
           </div>
-          {#if dbError}<div class="banner banner-destructive" role="alert">{dbError}</div>{/if}
+          {#if dbError}<Banner variant="destructive">{dbError}</Banner>{/if}
           <div class="grid max-w-3xl gap-3 sm:grid-cols-2" role="radiogroup" aria-label={t('setup.databaseTitle')} inert={dbBusy}>
             <button type="button" role="radio" aria-checked={engine === 'sqlite'} onclick={() => { engine = 'sqlite'; validation = null; }}
               class={cn('flex items-start gap-2.5 rounded-lg border p-3 text-left transition-colors', engine === 'sqlite' ? 'border-primary bg-accent' : 'border-border hover:bg-muted/60')}>
@@ -588,7 +589,7 @@
               {#if validation.ok && validation.callbacks}
                 <div class="mt-3 grid min-w-0 gap-1 border-t border-current/15 pt-2 text-xs text-muted-foreground">
                   {#if validation.callbacks.gmail}<div class="truncate">Gmail: <span class="font-mono text-foreground">{validation.callbacks.gmail}</span></div>{/if}
-                  {#if validation.callbacks.graph}<div class="truncate">Graph: <span class="font-mono text-foreground">{validation.callbacks.graph}</span></div>{/if}
+                  {#if validation.callbacks.graph}<div class="truncate">{t('setup.callbackOutlook')}: <span class="font-mono text-foreground">{validation.callbacks.graph}</span></div>{/if}
                 </div>
               {/if}
             </div>
@@ -598,7 +599,7 @@
             <h2 class="text-base font-semibold">{t('setup.masterKeyTitle')}</h2>
             <p class="mt-1 text-xs text-muted-foreground">{t('setup.masterKeyHint')}</p>
           </div>
-          {#if keyError}<div class="banner banner-destructive" role="alert">{keyError}</div>{/if}
+          {#if keyError}<Banner variant="destructive">{keyError}</Banner>{/if}
           {#if !keyResult}
             <form class="flex max-w-xl flex-col gap-3" onsubmit={(e) => { e.preventDefault(); createMasterKey(); }}>
               <div class="flex flex-wrap gap-2" role="radiogroup" aria-label={t('setup.masterKeyTitle')}>
@@ -645,7 +646,7 @@
             <h2 class="text-base font-semibold">{t('setup.activateTitle')}</h2>
             <p class="mt-1 text-xs text-muted-foreground">{t('setup.activateHint')}</p>
           </div>
-          {#if activateError}<div class="banner banner-destructive" role="alert">{activateError}</div>{/if}
+          {#if activateError}<Banner variant="destructive">{activateError}</Banner>{/if}
           <dl class="grid max-w-2xl gap-2 text-sm [overflow-wrap:anywhere] sm:grid-cols-[10rem_1fr]">
             <dt class="text-muted-foreground">{t('setup.summaryServer')}</dt>
             <dd class="font-mono">{host}:{port} · {publicBaseUrl} · {dataDir}</dd>

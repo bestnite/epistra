@@ -5,7 +5,8 @@
   import { app } from '$lib/state.svelte';
   import Button from '$lib/components/ui/Button.svelte';
   import Input from '$lib/components/ui/Input.svelte';
-  import { ShieldCheck, CircleAlert, LoaderCircle } from '@lucide/svelte';
+  import Banner from '$lib/components/ui/Banner.svelte';
+  import { ShieldCheck, LoaderCircle } from '@lucide/svelte';
 
   $effect(() => {
     if (app.reauth.open && !app.reauth.pending) {
@@ -53,10 +54,9 @@
       <form onsubmit={submit}>
         <div class="dialog-body flex flex-col gap-3">
           {#if app.reauth.error}
-            <div class="banner banner-destructive" role="alert">
-              <CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+            <Banner variant="destructive">
               <span>{app.reauth.error}</span>
-            </div>
+            </Banner>
           {/if}
           <label class="flex flex-col gap-1">
             <span class="label-text">{t('auth.password')}</span>

@@ -13,9 +13,10 @@
   import AlertDialog from '$lib/components/ui/AlertDialog.svelte';
   import Skeleton from '$lib/components/ui/Skeleton.svelte';
   import HintTip from '$lib/components/ui/HintTip.svelte';
+  import Banner from '$lib/components/ui/Banner.svelte';
   import {
-    RefreshCw, Play, Pause, Database, HardDrive, Trash2, RotateCw, TriangleAlert, CircleAlert,
-    CheckCircle2, Clock, BellRing, Server, ListChecks, LoaderCircle, Info, History
+    RefreshCw, Play, Pause, Database, HardDrive, Trash2, RotateCw,
+    CheckCircle2, Clock, BellRing, Server, ListChecks, LoaderCircle, History
   } from '@lucide/svelte';
 
   let {
@@ -202,18 +203,21 @@
 
 <div class="flex flex-col gap-4">
   {#if loadError}
-    <div class="banner banner-destructive" role="alert"><CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span class="flex-1">{loadError}</span><Button variant="outline" size="sm" onclick={() => refreshAll()}>{t('common.retry')}</Button></div>
+    <Banner variant="destructive">
+      {#snippet actions()}<Button variant="outline" size="sm" onclick={() => refreshAll()}>{t('common.retry')}</Button>{/snippet}
+      <span class="flex-1">{loadError}</span>
+    </Banner>
   {/if}
 
   {#if pendingListener}
-    <div class="banner banner-warning" role="status">
-      <Clock class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+    <Banner variant="warning">
+      {#snippet icon()}<Clock class="size-4" aria-hidden="true" />{/snippet}
+      {#snippet actions()}{#if onNavigate}<Button variant="outline" size="sm" onclick={() => onNavigate('server')}>{t('settings.maintenance.openSettings')}</Button>{/if}{/snippet}
       <div class="flex flex-1 flex-col gap-0.5 text-xs">
         <span class="font-semibold">{t('settings.maintenance.pendingListenerTitle')}</span>
         <span>{t('settings.maintenance.pendingListenerBody', { host: pendingListener.host, port: pendingListener.port, time: fmt(pendingListener.deadline) })}</span>
       </div>
-      {#if onNavigate}<Button variant="outline" size="sm" onclick={() => onNavigate('server')}>{t('settings.maintenance.openSettings')}</Button>{/if}
-    </div>
+    </Banner>
   {/if}
 
   <!-- Status summary -->
@@ -350,7 +354,10 @@
       <Button variant="ghost" size="sm" loading={jobsLoading} onclick={() => loadJobs()}><RefreshCw class="size-3.5" aria-hidden="true" /> {t('common.refresh')}</Button>
     </div>
     {#if jobsError}
-      <div class="banner banner-destructive mt-3" role="alert"><CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span class="flex-1">{jobsError}</span><Button variant="outline" size="sm" onclick={() => loadJobs()}>{t('common.retry')}</Button></div>
+      <Banner variant="destructive" className="mt-3">
+        {#snippet actions()}<Button variant="outline" size="sm" onclick={() => loadJobs()}>{t('common.retry')}</Button>{/snippet}
+        <span class="flex-1">{jobsError}</span>
+      </Banner>
     {:else if jobsLoading && jobs.length === 0}
       <div class="mt-3 flex items-center gap-2 text-xs text-muted-foreground"><LoaderCircle class="size-3.5 animate-spin" aria-hidden="true" /> {t('common.loading')}</div>
     {:else if failedJobs.length === 0}

@@ -140,7 +140,16 @@ func (m *Manager) publicBaseURL() string {
 
 // CallbackURL returns the OAuth redirect URI registered with the provider.
 func (m *Manager) CallbackURL(provider string) string {
-	return m.publicBaseURL() + "/api/oauth/callback/" + provider
+	return m.publicBaseURL() + "/api/oauth/callback/" + callbackProvider(provider)
+}
+
+// callbackProvider maps the internal provider name to the public callback
+// route segment used in registered redirect URIs.
+func callbackProvider(provider string) string {
+	if provider == ProviderGraph {
+		return "outlook"
+	}
+	return provider
 }
 
 func (m *Manager) authURL(provider string) string {
