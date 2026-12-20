@@ -18,6 +18,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"mail/internal/domain"
@@ -56,6 +57,8 @@ type Provider struct {
 	maxSendBytes int64
 	imapHost     string
 	imapPort     int
+	archiveMu    sync.Mutex
+	archiveCache map[string]*domain.MessageMeta
 }
 
 var _ domain.Provider = (*Provider)(nil)

@@ -171,6 +171,9 @@ func (s *Service) tick(ctx context.Context) {
 			s.driveArchive(ctx, mb, st)
 		}
 		s.processJobs(ctx, mb, st, cq)
+		if st != nil && st.Status == domain.ArchiveRunning && st.EnumerationDone {
+			s.maybeFinishArchive(ctx, mb.ID, cq)
+		}
 	}
 }
 
@@ -278,7 +281,13 @@ func (s *Service) enumerate(ctx context.Context, mb *domain.Mailbox) error {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			page, perr := prov.ListFolderPage(ctx, folder.ProviderID, pageToken, 50)
+			var page domain.MessagePage
+			var perr error
+			if lister, ok := prov.(domain.ArchivePageLister); ok {
+				page, perr = lister.ListArchivePage(ctx, folder.ProviderID, pageToken, 50)
+			} else {
+				page, perr = prov.ListFolderPage(ctx, folder.ProviderID, pageToken, 50)
+			}
 			if perr != nil {
 				return perr
 			}
@@ -386,7 +395,7 @@ func (s *Service) processJobs(ctx context.Context, mb *domain.Mailbox, st *domai
 		}
 		job := jobs[i]
 		if job.Source == domain.ContentSourceArchive {
-			if st == nil || st.Status != domain.ArchiveRunning {
+			if st == nil || (st.Status != domain.ArchiveEnumerating && st.Status != domain.ArchiveRunning) {
 				continue
 			}
 		}

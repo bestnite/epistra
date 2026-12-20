@@ -2064,6 +2064,7 @@ export const en: Record<MessageKey, string> = {
   'statusDock.region': 'Mail download progress',
   'statusDock.archiveTitle': 'Downloading mail history',
   'statusDock.enumerating': 'Scanning mail folders',
+  'statusDock.enumeratingCounts': '{processed} downloaded / {total} found',
   'statusDock.running': 'Downloading message bodies',
   'statusDock.paused': 'Download paused',
   'statusDock.failed': 'Download needs attention',

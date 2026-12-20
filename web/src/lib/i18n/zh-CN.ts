@@ -2063,6 +2063,7 @@ export const zhCN = {
   'statusDock.region': '邮件下载进度',
   'statusDock.archiveTitle': '正在下载邮件历史',
   'statusDock.enumerating': '正在扫描邮件文件夹',
+  'statusDock.enumeratingCounts': '已下载 {processed} / 已发现 {total} 封邮件',
   'statusDock.running': '正在下载邮件正文',
   'statusDock.paused': '下载已暂停',
   'statusDock.failed': '下载需要处理',

@@ -214,6 +214,13 @@ type BodyFetcher interface {
 	FetchBody(ctx context.Context, providerID string) (BodyContent, error)
 }
 
+// ArchivePageLister is an optional provider capability used by the
+// full-history archive. Providers whose folder views overlap (Gmail labels)
+// reuse metadata fetched for earlier pages of the same provider instance.
+type ArchivePageLister interface {
+	ListArchivePage(ctx context.Context, folderID, pageToken string, limit int) (MessagePage, error)
+}
+
 // InboxWatcher is an optional provider capability that watches INBOX for
 // server-side changes. notify is invoked when a change may have arrived; it
 // must not block. WatchInbox blocks until ctx is canceled or the connection

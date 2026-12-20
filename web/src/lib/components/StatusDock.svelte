@@ -92,8 +92,13 @@
     return { total, processed, failed, bytes, unknown };
   });
 
+  const scanning = $derived(
+    archives.some((m) => m.archive?.status === 'enumerating' && !m.archive?.enumerationDone)
+  );
   const percent = $derived(
-    totals.total > 0 && !totals.unknown ? Math.min(100, Math.round((totals.processed / totals.total) * 100)) : null
+    !scanning && totals.total > 0 && !totals.unknown
+      ? Math.min(100, Math.round((totals.processed / totals.total) * 100))
+      : null
   );
   const allPaused = $derived(active.length > 0 && active.every((m) => m.archive?.status === 'paused'));
   const anyFailed = $derived(active.some((m) => m.archive?.status === 'failed'));
@@ -249,7 +254,9 @@
                 <span class="min-w-0 flex-1 truncate font-medium text-foreground">{mailbox.name || mailbox.email}</span>
                 <span class="text-muted-foreground">{t(statusKey(a))}</span>
                 <span class="tabular-nums text-muted-foreground">
-                  {#if a.total > 0}
+                  {#if a.status === 'enumerating' && !a.enumerationDone}
+                    {t('statusDock.enumeratingCounts', { processed: a.processed, total: a.total })}
+                  {:else if a.total > 0}
                     {t('statusDock.processed', { processed: a.processed, total: a.total })}
                   {:else}
                     {t('statusDock.processedUnknown', { processed: a.processed })}
@@ -362,14 +369,22 @@
       </span>
       <span class="hidden truncate text-foreground/90 sm:inline">{t(phaseKey)}</span>
       <span class="hidden shrink-0 tabular-nums sm:inline">
-        {#if totals.total > 0 && !totals.unknown}
+        {#if scanning}
+          {t('statusDock.enumeratingCounts', { processed: totals.processed, total: totals.total })}
+        {:else if totals.total > 0 && !totals.unknown}
           {t('statusDock.processed', { processed: totals.processed, total: totals.total })} · {percent}%
         {:else}
           {t('statusDock.processedUnknown', { processed: totals.processed })}
         {/if}
       </span>
       <span class="shrink-0 tabular-nums sm:hidden">
-        {#if percent !== null}{percent}%{:else}{totals.processed}{/if}
+        {#if percent !== null}
+          {percent}%
+        {:else if scanning && totals.total > 0}
+          {totals.processed}/{totals.total}
+        {:else}
+          {totals.processed}
+        {/if}
       </span>
       <div
         class="hidden h-1 w-16 shrink-0 overflow-hidden rounded-full bg-muted sm:block md:w-24"
@@ -377,7 +392,7 @@
         aria-valuemin="0"
         aria-valuemax="100"
         aria-valuenow={percent ?? undefined}
-        aria-valuetext={percent !== null ? `${percent}%` : t('statusDock.enumerating')}
+        aria-valuetext={scanning ? t('statusDock.enumerating') : percent !== null ? `${percent}%` : t('statusDock.enumerating')}
       >
         {#if percent !== null}
           <div class="h-full rounded-full bg-primary transition-[width] duration-300" style={`width:${percent}%`}></div>

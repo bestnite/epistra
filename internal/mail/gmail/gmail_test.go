@@ -943,6 +943,62 @@ func TestListFolderPageClampsAndNeverMarksRead(t *testing.T) {
 	}
 }
 
+func TestListArchivePageReusesMetadataAcrossOverlappingLabels(t *testing.T) {
+	srv := newGmailTestServer(t)
+	var metadataCalls atomic.Int32
+	var active, maxActive atomic.Int32
+	srv.setHandler(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/gmail/v1/users/me/messages" {
+			ids := make([]string, 0, 12)
+			for i := 1; i <= 12; i++ {
+				ids = append(ids, fmt.Sprintf(`{"id":"m%d"}`, i))
+			}
+			jsonReply(http.StatusOK, `{"messages":[`+strings.Join(ids, ",")+`]}`)(w, r)
+			return
+		}
+		if !strings.HasPrefix(r.URL.Path, "/gmail/v1/users/me/messages/") {
+			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		metadataCalls.Add(1)
+		cur := active.Add(1)
+		for {
+			prev := maxActive.Load()
+			if cur <= prev || maxActive.CompareAndSwap(prev, cur) {
+				break
+			}
+		}
+		time.Sleep(15 * time.Millisecond)
+		active.Add(-1)
+		id := strings.TrimPrefix(r.URL.Path, "/gmail/v1/users/me/messages/")
+		jsonReply(http.StatusOK, fmt.Sprintf(
+			`{"id":%q,"labelIds":["INBOX","IMPORTANT"],"internalDate":"1700000000000","payload":{"headers":[{"name":"From","value":"x@example.com"},{"name":"Subject","value":"S"}]}}`,
+			id))(w, r)
+	})
+	p := srv.provider(time.Now())
+	first, err := p.ListArchivePage(context.Background(), "INBOX", "", 50)
+	if err != nil {
+		t.Fatalf("ListArchivePage INBOX: %v", err)
+	}
+	second, err := p.ListArchivePage(context.Background(), "IMPORTANT", "", 50)
+	if err != nil {
+		t.Fatalf("ListArchivePage IMPORTANT: %v", err)
+	}
+	if len(first.Messages) != 12 || len(second.Messages) != 12 {
+		t.Fatalf("archive page sizes = %d, %d", len(first.Messages), len(second.Messages))
+	}
+	if got := metadataCalls.Load(); got != 12 {
+		t.Fatalf("metadata requests = %d, want 12 (once per message across overlapping labels)", got)
+	}
+	if got := maxActive.Load(); got < 2 || got > metadataFetchConcurrency {
+		t.Fatalf("metadata concurrency = %d, want 2..%d", got, metadataFetchConcurrency)
+	}
+	if len(second.Messages[0].FolderIDs) != 2 || second.Messages[0].FolderIDs[1] != "IMPORTANT" {
+		t.Fatalf("cached message lost label membership: %+v", second.Messages[0].FolderIDs)
+	}
+}
+
 func TestSendBccInjectionAcceptedRejectedAndUnknown(t *testing.T) {
 	srv := newGmailTestServer(t)
 	var mu sync.Mutex
