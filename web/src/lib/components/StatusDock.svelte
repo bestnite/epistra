@@ -5,7 +5,20 @@
   import { t, mailboxStateLabel } from '$lib/i18n/index.svelte';
   import { formatBytes, cn } from '$lib/utils';
   import { announceSyncStarted } from '$lib/sync-bus';
+  import { app } from '$lib/state.svelte';
+  import { router } from '$lib/router.svelte';
   import {
+    BROWSER_NOTIFY_STATE_EVENT,
+    enableForegroundNotifications,
+    foregroundNotificationsActive,
+    notificationPermission,
+    pushActiveHere,
+    type NotificationPermissionState
+  } from '$lib/browser-notifications';
+  import {
+    Bell,
+    BellOff,
+    BellRing,
     Pause,
     Play,
     RotateCcw,
@@ -30,6 +43,10 @@
   let flashTimer: ReturnType<typeof setTimeout> | null = null;
   let refreshTimer: ReturnType<typeof setTimeout> | null = null;
   let unsubscribe: (() => void) | null = null;
+  let notifyPermission = $state<NotificationPermissionState>('unsupported');
+  let notifyForeground = $state(false);
+  let notifyPush = $state(false);
+  let notifyBusy = $state(false);
 
   const mailboxes = $derived(status?.mailboxes || []);
   const archives = $derived(mailboxes.filter((m) => Boolean(m.archive)));
@@ -40,6 +57,29 @@
     })
   );
   const showArchive = $derived(active.length > 0 || flashDone);
+  const notifyActive = $derived(notifyForeground || notifyPush);
+  const notifyStatus = $derived<'enabled' | 'off' | 'denied' | 'unsupported'>(
+    notifyActive
+      ? 'enabled'
+      : notifyPermission === 'denied'
+        ? 'denied'
+        : notifyPermission === 'unsupported'
+          ? 'unsupported'
+          : 'off'
+  );
+  const notifyLabel = $derived.by(() => {
+    if (notifyBusy) return t('statusDock.browserNotify.enabling');
+    if (notifyStatus === 'enabled') return t('statusDock.browserNotify.enabled');
+    if (notifyStatus === 'denied') return t('statusDock.browserNotify.denied');
+    if (notifyStatus === 'unsupported') return t('statusDock.browserNotify.unsupported');
+    return t('statusDock.browserNotify.off');
+  });
+  const notifyHint = $derived.by(() => {
+    if (notifyStatus === 'enabled') return t('statusDock.browserNotify.enabledHint');
+    if (notifyStatus === 'denied') return t('statusDock.browserNotify.deniedHint');
+    if (notifyStatus === 'unsupported') return t('statusDock.browserNotify.unsupportedHint');
+    return t('statusDock.browserNotify.enableHint');
+  });
 
   const workersPaused = $derived(Boolean(status?.workersPaused));
   const problemMailboxes = $derived(mailboxes.filter((m) => m.state !== 'active'));
@@ -135,12 +175,67 @@
     return t(`statusDock.error.${code}`);
   }
 
+  function refreshNotifyState(): void {
+    notifyPermission = notificationPermission();
+    notifyForeground = foregroundNotificationsActive();
+    notifyPush = pushActiveHere();
+  }
+
+  function showBlockedNotifyToast(): void {
+    app.toast({
+      title: t('statusDock.browserNotify.denied'),
+      description: t('settings.notifications.browserPermissionDenied'),
+      variant: 'warning',
+      duration: 8000,
+      action: {
+        label: t('statusDock.browserNotify.openSettings'),
+        onClick: () => router.navigate('/settings/notifications')
+      }
+    });
+  }
+
+  async function requestBrowserNotifications(): Promise<void> {
+    if (notifyBusy) return;
+    if (notifyStatus === 'denied') {
+      showBlockedNotifyToast();
+      return;
+    }
+    if (notifyStatus !== 'off') return;
+    notifyBusy = true;
+    try {
+      const result = await enableForegroundNotifications();
+      refreshNotifyState();
+      if (result === 'ok') {
+        app.toast({ title: t('statusDock.browserNotify.enabled'), variant: 'success', duration: 2500 });
+      } else if (result === 'denied') {
+        showBlockedNotifyToast();
+      } else if (result === 'dismissed') {
+        app.toast({ title: t('settings.notifications.browserPermissionNotGranted'), variant: 'warning', duration: 5000 });
+      } else if (result === 'unsupported') {
+        app.toast({
+          title: t('statusDock.browserNotify.unsupported'),
+          description: t('settings.notifications.browserUnsupported'),
+          variant: 'warning',
+          duration: 6000
+        });
+      } else {
+        app.toast({ title: t('settings.notifications.browserForegroundFailed'), variant: 'destructive' });
+      }
+    } catch {
+      app.toast({ title: t('settings.notifications.browserForegroundFailed'), variant: 'destructive' });
+    } finally {
+      notifyBusy = false;
+      refreshNotifyState();
+    }
+  }
+
   async function refreshStatus(): Promise<void> {
     if (disposed) return;
     try {
       const next = await api.status();
       if (disposed) return;
       status = next;
+      refreshNotifyState();
       const hasActive = (next.mailboxes || []).some((m) => {
         const s = m.archive?.status;
         return s === 'enumerating' || s === 'running' || s === 'paused' || s === 'failed';
@@ -211,13 +306,22 @@
 
   onMount(() => {
     mounted = true;
+    refreshNotifyState();
     void refreshStatus();
     unsubscribe = onLiveEvent(() => scheduleRefresh());
+    window.addEventListener(BROWSER_NOTIFY_STATE_EVENT, refreshNotifyState);
+    window.addEventListener('focus', refreshNotifyState);
+    window.addEventListener('storage', refreshNotifyState);
+    document.addEventListener('visibilitychange', refreshNotifyState);
     return () => {
       disposed = true;
       if (unsubscribe) unsubscribe();
       if (refreshTimer) clearTimeout(refreshTimer);
       if (flashTimer) clearTimeout(flashTimer);
+      window.removeEventListener(BROWSER_NOTIFY_STATE_EVENT, refreshNotifyState);
+      window.removeEventListener('focus', refreshNotifyState);
+      window.removeEventListener('storage', refreshNotifyState);
+      document.removeEventListener('visibilitychange', refreshNotifyState);
     };
   });
 
@@ -451,5 +555,48 @@
       <Pause class="size-3.5" aria-hidden="true" />
       <span class="hidden sm:inline">{t('sidebar.workersPaused')}</span>
     </span>
+  {/if}
+
+  {#if notifyStatus === 'enabled'}
+    <span
+      class="inline-flex h-6 shrink-0 items-center gap-1 px-1.5 text-emerald-600 dark:text-emerald-400"
+      title={notifyHint}
+      aria-label={`${notifyLabel} · ${notifyHint}`}
+    >
+      <BellRing class="size-3.5" aria-hidden="true" />
+      <span class="hidden sm:inline">{notifyLabel}</span>
+    </span>
+  {:else if notifyStatus === 'unsupported'}
+    <span
+      class="inline-flex h-6 shrink-0 items-center gap-1 px-1.5 text-muted-foreground/70"
+      title={notifyHint}
+      aria-label={`${notifyLabel} · ${notifyHint}`}
+    >
+      <BellOff class="size-3.5" aria-hidden="true" />
+      <span class="hidden sm:inline">{notifyLabel}</span>
+    </span>
+  {:else}
+    <button
+      type="button"
+      class={cn(
+        'inline-flex h-6 shrink-0 items-center gap-1 rounded px-1.5 text-xs transition-colors hover:bg-muted disabled:cursor-default',
+        notifyStatus === 'denied'
+          ? 'text-amber-700 dark:text-amber-400'
+          : 'text-muted-foreground hover:text-foreground'
+      )}
+      disabled={notifyBusy}
+      aria-label={`${notifyLabel} · ${notifyHint}`}
+      title={`${notifyLabel} · ${notifyHint}`}
+      onclick={() => { void requestBrowserNotifications(); }}
+    >
+      {#if notifyBusy}
+        <LoaderCircle class="size-3.5 animate-spin" aria-hidden="true" />
+      {:else if notifyStatus === 'denied'}
+        <BellOff class="size-3.5" aria-hidden="true" />
+      {:else}
+        <Bell class="size-3.5" aria-hidden="true" />
+      {/if}
+      <span class="hidden sm:inline">{notifyLabel}</span>
+    </button>
   {/if}
 </footer>

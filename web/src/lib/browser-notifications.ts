@@ -7,12 +7,13 @@ import { t } from '$lib/i18n/index.svelte';
 const FOREGROUND_KEY = 'mail.browserNotify.enabled';
 const CLIENT_ID_KEY = 'mail.browserNotify.clientId';
 const PUSH_ACTIVE_KEY = 'mail.browserNotify.pushActive';
+export const BROWSER_NOTIFY_STATE_EVENT = 'mail:browser-notify-state';
 const POLL_MS = 30000;
 const WATERLINE_SKEW_MS = 60000;
 const MAX_INDIVIDUAL_NOTIFICATIONS = 3;
 
 export type NotificationPermissionState = NotificationPermission | 'unsupported';
-export type EnableResult = 'ok' | 'unsupported' | 'denied' | 'failed';
+export type EnableResult = 'ok' | 'unsupported' | 'denied' | 'dismissed' | 'failed';
 export interface WebPushEnableResult {
   ok: boolean;
   error?: EnableResult | 'incomplete';
@@ -61,6 +62,11 @@ function setPushActiveFlag(active: boolean): void {
   } catch {
     // Storage unavailable — the in-memory flag still governs this page.
   }
+  notifyBrowserNotifyStateChanged();
+}
+
+function notifyBrowserNotifyStateChanged(): void {
+  if (typeof window !== 'undefined') window.dispatchEvent(new Event(BROWSER_NOTIFY_STATE_EVENT));
 }
 
 export function browserClientId(): string {
@@ -172,10 +178,18 @@ export async function enableForegroundNotifications(): Promise<EnableResult> {
     try {
       permission = await Notification.requestPermission();
     } catch {
+      notifyBrowserNotifyStateChanged();
       return 'failed';
     }
   }
-  if (permission !== 'granted') return 'denied';
+  if (permission === 'default') {
+    notifyBrowserNotifyStateChanged();
+    return 'dismissed';
+  }
+  if (permission !== 'granted') {
+    notifyBrowserNotifyStateChanged();
+    return 'denied';
+  }
   try {
     localStorage.setItem(FOREGROUND_KEY, '1');
   } catch {
@@ -183,6 +197,7 @@ export async function enableForegroundNotifications(): Promise<EnableResult> {
   }
   await ensureServiceWorker();
   restartBrowserNotificationWatcher();
+  notifyBrowserNotifyStateChanged();
   return 'ok';
 }
 
@@ -193,6 +208,7 @@ export function disableForegroundNotifications(): void {
     // Ignore storage failures.
   }
   restartBrowserNotificationWatcher();
+  notifyBrowserNotifyStateChanged();
 }
 
 export async function enableWebPush(): Promise<WebPushEnableResult> {
@@ -202,10 +218,18 @@ export async function enableWebPush(): Promise<WebPushEnableResult> {
     try {
       permission = await Notification.requestPermission();
     } catch {
+      notifyBrowserNotifyStateChanged();
       return { ok: false, error: 'failed' };
     }
   }
-  if (permission !== 'granted') return { ok: false, error: 'denied' };
+  if (permission === 'default') {
+    notifyBrowserNotifyStateChanged();
+    return { ok: false, error: 'dismissed' };
+  }
+  if (permission !== 'granted') {
+    notifyBrowserNotifyStateChanged();
+    return { ok: false, error: 'denied' };
+  }
   try {
     const registration = await ensureServiceWorker();
     if (!registration) return { ok: false, error: 'unsupported' };
@@ -232,6 +256,7 @@ export async function enableWebPush(): Promise<WebPushEnableResult> {
     restartBrowserNotificationWatcher();
     return { ok: true, destination };
   } catch (err) {
+    notifyBrowserNotifyStateChanged();
     const detail = err instanceof Error ? err.message : '';
     return { ok: false, error: 'failed', detail };
   }
