@@ -751,7 +751,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Start downloading all historical message bodies and allowed images */
+        /** Start downloading historical message bodies and allowed images */
         post: operations["mailbox-archive-start"];
         delete?: never;
         options?: never;
@@ -1920,12 +1920,26 @@ export interface components {
             /** Format: int64 */
             processed: number;
             /** Format: date-time */
+            since?: string;
+            /** Format: date-time */
             startedAt?: string;
             status: string;
             /** Format: int64 */
             total: number;
             /** Format: date-time */
             updatedAt?: string;
+        };
+        ArchiveStartInputBody: {
+            /**
+             * @description Download all history or messages received since the given time
+             * @enum {string}
+             */
+            mode: "all" | "since";
+            /**
+             * Format: date-time
+             * @description Inclusive lower bound for mode=since
+             */
+            since?: string;
         };
         Attachment: {
             contentType: string;
@@ -7845,7 +7859,11 @@ export interface operations {
                 mail_session?: string;
             };
         };
-        requestBody?: never;
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ArchiveStartInputBody"];
+            };
+        };
         responses: {
             /** @description OK */
             200: {
@@ -7854,6 +7872,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ArchiveActionOutputBody"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
             /** @description Unauthorized */

@@ -721,6 +721,7 @@ export interface StatusMailbox {
 export interface ArchiveProgress {
   status: 'enumerating' | 'running' | 'paused' | 'done' | 'failed' | string;
   enumerationDone?: boolean;
+  since?: string;
   total: number;
   processed: number;
   failed: number;

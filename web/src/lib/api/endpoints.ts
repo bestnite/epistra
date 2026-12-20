@@ -153,8 +153,8 @@ export const api = {
     reconnect: (id: string) => POST<{ authorizeUrl?: string; ok?: boolean }>(`/api/mailboxes/${enc(id)}/reconnect`),
     clearCache: (id: string) => POST<{ cleared?: number; ok?: boolean }>(`/api/mailboxes/${enc(id)}/clear-cache`),
     refresh: (id: string) => POST<{ started: boolean; coalesced?: boolean; skipped?: boolean; reason?: string }>(`/api/mailboxes/${enc(id)}/refresh`),
-    archiveStart: (id: string) =>
-      POST<{ progress?: import('./types').ArchiveProgress | null }>(`/api/mailboxes/${enc(id)}/archive/start`),
+    archiveStart: (id: string, body: { mode: 'all' } | { mode: 'since'; since: string }) =>
+      POST<{ progress?: import('./types').ArchiveProgress | null }>(`/api/mailboxes/${enc(id)}/archive/start`, body),
     archivePause: (id: string) =>
       POST<{ progress?: import('./types').ArchiveProgress | null }>(`/api/mailboxes/${enc(id)}/archive/pause`),
     archiveResume: (id: string) =>

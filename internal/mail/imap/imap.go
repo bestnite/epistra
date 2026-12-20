@@ -688,6 +688,18 @@ func (a *adapter) incrementalPage(sess *imapSession, folder string, state syncCu
 // ListFolderPage pages a folder's messages newest-first without baseline or
 // arrival semantics and without changing flags.
 func (a *adapter) ListFolderPage(ctx context.Context, folderID, pageTokenStr string, limit int) (domain.MessagePage, error) {
+	return a.listFolderPage(ctx, folderID, pageTokenStr, limit, time.Time{})
+}
+
+// ListArchivePage pages a folder for the history download. A non-zero since
+// adds an IMAP SINCE criterion with one day of slack so server date handling
+// cannot exclude eligible messages; callers still filter on the exact
+// received timestamp.
+func (a *adapter) ListArchivePage(ctx context.Context, folderID, pageTokenStr string, limit int, since time.Time) (domain.MessagePage, error) {
+	return a.listFolderPage(ctx, folderID, pageTokenStr, limit, since)
+}
+
+func (a *adapter) listFolderPage(ctx context.Context, folderID, pageTokenStr string, limit int, since time.Time) (domain.MessagePage, error) {
 	folder := resolveFolder(folderID)
 	limit = clampLimit(limit, defaultPageLimit, maxPageLimit)
 	before := uint32(0)
@@ -707,7 +719,11 @@ func (a *adapter) ListFolderPage(ctx context.Context, folderID, pageTokenStr str
 	if err != nil {
 		return domain.MessagePage{}, err
 	}
-	allUIDs, err := searchUIDs(sess, &imap.SearchCriteria{})
+	criteria := &imap.SearchCriteria{}
+	if !since.IsZero() {
+		criteria.Since = since.UTC().Add(-24 * time.Hour)
+	}
+	allUIDs, err := searchUIDs(sess, criteria)
 	if err != nil {
 		return domain.MessagePage{}, err
 	}

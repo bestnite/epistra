@@ -239,8 +239,9 @@ type BodyFetcher interface {
 // ArchivePageLister is an optional provider capability used by the
 // full-history archive. Providers whose folder views overlap (Gmail labels)
 // reuse metadata fetched for earlier pages of the same provider instance.
+// A non-zero since limits listing to messages received at or after it.
 type ArchivePageLister interface {
-	ListArchivePage(ctx context.Context, folderID, pageToken string, limit int) (MessagePage, error)
+	ListArchivePage(ctx context.Context, folderID, pageToken string, limit int, since time.Time) (MessagePage, error)
 }
 
 // InboxWatcher is an optional provider capability that watches INBOX for

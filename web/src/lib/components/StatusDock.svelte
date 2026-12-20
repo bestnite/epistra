@@ -195,7 +195,10 @@
     busyId = mailboxId;
     actionError = null;
     try {
-      if (action === 'start') await api.mailboxes.archiveStart(mailboxId);
+      if (action === 'start') {
+        const since = mailboxes.find((m) => m.id === mailboxId)?.archive?.since;
+        await api.mailboxes.archiveStart(mailboxId, since ? { mode: 'since', since } : { mode: 'all' });
+      }
       else if (action === 'pause') await api.mailboxes.archivePause(mailboxId);
       else await api.mailboxes.archiveResume(mailboxId);
       await refreshStatus();
