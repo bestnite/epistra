@@ -21,6 +21,7 @@ import (
 	"mail/internal/mail/gmail"
 	"mail/internal/mail/graph"
 	"mail/internal/mail/oauth"
+	"mail/internal/outbound"
 	"mail/internal/store"
 )
 
@@ -77,6 +78,27 @@ func newFactoryEnv(t *testing.T) *factoryEnv {
 		bs:     bs,
 		cipher: cipher,
 		now:    time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC),
+	}
+}
+
+func TestFactoryCachesProviderHTTPClients(t *testing.T) {
+	f := New(Deps{
+		Policy:  outbound.NewPolicy(func() []bootstrap.AllowEntry { return nil }),
+		Timeout: 5 * time.Second,
+	})
+	gmailFirst := f.apiHTTPClient("gmail")
+	gmailSecond := f.apiHTTPClient("gmail")
+	if gmailFirst == nil || gmailFirst != gmailSecond {
+		t.Fatal("gmail API client was not reused")
+	}
+	graphClient := f.apiHTTPClient("graph")
+	if graphClient == nil || graphClient == gmailFirst {
+		t.Fatal("graph API client must be cached separately from gmail")
+	}
+	tokenFirst := f.tokenHTTPClient()
+	tokenSecond := f.tokenHTTPClient()
+	if tokenFirst == nil || tokenFirst != tokenSecond {
+		t.Fatal("token HTTP client was not reused")
 	}
 }
 

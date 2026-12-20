@@ -57,7 +57,7 @@ func (s *Scheduler) execMailboxRun(ctx context.Context, mb *domain.Mailbox) (run
 			_ = metaDelete(context.Background(), s.store.Meta(), runningKey(mb.ID))
 		}
 	}()
-	host := mailboxHost(mb)
+	host := domain.UpstreamHost(mb)
 	if err := s.throttle.Acquire(ctx, host); err != nil {
 		return err
 	}

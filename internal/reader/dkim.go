@@ -65,9 +65,12 @@ func (s *Service) senderAuthEvidence(ctx context.Context, lm *loadedMessage) boo
 	if lm == nil || lm.parsed == nil || lm.parsed.From == nil || s.cfg.DKIMVerify == nil {
 		return false
 	}
-	if lm.prefetching && lm.partial {
-		// DKIM covers the complete MIME body; a body-only prefetch cannot
-		// provide valid evidence without downloading attachment payloads.
+	if lm.prefetching && lm.partial && len(lm.attachments) > 0 {
+		// DKIM covers the complete MIME body; a reduced prefetch with omitted
+		// attachment payloads cannot provide valid evidence without downloading
+		// those payloads. A body-only partial message has no omitted
+		// attachments, so verificationRaw can safely fetch its original raw
+		// MIME on demand.
 		return false
 	}
 	fromDomain := domain.DomainOfEmail(lm.parsed.From.Email)

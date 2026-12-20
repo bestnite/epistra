@@ -71,6 +71,9 @@ type Factory struct {
 
 	forceMu      sync.Mutex
 	forceRefresh map[string]bool
+
+	httpMu      sync.Mutex
+	httpClients map[string]*http.Client
 }
 
 // New constructs a Factory with the given dependencies.
@@ -243,10 +246,12 @@ func (f *Factory) apiHTTPClient(provider string) *http.Client {
 	if f.deps.HTTPClient != nil {
 		return f.deps.HTTPClient
 	}
-	if f.deps.Policy != nil {
-		return f.deps.Policy.HTTPClient(provider, f.timeout())
-	}
-	return &http.Client{Timeout: f.timeout()}
+	return f.cachedHTTPClient("api:"+provider, func() *http.Client {
+		if f.deps.Policy != nil {
+			return f.deps.Policy.HTTPClient(provider, f.timeout())
+		}
+		return &http.Client{Timeout: f.timeout()}
+	})
 }
 
 func (f *Factory) tokenHTTPClient() *http.Client {
@@ -256,10 +261,30 @@ func (f *Factory) tokenHTTPClient() *http.Client {
 	if f.deps.HTTPClient != nil {
 		return f.deps.HTTPClient
 	}
-	if f.deps.Policy != nil {
-		return f.deps.Policy.HTTPClient("oauth", f.timeout())
+	return f.cachedHTTPClient("oauth", func() *http.Client {
+		if f.deps.Policy != nil {
+			return f.deps.Policy.HTTPClient("oauth", f.timeout())
+		}
+		return &http.Client{Timeout: f.timeout()}
+	})
+}
+
+// cachedHTTPClient keeps one transport per logical service so provider
+// adapters reuse keep-alive connections instead of paying a TLS handshake per
+// request or per message. The owner constructs a fresh Factory when outbound
+// settings change, so the cache lifetime matches the settings snapshot.
+func (f *Factory) cachedHTTPClient(key string, build func() *http.Client) *http.Client {
+	f.httpMu.Lock()
+	defer f.httpMu.Unlock()
+	if f.httpClients == nil {
+		f.httpClients = make(map[string]*http.Client)
 	}
-	return &http.Client{Timeout: f.timeout()}
+	if client, ok := f.httpClients[key]; ok {
+		return client
+	}
+	client := build()
+	f.httpClients[key] = client
+	return client
 }
 
 func (f *Factory) clientConfig(provider string) (clientID, clientSecret string, err error) {

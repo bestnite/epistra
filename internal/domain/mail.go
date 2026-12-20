@@ -269,6 +269,34 @@ type Provider interface {
 	Close() error
 }
 
+// UpstreamHost returns the stable provider host key used by the app-wide
+// global and per-host concurrency limiter.
+func UpstreamHost(mb *Mailbox) string {
+	if mb == nil {
+		return "unknown"
+	}
+	switch mb.Provider {
+	case ProviderGmail:
+		return "gmail.googleapis.com"
+	case ProviderGraph:
+		return "graph.microsoft.com"
+	case ProviderIMAP:
+		if mb.Config.IMAP != nil {
+			host := strings.ToLower(strings.TrimSpace(mb.Config.IMAP.Host))
+			if host != "" {
+				return host
+			}
+		}
+		return "imap"
+	default:
+		p := strings.ToLower(strings.TrimSpace(string(mb.Provider)))
+		if p == "" {
+			return "unknown"
+		}
+		return p
+	}
+}
+
 // AttachmentInfo describes a provider attachment without fetching its bytes.
 // Ref is a provider-opaque retrieval identifier; it must never be exposed to
 // clients directly.

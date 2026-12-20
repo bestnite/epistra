@@ -71,7 +71,10 @@ type Options struct {
 	Jitter func(delay time.Duration) time.Duration
 	// Paused is consulted by background runs and manual triggers. Maintenance
 	// pause is surfaced as a skipped result rather than a failure.
-	Paused            func() bool
+	Paused func() bool
+	// Throttle lets the runtime share the app-wide provider limiter with other
+	// workers. Nil creates a default limiter.
+	Throttle          *Throttle
 	PollInterval      time.Duration
 	RetentionInterval time.Duration
 	Stagger           time.Duration
@@ -136,9 +139,12 @@ func New(opts Options) (*Scheduler, error) {
 		pollInterval:      opts.PollInterval,
 		retentionInterval: opts.RetentionInterval,
 		stagger:           opts.Stagger,
-		throttle:          NewThrottle(4, 2),
+		throttle:          opts.Throttle,
 		runs:              map[string]*runState{},
 		rebuilds:          map[string]struct{}{},
+	}
+	if s.throttle == nil {
+		s.throttle = NewThrottle(4, 2)
 	}
 	if s.clock == nil {
 		s.clock = time.Now
@@ -866,32 +872,6 @@ func (s *Scheduler) OnMailboxRemoved(ctx context.Context, mailboxID string) erro
 
 func isActive(mb *domain.Mailbox) bool {
 	return mb != nil && mb.State == domain.MailboxActive
-}
-
-func mailboxHost(mb *domain.Mailbox) string {
-	if mb == nil {
-		return "unknown"
-	}
-	switch mb.Provider {
-	case domain.ProviderGmail:
-		return "gmail.googleapis.com"
-	case domain.ProviderGraph:
-		return "graph.microsoft.com"
-	case domain.ProviderIMAP:
-		if mb.Config.IMAP != nil {
-			host := strings.ToLower(strings.TrimSpace(mb.Config.IMAP.Host))
-			if host != "" {
-				return host
-			}
-		}
-		return "imap"
-	default:
-		p := strings.ToLower(strings.TrimSpace(string(mb.Provider)))
-		if p == "" {
-			return "unknown"
-		}
-		return p
-	}
 }
 
 func (s *Scheduler) interval(ctx context.Context, mailboxID string) (time.Duration, error) {

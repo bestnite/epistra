@@ -91,3 +91,48 @@ func TestFetchBodyDownloadsOnlyInlineImagesAndMetadata(t *testing.T) {
 		}
 	}
 }
+
+func TestFetchBodyBodyOnlyUsesSingleRequest(t *testing.T) {
+	srv := newGmailTestServer(t)
+	b64 := base64.RawURLEncoding.EncodeToString
+	payload := fmt.Sprintf(`{
+		"id":"m1",
+		"payload":{
+			"mimeType":"multipart/alternative",
+			"headers":[
+				{"name":"From","value":"sender@example.com"},
+				{"name":"To","value":"owner@example.com"},
+				{"name":"Subject","value":"Body only"}
+			],
+			"parts":[
+				{"partId":"0","mimeType":"text/html","headers":[{"name":"Content-Type","value":"text/html; charset=UTF-8"}],"body":{"data":"%s"}}
+			]
+		}
+	}`, b64([]byte(`<p>only body</p>`)))
+	srv.setHandler(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/gmail/v1/users/me/messages/m1" || r.URL.Query().Get("format") != "full" {
+			t.Errorf("unexpected %s %s", r.Method, r.URL.String())
+			http.NotFound(w, r)
+			return
+		}
+		jsonReply(http.StatusOK, payload)(w, r)
+	})
+	p := srv.provider(time.Now())
+	bc, err := p.FetchBody(context.Background(), "m1")
+	if err != nil {
+		t.Fatalf("FetchBody: %v", err)
+	}
+	if bc.Complete || len(bc.Attachments) != 0 {
+		t.Fatalf("body-only message must be partial without attachments: %+v", bc)
+	}
+	parsed, err := mimeparse.Parse(bc.Raw)
+	if err != nil {
+		t.Fatalf("parse reduced MIME: %v", err)
+	}
+	if parsed.Subject != "Body only" || !strings.Contains(parsed.HTML, "only body") {
+		t.Fatalf("parsed body = %+v", parsed)
+	}
+	if len(srv.requests()) != 1 {
+		t.Fatalf("body-only FetchBody issued %d requests, want 1", len(srv.requests()))
+	}
+}

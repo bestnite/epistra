@@ -60,3 +60,39 @@ func TestFetchBodySkipsAttachmentPayloads(t *testing.T) {
 		}
 	}
 }
+
+func TestFetchBodyBodyOnlyUsesSingleRequest(t *testing.T) {
+	srv := newGraphTestServer(t)
+	srv.setHandler(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1.0/me/messages/m1" {
+			t.Errorf("unexpected %s %s", r.Method, r.URL.String())
+			http.NotFound(w, r)
+			return
+		}
+		jsonReply(200, `{
+			"id":"m1","subject":"Graph body only","hasAttachments":false,
+			"from":{"emailAddress":{"name":"Sender","address":"sender@example.com"}},
+			"toRecipients":[{"emailAddress":{"name":"Owner","address":"owner@example.com"}}],
+			"receivedDateTime":"2026-02-01T10:00:00Z",
+			"body":{"contentType":"html","content":"<p>only body</p>"}
+		}`)(w, r)
+	})
+	p := srv.provider(time.Now())
+	bc, err := p.FetchBody(context.Background(), "m1")
+	if err != nil {
+		t.Fatalf("FetchBody: %v", err)
+	}
+	if bc.Complete || len(bc.Attachments) != 0 {
+		t.Fatalf("body-only message must be partial without attachments: %+v", bc)
+	}
+	parsed, err := mimeparse.Parse(bc.Raw)
+	if err != nil {
+		t.Fatalf("parse reduced MIME: %v", err)
+	}
+	if parsed.Subject != "Graph body only" || !strings.Contains(parsed.HTML, "only body") {
+		t.Fatalf("parsed body = %+v", parsed)
+	}
+	if len(srv.requests()) != 1 {
+		t.Fatalf("body-only FetchBody issued %d requests, want 1", len(srv.requests()))
+	}
+}

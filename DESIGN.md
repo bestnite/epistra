@@ -133,7 +133,7 @@ When several manual methods exist, preserve their advertised order. Never switch
 | Identity and folders | Connected address, detected special folders where available | Mailbox only: name, order, display name, folder mapping and SMTP sent-copy policy |
 | Notifications | Off until configured; unread arrivals only; private payload | Global and mailbox: enable, unread-only, fallback destinations, disclosure level, catch-up age |
 | Routing | Ordered rules, no matches initially | Global rule list with optional mailbox selectors; independent named destinations |
-| Resource limits | 4 concurrent upstream requests overall, 2 per host, 1 sync run per mailbox | Global: total and per-host caps, request timeout, upload budget, retry budget and history retention |
+| Resource limits | 4 concurrent upstream requests overall, 2 per host, 1 sync run per mailbox | Global: total and per-host caps shared by sync runs and body prefetch, request timeout, upload budget, retry budget and history retention |
 | Security | Expiring sessions, isolated message display | Instance: password, session lifetime, device revocation, master key import or rotation and recovery credential renewal |
 | Server and network | Protected setup listener, private data directory, no private outbound exceptions | Instance: bind address, port, public base URL, data location within permitted storage and destination-specific outbound allowlist. Preview OAuth callback changes before saving |
 | Database | SQLite on local persistent storage | Instance: choose the engine in the web wizard when creating an installation. Manage the SQLite location or PostgreSQL host, port, database, user, password, TLS trust settings, connection timeout and pool limits in Settings. Test and apply changes there |
@@ -146,7 +146,7 @@ Provide section reset, unsaved-change warnings, a preview of affected mailboxes,
 
 ## 4. Receiving mail and detecting arrivals
 
-A single Go process runs the scheduler. Stagger due mailboxes, enforce total and per-host limits and coalesce concurrent manual and scheduled checks. Use timeouts and bounded backoff, honor provider throttling and show the actual next attempt. The interval controls polling, not guaranteed delivery time. Refresh the visible list from local state on focus and periodically while open; browser activity does not start a separate provider poll loop.
+A single Go process runs the scheduler. Stagger due mailboxes, enforce total and per-host limits across sync runs and body prefetch jobs, and coalesce concurrent manual and scheduled checks. Use timeouts and bounded backoff, honor provider throttling and show the actual next attempt. The interval controls polling, not guaranteed delivery time. Refresh the visible list from local state on focus and periodically while open; browser activity does not start a separate provider poll loop.
 
 ### Provider contracts
 

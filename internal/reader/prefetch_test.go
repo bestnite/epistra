@@ -112,3 +112,36 @@ func TestPrefetchPartialBodyMetadataAndImagePolicy(t *testing.T) {
 		t.Fatalf("cleared image err = %v, want ErrNotFound", err)
 	}
 }
+
+func TestPrefetchBodyOnlyPartialAllowsSenderDKIMCheck(t *testing.T) {
+	reduced := []byte("From: Sender <sender@example.com>\r\n" +
+		"To: Owner <owner@example.com>\r\n" +
+		"Subject: Prefetch\r\n" +
+		"Message-ID: <prefetch@example.com>\r\n" +
+		"MIME-Version: 1.0\r\n" +
+		"Content-Type: text/html; charset=utf-8\r\n" +
+		"\r\n" +
+		`<p>Hello <img src="https://img.example/a.png"></p>`)
+	full := append([]byte("DKIM-Signature: v=1; a=rsa-sha256; d=example.com; s=test; bh=x; b=y\r\n"), reduced...)
+	e := newTestEnv(t, full, baseCaps())
+	e.cacheMeta(false, false)
+	e.provider.body = &domain.BodyContent{Raw: reduced, Complete: false}
+	e.settings.setStr("mb1", settings.KeyRemoteDefault, "block")
+	e.settings.addException("", domain.PrivacyException{
+		Type: "sender_domain", Value: "example.com", Decision: "allow",
+	})
+	e.urlValidate = func(raw string) (string, error) { return "img.example", nil }
+
+	if _, err := e.svc.Prefetch(context.Background(), "mb1", e.msgID, "prov1"); err != nil {
+		t.Fatalf("Prefetch: %v", err)
+	}
+	if e.dkimCount() == 0 {
+		t.Fatal("body-only partial prefetch should compute DKIM evidence for sender allow")
+	}
+	e.provider.mu.Lock()
+	fetches := e.provider.fetches
+	e.provider.mu.Unlock()
+	if fetches != 2 {
+		t.Fatalf("provider fetches = %d, want body fetch plus on-demand raw verification", fetches)
+	}
+}
