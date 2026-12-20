@@ -82,6 +82,7 @@ const (
 type ArchiveState struct {
 	Status          string    `json:"status"`
 	EnumerationDone bool      `json:"enumerationDone,omitempty"`
+	Since           time.Time `json:"since,omitempty"`
 	LastError       string    `json:"lastError,omitempty"`
 	NextAttemptAt   time.Time `json:"nextAttemptAt,omitempty"`
 	StartedAt       time.Time `json:"startedAt,omitempty"`
@@ -93,6 +94,7 @@ type ArchiveState struct {
 type ArchiveProgress struct {
 	Status          string                  `json:"status"`
 	EnumerationDone bool                    `json:"enumerationDone"`
+	Since           *time.Time              `json:"since,omitempty"`
 	Total           int64                   `json:"total"`
 	Processed       int64                   `json:"processed"`
 	Failed          int64                   `json:"failed"`

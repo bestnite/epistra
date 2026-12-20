@@ -544,6 +544,35 @@ func TestListFolderPageUsesImmutablePreferAndNextLink(t *testing.T) {
 	assertGraphHeaders(t, reqs)
 }
 
+func TestListArchivePageAppliesReceivedDateTimeFilter(t *testing.T) {
+	srv := newGraphTestServer(t)
+	srv.setHandler(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1.0/me/mailFolders/inbox":
+			jsonReply(200, `{"id":"f-inbox"}`)(w, r)
+		case "/v1.0/me/mailFolders/f-inbox/messages":
+			if got := r.URL.Query().Get("$filter"); got != "receivedDateTime ge 2026-01-02T03:04:05Z" {
+				t.Errorf("archive list $filter = %q", got)
+			}
+			jsonReply(200, `{"value":[
+				{"id":"m1","subject":"One","receivedDateTime":"2026-01-03T09:00:00Z","sentDateTime":"2026-01-03T08:59:00Z","isRead":false,"bodyPreview":"one","size":10}
+			]}`)(w, r)
+		default:
+			t.Errorf("unexpected %s %s?%s", r.Method, r.URL.Path, r.URL.RawQuery)
+			http.NotFound(w, r)
+		}
+	})
+	p := srv.provider(time.Now())
+	since := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	page, err := p.ListArchivePage(context.Background(), "", "", 0, since)
+	if err != nil {
+		t.Fatalf("ListArchivePage: %v", err)
+	}
+	if len(page.Messages) != 1 || page.Messages[0].ProviderID != "m1" {
+		t.Fatalf("ListArchivePage page = %+v", page)
+	}
+}
+
 func TestSearchKQLFilterOnlyAndUnsupportedReporting(t *testing.T) {
 	srv := newGraphTestServer(t)
 	srv.setHandler(func(w http.ResponseWriter, r *http.Request) {

@@ -949,6 +949,9 @@ func TestListArchivePageReusesMetadataAcrossOverlappingLabels(t *testing.T) {
 	var active, maxActive atomic.Int32
 	srv.setHandler(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/gmail/v1/users/me/messages" {
+			if got := r.URL.Query().Get("q"); got != "after:2026/01/01" {
+				t.Errorf("archive list q = %q, want after:2026/01/01", got)
+			}
 			ids := make([]string, 0, 12)
 			for i := 1; i <= 12; i++ {
 				ids = append(ids, fmt.Sprintf(`{"id":"m%d"}`, i))
@@ -977,11 +980,12 @@ func TestListArchivePageReusesMetadataAcrossOverlappingLabels(t *testing.T) {
 			id))(w, r)
 	})
 	p := srv.provider(time.Now())
-	first, err := p.ListArchivePage(context.Background(), "INBOX", "", 50)
+	since := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	first, err := p.ListArchivePage(context.Background(), "INBOX", "", 50, since)
 	if err != nil {
 		t.Fatalf("ListArchivePage INBOX: %v", err)
 	}
-	second, err := p.ListArchivePage(context.Background(), "IMPORTANT", "", 50)
+	second, err := p.ListArchivePage(context.Background(), "IMPORTANT", "", 50, since)
 	if err != nil {
 		t.Fatalf("ListArchivePage IMPORTANT: %v", err)
 	}

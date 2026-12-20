@@ -8,6 +8,7 @@
   import { onLiveEvent } from '$lib/live';
   import RegistryFields from '$lib/components/settings/RegistryFields.svelte';
   import SyncProgress from '$lib/components/SyncProgress.svelte';
+  import HistoryDownloadDialog from '$lib/components/HistoryDownloadDialog.svelte';
   import Button from '$lib/components/ui/Button.svelte';
   import AlertDialog from '$lib/components/ui/AlertDialog.svelte';
   import Badge from '$lib/components/ui/Badge.svelte';
@@ -35,6 +36,8 @@
   let statusError = $state('');
   let working = $state<'clear' | 'rebuild' | 'body' | 'archive' | ''>('');
   let archiveBusyId = $state<string | null>(null);
+  let historyOpen = $state(false);
+  let historyTarget = $state<{ id: string; name: string; since: string } | null>(null);
   let confirmClear = $state(false);
   let confirmRebuild = $state(false);
   let confirmClearBody = $state(false);
@@ -152,16 +155,20 @@
     }
   }
 
-  async function doArchive(mailbox: string, action: 'start' | 'pause' | 'resume') {
+  function openHistoryDownload(mailbox: StatusResponse['mailboxes'][number]): void {
+    historyTarget = { id: mailbox.id, name: mailbox.name || mailbox.email || '', since: mailbox.archive?.since || '' };
+    historyOpen = true;
+  }
+
+  async function doArchive(mailbox: string, action: 'pause' | 'resume') {
     if (working) return;
     working = 'archive';
     archiveBusyId = mailbox;
     try {
-      if (action === 'start') await api.mailboxes.archiveStart(mailbox);
-      else if (action === 'pause') await api.mailboxes.archivePause(mailbox);
+      if (action === 'pause') await api.mailboxes.archivePause(mailbox);
       else await api.mailboxes.archiveResume(mailbox);
       app.toast({
-        title: t(action === 'start' ? 'settings.archive.started' : action === 'pause' ? 'settings.archive.paused' : 'settings.archive.resumed'),
+        title: t(action === 'pause' ? 'settings.archive.paused' : 'settings.archive.resumed'),
         variant: 'success'
       });
       await loadStatus();
@@ -201,7 +208,7 @@
   <section>
     <h2 class="mb-2 text-sm font-semibold">{t('settings.background.title')}</h2>
     <RegistryFields
-      keys={['sync.intervalMinutes', 'sync.scanOverlapMinutes', 'sync.reconcileIntervalMinutes', 'sync.prefetchNewBodies', 'sync.archiveOnAdd', 'cache.retentionDays']}
+      keys={['sync.intervalMinutes', 'sync.scanOverlapMinutes', 'sync.reconcileIntervalMinutes', 'sync.prefetchNewBodies', 'cache.retentionDays']}
       {response}
       {mailboxId}
       {mailboxes}
@@ -287,6 +294,9 @@
                     {t('settings.archive.counts', { processed: archive.processed, total: archive.total })}
                   {/if}
                   · {formatBytes(archive.bytes)}
+                  {#if archive.since}
+                    · {t('settings.archive.since', { date: formatDate(archive.since, 'yyyy-MM-dd', '') })}
+                  {/if}
                 </span>
               {:else}
                 <span class="text-muted-foreground">{t('settings.archive.notStarted')}</span>
@@ -300,7 +310,7 @@
                   {t('statusDock.resume')}
                 </Button>
               {:else}
-                <Button variant="outline" size="sm" loading={archiveBusyId === m.id} disabled={Boolean(working) || m.state !== 'active'} onclick={() => doArchive(m.id, 'start')}>
+                <Button variant="outline" size="sm" disabled={Boolean(working) || m.state !== 'active'} onclick={() => openHistoryDownload(m)}>
                   {archive?.status === 'done' || archive?.status === 'failed' ? t('statusDock.retry') : t('settings.archive.start')}
                 </Button>
               {/if}
@@ -323,6 +333,14 @@
     </section>
   {/if}
 </div>
+
+<HistoryDownloadDialog
+  bind:open={historyOpen}
+  mailboxId={historyTarget?.id || ''}
+  mailboxName={historyTarget?.name || ''}
+  initialSince={historyTarget?.since || ''}
+  onDone={loadStatus}
+/>
 
 <AlertDialog
   bind:open={confirmClear}

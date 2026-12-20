@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"mail/internal/domain"
 )
@@ -446,23 +447,29 @@ func (p *Provider) syncIncremental(ctx context.Context, req domain.SyncPageReque
 // ListFolderPage lists messages in one label newest-first. It only issues GET
 // requests and never changes read state.
 func (p *Provider) ListFolderPage(ctx context.Context, folderID, pageToken string, limit int) (domain.MessagePage, error) {
-	return p.listFolderPage(ctx, folderID, pageToken, limit, false)
+	return p.listFolderPage(ctx, folderID, pageToken, limit, false, time.Time{})
 }
 
 // ListArchivePage lists one label for the full-history archive. Archive
 // enumeration visits overlapping Gmail labels with one provider instance, so
 // metadata fetched for an earlier label is reused instead of requested again.
-// Each returned message still carries its complete label membership.
-func (p *Provider) ListArchivePage(ctx context.Context, folderID, pageToken string, limit int) (domain.MessagePage, error) {
-	return p.listFolderPage(ctx, folderID, pageToken, limit, true)
+// Each returned message still carries its complete label membership. A
+// non-zero since adds a Gmail search date bound with one day of slack so
+// server time zones cannot exclude eligible messages; callers still filter on
+// the exact received timestamp.
+func (p *Provider) ListArchivePage(ctx context.Context, folderID, pageToken string, limit int, since time.Time) (domain.MessagePage, error) {
+	return p.listFolderPage(ctx, folderID, pageToken, limit, true, since)
 }
 
-func (p *Provider) listFolderPage(ctx context.Context, folderID, pageToken string, limit int, cached bool) (domain.MessagePage, error) {
+func (p *Provider) listFolderPage(ctx context.Context, folderID, pageToken string, limit int, cached bool, since time.Time) (domain.MessagePage, error) {
 	folderID = folderOrInbox(folderID)
 	limit = clampLimit(limit, 25, 100)
 	q := url.Values{}
 	q.Set("labelIds", folderID)
 	q.Set("maxResults", strconv.Itoa(limit))
+	if !since.IsZero() {
+		q.Set("q", "after:"+since.UTC().Add(-24*time.Hour).Format("2006/01/02"))
+	}
 	if pageToken != "" {
 		q.Set("pageToken", pageToken)
 	}

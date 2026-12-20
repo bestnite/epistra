@@ -332,7 +332,6 @@ func (r *Runtime) assembleCore(profile *bootstrap.Profile, st domain.Store, ciph
 	}
 	offlineSvc := offline.New(offline.Options{
 		Store:      st,
-		Settings:   set,
 		Providers:  fac,
 		Prefetcher: readerSvc,
 		Events:     r.events,

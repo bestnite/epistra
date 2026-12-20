@@ -905,6 +905,36 @@ func TestListFolderPagePagingCountsAndErrors(t *testing.T) {
 	}
 }
 
+func TestListArchivePageAppliesSinceCriteria(t *testing.T) {
+	ctx := context.Background()
+	b := newTestIMAPBackend()
+	b.addMailbox("INBOX", 951)
+	oldDate := time.Date(2025, 1, 10, 8, 0, 0, 0, time.UTC)
+	b.addMessage("INBOX", testMsgSpec{
+		Subject: "old", FromEmail: "old@example.org", InternalDate: oldDate,
+	})
+	newDate := time.Date(2025, 3, 10, 8, 0, 0, 0, time.UTC)
+	b.addMessage("INBOX", testMsgSpec{
+		Subject: "new", FromEmail: "new@example.org", InternalDate: newDate,
+	})
+	srv := startTestIMAPServer(t, b, "tls", false)
+	p := mustProvider(t, testConfig(srv, nil, "server"))
+	defer p.Close()
+
+	since := time.Date(2025, 2, 1, 0, 0, 0, 0, time.UTC)
+	lister, ok := p.(domain.ArchivePageLister)
+	if !ok {
+		t.Fatal("IMAP provider does not implement domain.ArchivePageLister")
+	}
+	page, err := lister.ListArchivePage(ctx, "INBOX", "", 10, since)
+	if err != nil {
+		t.Fatalf("ListArchivePage: %v", err)
+	}
+	if len(page.Messages) != 1 || page.Messages[0].Subject != "new" || !page.Messages[0].ReceivedAt.Equal(newDate) {
+		t.Fatalf("ListArchivePage messages = %+v", page.Messages)
+	}
+}
+
 func TestSearchFiltersPagingMultiFolderAndUnsupportedSafety(t *testing.T) {
 	ctx := context.Background()
 	b := newTestIMAPBackend()

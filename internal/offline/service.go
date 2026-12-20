@@ -13,7 +13,6 @@ import (
 
 	"mail/internal/domain"
 	"mail/internal/events"
-	"mail/internal/settings"
 )
 
 // Enqueuer is implemented by Service and consumed by the sync scheduler.
@@ -29,13 +28,8 @@ type Prefetcher interface {
 	Prefetch(ctx context.Context, mailboxID, messageID, providerID string) (int64, error)
 }
 
-type Settings interface {
-	Bool(ctx context.Context, mailboxID, key string) (bool, error)
-}
-
 type Options struct {
 	Store      domain.Store
-	Settings   Settings
 	Providers  ProviderSource
 	Prefetcher Prefetcher
 	Events     *events.Broker
@@ -51,7 +45,6 @@ type Service struct {
 	mu         sync.Mutex
 	enumActive map[string]bool
 	enumCancel map[string]context.CancelFunc
-	autoSince  time.Time
 	enumWG     sync.WaitGroup
 }
 
@@ -114,8 +107,8 @@ func (s *Service) paused() bool {
 	return s.opts.Paused != nil && s.opts.Paused()
 }
 
-// Run reconciles auto-start candidates, drives archive enumeration and
-// processes due content jobs until ctx is canceled.
+// Run drives archive enumeration and processes due content jobs until ctx is
+// canceled.
 func (s *Service) Run(ctx context.Context) {
 	if s == nil || s.opts.Store == nil {
 		return
@@ -123,9 +116,6 @@ func (s *Service) Run(ctx context.Context) {
 	if cq := s.queue(s.opts.Store); cq != nil {
 		_ = cq.ResetRunningContentJobs(ctx)
 	}
-	// Only mailboxes created after this service started are auto-archived;
-	// pre-existing mailboxes get the manual action instead.
-	s.autoSince = s.now().UTC()
 	timer := time.NewTimer(s.opts.Tick)
 	defer timer.Stop()
 	for {
@@ -152,21 +142,12 @@ func (s *Service) tick(ctx context.Context) {
 	if err != nil {
 		return
 	}
-	since := s.autoSince
 	for i := range mailboxes {
 		mb := &mailboxes[i]
 		if mb.State != domain.MailboxActive {
 			continue
 		}
 		st, _ := s.loadState(ctx, mb.ID)
-		if st == nil {
-			enabled, _ := s.opts.Settings.Bool(ctx, mb.ID, settings.KeyArchiveOnAdd)
-			if enabled && !mb.CreatedAt.IsZero() && !mb.CreatedAt.Before(since) {
-				st = &domain.ArchiveState{Status: domain.ArchiveEnumerating, StartedAt: s.now().UTC()}
-				_ = s.saveState(ctx, mb.ID, st)
-				s.emit(mb.ID, "archive-started")
-			}
-		}
 		if st != nil {
 			s.driveArchive(ctx, mb, st)
 		}
@@ -200,10 +181,11 @@ func (s *Service) driveArchive(ctx context.Context, mb *domain.Mailbox, st *doma
 		s.enumCancel[mb.ID] = cancel
 		s.mu.Unlock()
 		mbCopy := *mb
+		since := st.Since
 		s.enumWG.Add(1)
 		go func() {
 			defer s.enumWG.Done()
-			err := s.enumerate(enumCtx, &mbCopy)
+			err := s.enumerate(enumCtx, &mbCopy, since)
 			s.mu.Lock()
 			delete(s.enumActive, mb.ID)
 			delete(s.enumCancel, mb.ID)
@@ -239,7 +221,7 @@ func (s *Service) driveArchive(ctx context.Context, mb *domain.Mailbox, st *doma
 	}
 }
 
-func (s *Service) enumerate(ctx context.Context, mb *domain.Mailbox) error {
+func (s *Service) enumerate(ctx context.Context, mb *domain.Mailbox, since time.Time) error {
 	cq := s.queue(s.opts.Store)
 	if cq == nil {
 		return domain.Errorf(domain.ErrUnsupported, "content queue unavailable")
@@ -284,12 +266,22 @@ func (s *Service) enumerate(ctx context.Context, mb *domain.Mailbox) error {
 			var page domain.MessagePage
 			var perr error
 			if lister, ok := prov.(domain.ArchivePageLister); ok {
-				page, perr = lister.ListArchivePage(ctx, folder.ProviderID, pageToken, 50)
+				page, perr = lister.ListArchivePage(ctx, folder.ProviderID, pageToken, 50, since)
 			} else {
 				page, perr = prov.ListFolderPage(ctx, folder.ProviderID, pageToken, 50)
 			}
 			if perr != nil {
 				return perr
+			}
+			if !since.IsZero() {
+				kept := make([]domain.MessageMeta, 0, len(page.Messages))
+				for i := range page.Messages {
+					m := &page.Messages[i]
+					if m.ReceivedAt.IsZero() || !m.ReceivedAt.Before(since) {
+						kept = append(kept, *m)
+					}
+				}
+				page.Messages = kept
 			}
 			if len(page.Messages) > 0 {
 				if err := s.storeArchivePage(ctx, mb, &folder, page.Messages, cq); err != nil {
@@ -511,6 +503,10 @@ func (s *Service) Progress(ctx context.Context, mailboxID string) (*domain.Archi
 		Pending: counts.Pending, Bytes: counts.Bytes, LastError: st.LastError,
 		StartedAt: st.StartedAt, UpdatedAt: st.UpdatedAt, FinishedAt: st.FinishedAt,
 	}
+	if !st.Since.IsZero() {
+		since := st.Since
+		progress.Since = &since
+	}
 	if folders, ferr := cq.ArchiveFolderCounts(ctx, mailboxID, domain.ContentSourceArchive); ferr == nil {
 		names := map[string]string{}
 		if list, lerr := s.opts.Store.Folders().ListFolders(ctx, mailboxID); lerr == nil {
@@ -536,8 +532,9 @@ func (s *Service) Progress(ctx context.Context, mailboxID string) (*domain.Archi
 	return progress, nil
 }
 
-// Start begins or retries the full-history archive for one active mailbox.
-func (s *Service) Start(ctx context.Context, mailboxID string) error {
+// Start begins or retries the history download for one active mailbox.
+// A non-zero since limits enumeration to messages received at or after it.
+func (s *Service) Start(ctx context.Context, mailboxID string, since time.Time) error {
 	mb, err := s.opts.Store.Mailboxes().GetMailbox(ctx, mailboxID)
 	if err != nil {
 		return err
@@ -554,6 +551,11 @@ func (s *Service) Start(ctx context.Context, mailboxID string) error {
 	}
 	if st == nil {
 		st = &domain.ArchiveState{StartedAt: s.now().UTC()}
+	}
+	if since.IsZero() {
+		st.Since = time.Time{}
+	} else {
+		st.Since = since.UTC()
 	}
 	st.Status = domain.ArchiveEnumerating
 	st.EnumerationDone = false

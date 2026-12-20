@@ -202,6 +202,16 @@ func (p *Provider) syncIncremental(ctx context.Context, req domain.SyncPageReque
 // ListFolderPage lists messages in one folder newest-first using immutable IDs.
 // It only issues GET requests and never changes read state.
 func (p *Provider) ListFolderPage(ctx context.Context, folderID, pageToken string, limit int) (domain.MessagePage, error) {
+	return p.listFolderPage(ctx, folderID, pageToken, limit, time.Time{})
+}
+
+// ListArchivePage lists one folder for the history download and applies a
+// server-side receivedDateTime bound when since is non-zero.
+func (p *Provider) ListArchivePage(ctx context.Context, folderID, pageToken string, limit int, since time.Time) (domain.MessagePage, error) {
+	return p.listFolderPage(ctx, folderID, pageToken, limit, since)
+}
+
+func (p *Provider) listFolderPage(ctx context.Context, folderID, pageToken string, limit int, since time.Time) (domain.MessagePage, error) {
 	resolved, err := p.targetFolderForSync(ctx, folderID)
 	if err != nil {
 		return domain.MessagePage{}, err
@@ -211,6 +221,9 @@ func (p *Provider) ListFolderPage(ctx context.Context, folderID, pageToken strin
 	q.Set("$orderby", "receivedDateTime desc")
 	q.Set("$top", strconv.Itoa(limit))
 	q.Set("$select", messageSelect)
+	if !since.IsZero() {
+		q.Set("$filter", "receivedDateTime ge "+since.UTC().Format(time.RFC3339))
+	}
 	fullURL, err := p.graphMessagesURL(resolved, pageToken, q)
 	if err != nil {
 		return domain.MessagePage{}, err

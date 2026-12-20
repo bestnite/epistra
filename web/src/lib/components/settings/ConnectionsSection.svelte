@@ -17,6 +17,7 @@
   import Select from '$lib/components/ui/Select.svelte';
   import Checkbox from '$lib/components/ui/Checkbox.svelte';
   import SyncProgress from '$lib/components/SyncProgress.svelte';
+  import HistoryDownloadDialog from '$lib/components/HistoryDownloadDialog.svelte';
   import Switch from '$lib/components/ui/Switch.svelte';
   import Badge from '$lib/components/ui/Badge.svelte';
   import Dialog from '$lib/components/ui/Dialog.svelte';
@@ -68,6 +69,8 @@
 
   // IMAP / SMTP form
   let addOpen = $state(false);
+  let historyOpen = $state(false);
+  let historyTarget = $state<{ id: string; name: string } | null>(null);
   let creating = $state(false);
   let createError = $state('');
   let createFieldErrors = $state<Record<string, string>>({});
@@ -148,6 +151,7 @@
     const provider = q.get('provider') || q.get('connected') || '';
     const oauthSuccess = oauth === 'success' || Boolean(q.get('connected'));
     const oauthMailbox = q.get('mailbox') || '';
+    const oauthReconnected = q.get('reconnected') === '1';
     if (oauthSuccess) {
       app.toast({ title: t('settings.connections.oauthConnected', { provider: providerName(provider) || provider }), variant: 'success' });
     } else if (oauth === 'error' || q.get('error')) {
@@ -166,6 +170,10 @@
         return;
       }
       const target = oauthMailbox ? mailboxes.find((m) => m.id === oauthMailbox) : undefined;
+      if (oauthSuccess && oauthMailbox && !oauthReconnected) {
+        historyTarget = { id: oauthMailbox, name: target?.name || target?.email || providerName(provider) || '' };
+        historyOpen = true;
+      }
       if (oauthMailbox) {
         // A freshly connected mailbox waits for its silent baseline; a
         // reconnected mailbox already has a previous lastSuccessAt, so watch
@@ -733,6 +741,8 @@
       addOpen = false;
       announceSyncStarted();
       app.toast({ title: t('settings.connections.mailboxCreated'), variant: 'success' });
+      historyTarget = { id: created.id, name: created.name || created.email || '' };
+      historyOpen = true;
       await refreshMailboxes();
       await loadAll();
       pollMailboxSync(created?.id, undefined, SYNC_POLL_TIMEOUT_MS);
@@ -1210,3 +1220,14 @@
     </div>
   </form>
 </Dialog>
+
+<HistoryDownloadDialog
+  bind:open={historyOpen}
+  mailboxId={historyTarget?.id || ''}
+  mailboxName={historyTarget?.name || ''}
+  allowNone
+  onDone={async () => {
+    await loadAll();
+    if (historyTarget?.id) pollMailboxSync(historyTarget.id, undefined, SYNC_POLL_TIMEOUT_MS);
+  }}
+/>

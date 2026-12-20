@@ -60,12 +60,6 @@ func (a archiveProviders) ForMailbox(ctx context.Context, mb *domain.Mailbox) (d
 	return a.p, nil
 }
 
-type archiveSettings struct{}
-
-func (archiveSettings) Bool(ctx context.Context, mailboxID, key string) (bool, error) {
-	return true, nil
-}
-
 type archivePrefetcher struct {
 	mu    sync.Mutex
 	calls []string
@@ -122,10 +116,10 @@ func TestArchiveExcludesJunkTrashPreservesFoldersAndRetention(t *testing.T) {
 	}}
 	prefetch := &archivePrefetcher{}
 	svc := New(Options{
-		Store: st, Settings: archiveSettings{}, Providers: archiveProviders{p: prov},
+		Store: st, Providers: archiveProviders{p: prov},
 		Prefetcher: prefetch, Events: events.New(), Now: func() time.Time { return now },
 	})
-	if err := svc.Start(ctx, "mb1"); err != nil {
+	if err := svc.Start(ctx, "mb1", time.Time{}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	svc.tick(ctx)
@@ -199,7 +193,7 @@ func TestArchiveExcludesJunkTrashPreservesFoldersAndRetention(t *testing.T) {
 		t.Fatalf("archived metadata was pruned: %v", err)
 	}
 	// Re-running the archive is idempotent.
-	if err := svc.Start(ctx, "mb1"); err != nil {
+	if err := svc.Start(ctx, "mb1", time.Time{}); err != nil {
 		t.Fatalf("Start retry: %v", err)
 	}
 	svc.tick(ctx)
@@ -243,10 +237,10 @@ func TestArchiveDownloadsWhileEnumerationIsStillRunning(t *testing.T) {
 	}
 	prefetch := &archivePrefetcher{}
 	svc := New(Options{
-		Store: st, Settings: archiveSettings{}, Providers: archiveProviders{p: prov},
+		Store: st, Providers: archiveProviders{p: prov},
 		Prefetcher: prefetch, Events: events.New(), Now: func() time.Time { return now },
 	})
-	if err := svc.Start(ctx, "mb1"); err != nil {
+	if err := svc.Start(ctx, "mb1", time.Time{}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	svc.tick(ctx)
@@ -294,5 +288,69 @@ func TestArchiveDownloadsWhileEnumerationIsStillRunning(t *testing.T) {
 	}
 	if progress == nil || progress.Status != domain.ArchiveDone || progress.Total != 3 || progress.Processed != 3 {
 		t.Fatalf("archive progress after enumeration = %+v", progress)
+	}
+}
+
+func TestArchiveSinceSkipsOlderMessages(t *testing.T) {
+	ctx := context.Background()
+	st := openOfflineStore(t)
+	now := time.Now().UTC()
+	cutoff := now.Add(-24 * time.Hour)
+	mb := &domain.Mailbox{
+		ID: "mb1", Name: "Test", Email: "owner@example.com", Provider: domain.ProviderIMAP,
+		State: domain.MailboxActive, CreatedAt: now,
+	}
+	if err := st.Mailboxes().CreateMailbox(ctx, mb); err != nil {
+		t.Fatalf("CreateMailbox: %v", err)
+	}
+	prov := &archiveProvider{folders: map[string][]domain.MessageMeta{
+		"INBOX": {
+			{ProviderID: "old", ReceivedAt: now.Add(-48 * time.Hour)},
+			{ProviderID: "new", ReceivedAt: now.Add(-1 * time.Hour)},
+		},
+	}}
+	prefetch := &archivePrefetcher{}
+	svc := New(Options{
+		Store: st, Providers: archiveProviders{p: prov},
+		Prefetcher: prefetch, Events: events.New(), Now: func() time.Time { return now },
+	})
+	if err := svc.Start(ctx, "mb1", cutoff); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	svc.tick(ctx)
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		progress, err := svc.Progress(ctx, "mb1")
+		if err != nil {
+			t.Fatalf("Progress: %v", err)
+		}
+		if progress != nil && progress.EnumerationDone {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("enumeration did not complete: %+v", progress)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	for i := 0; i < 10; i++ {
+		svc.tick(ctx)
+		progress, _ := svc.Progress(ctx, "mb1")
+		if progress != nil && progress.Status == domain.ArchiveDone {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	progress, err := svc.Progress(ctx, "mb1")
+	if err != nil {
+		t.Fatalf("Progress: %v", err)
+	}
+	if progress == nil || progress.Total != 1 || progress.Processed != 1 || progress.Since == nil || !progress.Since.Equal(cutoff) {
+		t.Fatalf("archive progress = %+v, want total=1 processed=1 since=%v", progress, cutoff)
+	}
+	if _, err := st.Messages().GetMessage(ctx, domain.MessageID("mb1", "old")); err == nil {
+		t.Fatal("message older than since was archived")
+	}
+	if _, err := st.Messages().GetMessage(ctx, domain.MessageID("mb1", "new")); err != nil {
+		t.Fatalf("message inside range missing: %v", err)
 	}
 }
