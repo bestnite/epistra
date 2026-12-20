@@ -1,0 +1,241 @@
+package store
+
+import (
+	"context"
+	"time"
+
+	"mail/internal/domain"
+)
+
+type destinationRepo struct{ s *Store }
+
+const destinationCols = `id, name, kind, enabled, privacy_max, endpoint, topic,
+	priority, title_format, click_link, secret_ciphertext, fingerprint, created_at, updated_at`
+
+func scanDestination(row rowScanner) (*domain.Destination, error) {
+	var d domain.Destination
+	var enabled, clickLink, priority, createdAt, updatedAt int64
+	err := row.Scan(&d.ID, &d.Name, &d.Kind, &enabled, &d.PrivacyMax, &d.Endpoint,
+		&d.Topic, &priority, &d.TitleFormat, &clickLink, &d.SecretCiphertext,
+		&d.Fingerprint, &createdAt, &updatedAt)
+	if err != nil {
+		return nil, mapNotFound(err)
+	}
+	d.Enabled = intBool(enabled)
+	d.ClickLink = intBool(clickLink)
+	d.Priority = int(priority)
+	d.CreatedAt = fromMS(createdAt)
+	d.UpdatedAt = fromMS(updatedAt)
+	if d.SecretCiphertext != "" {
+		d.HasSecret = true
+		d.HasToken = true
+	}
+	return &d, nil
+}
+
+func (r *destinationRepo) CreateDestination(ctx context.Context, d *domain.Destination) error {
+	if d == nil {
+		return errInvalid("nil destination")
+	}
+	_, err := r.s.exec(ctx, `INSERT INTO destinations (
+		id, name, kind, enabled, privacy_max, endpoint, topic, priority,
+		title_format, click_link, secret_ciphertext, fingerprint, created_at, updated_at
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		d.ID, d.Name, d.Kind, boolInt(d.Enabled), d.PrivacyMax, d.Endpoint,
+		d.Topic, d.Priority, d.TitleFormat, boolInt(d.ClickLink),
+		d.SecretCiphertext, d.Fingerprint, ms(d.CreatedAt), ms(d.UpdatedAt))
+	return mapWriteError("create destination", err)
+}
+
+func (r *destinationRepo) UpdateDestination(ctx context.Context, d *domain.Destination) error {
+	if d == nil {
+		return errInvalid("nil destination")
+	}
+	res, err := r.s.exec(ctx, `UPDATE destinations SET
+		name = ?, kind = ?, enabled = ?, privacy_max = ?, endpoint = ?, topic = ?,
+		priority = ?, title_format = ?, click_link = ?, secret_ciphertext = ?,
+		fingerprint = ?, updated_at = ?
+		WHERE id = ?`,
+		d.Name, d.Kind, boolInt(d.Enabled), d.PrivacyMax, d.Endpoint, d.Topic,
+		d.Priority, d.TitleFormat, boolInt(d.ClickLink), d.SecretCiphertext,
+		d.Fingerprint, ms(d.UpdatedAt), d.ID)
+	if err != nil {
+		return mapWriteError("update destination", err)
+	}
+	return requireAffected(res, "update destination")
+}
+
+func (r *destinationRepo) GetDestination(ctx context.Context, id string) (*domain.Destination, error) {
+	return scanDestination(r.s.queryRow(ctx, `SELECT `+destinationCols+`
+		FROM destinations WHERE id = ?`, id))
+}
+
+func (r *destinationRepo) ListDestinations(ctx context.Context) ([]domain.Destination, error) {
+	rows, err := r.s.query(ctx, `SELECT `+destinationCols+` FROM destinations
+		ORDER BY created_at ASC, id ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]domain.Destination, 0)
+	for rows.Next() {
+		d, err := scanDestination(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *d)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (r *destinationRepo) DeleteDestination(ctx context.Context, id string) error {
+	_, err := r.s.exec(ctx, `DELETE FROM destinations WHERE id = ?`, id)
+	return err
+}
+
+type ruleRepo struct{ s *Store }
+
+const ruleCols = `id, position, enabled, mailbox_id, match_from_addresses_json,
+	match_from_domains_json, match_list_ids_json, match_subject_json, action,
+	destination_ids_json, created_at, updated_at`
+
+func scanRule(row rowScanner) (*domain.Rule, error) {
+	var rule domain.Rule
+	var enabled, position, createdAt, updatedAt int64
+	var fromAddrs, fromDomains, listIDs, subjects, destIDs string
+	err := row.Scan(&rule.ID, &position, &enabled, &rule.MailboxID, &fromAddrs,
+		&fromDomains, &listIDs, &subjects, &rule.Action, &destIDs, &createdAt, &updatedAt)
+	if err != nil {
+		return nil, mapNotFound(err)
+	}
+	rule.Position = int(position)
+	rule.Enabled = intBool(enabled)
+	rule.CreatedAt = fromMS(createdAt)
+	rule.UpdatedAt = fromMS(updatedAt)
+	if rule.MatchFromAddresses, err = parseSlice[string](fromAddrs); err != nil {
+		return nil, err
+	}
+	if rule.MatchFromDomains, err = parseSlice[string](fromDomains); err != nil {
+		return nil, err
+	}
+	if rule.MatchListIDs, err = parseSlice[string](listIDs); err != nil {
+		return nil, err
+	}
+	if rule.MatchSubject, err = parseSlice[string](subjects); err != nil {
+		return nil, err
+	}
+	if rule.DestinationIDs, err = parseSlice[string](destIDs); err != nil {
+		return nil, err
+	}
+	return &rule, nil
+}
+
+func ruleJSON(r *domain.Rule) (a, b, c, d, e string, err error) {
+	if a, err = jsonSlice(r.MatchFromAddresses); err != nil {
+		return
+	}
+	if b, err = jsonSlice(r.MatchFromDomains); err != nil {
+		return
+	}
+	if c, err = jsonSlice(r.MatchListIDs); err != nil {
+		return
+	}
+	if d, err = jsonSlice(r.MatchSubject); err != nil {
+		return
+	}
+	e, err = jsonSlice(r.DestinationIDs)
+	return
+}
+
+func (r *ruleRepo) CreateRule(ctx context.Context, rule *domain.Rule) error {
+	if rule == nil {
+		return errInvalid("nil rule")
+	}
+	fromAddrs, fromDomains, listIDs, subjects, destIDs, err := ruleJSON(rule)
+	if err != nil {
+		return err
+	}
+	_, err = r.s.exec(ctx, `INSERT INTO rules (
+		id, position, enabled, mailbox_id, match_from_addresses_json,
+		match_from_domains_json, match_list_ids_json, match_subject_json, action,
+		destination_ids_json, created_at, updated_at
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		rule.ID, rule.Position, boolInt(rule.Enabled), rule.MailboxID,
+		fromAddrs, fromDomains, listIDs, subjects, rule.Action, destIDs,
+		ms(rule.CreatedAt), ms(rule.UpdatedAt))
+	return mapWriteError("create rule", err)
+}
+
+func (r *ruleRepo) UpdateRule(ctx context.Context, rule *domain.Rule) error {
+	if rule == nil {
+		return errInvalid("nil rule")
+	}
+	fromAddrs, fromDomains, listIDs, subjects, destIDs, err := ruleJSON(rule)
+	if err != nil {
+		return err
+	}
+	res, err := r.s.exec(ctx, `UPDATE rules SET
+		position = ?, enabled = ?, mailbox_id = ?, match_from_addresses_json = ?,
+		match_from_domains_json = ?, match_list_ids_json = ?, match_subject_json = ?,
+		action = ?, destination_ids_json = ?, updated_at = ?
+		WHERE id = ?`,
+		rule.Position, boolInt(rule.Enabled), rule.MailboxID, fromAddrs,
+		fromDomains, listIDs, subjects, rule.Action, destIDs,
+		ms(rule.UpdatedAt), rule.ID)
+	if err != nil {
+		return mapWriteError("update rule", err)
+	}
+	return requireAffected(res, "update rule")
+}
+
+func (r *ruleRepo) GetRule(ctx context.Context, id string) (*domain.Rule, error) {
+	return scanRule(r.s.queryRow(ctx, `SELECT `+ruleCols+` FROM rules WHERE id = ?`, id))
+}
+
+func (r *ruleRepo) ListRules(ctx context.Context) ([]domain.Rule, error) {
+	rows, err := r.s.query(ctx, `SELECT `+ruleCols+` FROM rules ORDER BY position ASC, id ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]domain.Rule, 0)
+	for rows.Next() {
+		rule, err := scanRule(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *rule)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (r *ruleRepo) DeleteRule(ctx context.Context, id string) error {
+	_, err := r.s.exec(ctx, `DELETE FROM rules WHERE id = ?`, id)
+	return err
+}
+
+func (r *ruleRepo) ReorderRules(ctx context.Context, ids []string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	return r.s.withTx(ctx, func(ts *Store) error {
+		now := ms(time.Now())
+		for i, id := range ids {
+			res, err := ts.exec(ctx, `UPDATE rules SET position = ?, updated_at = ? WHERE id = ?`,
+				i, now, id)
+			if err != nil {
+				return err
+			}
+			if err := requireAffected(res, "reorder rules"); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}

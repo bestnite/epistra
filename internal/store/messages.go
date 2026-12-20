@@ -1,0 +1,405 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"mail/internal/domain"
+)
+
+type messageRepo struct{ s *Store }
+
+const messageCols = `id, mailbox_id, provider_id, thread_id, subject, from_name,
+	from_address, reply_to, to_json, cc_json, list_id, snippet, received_ms, date_ms,
+	unread, flagged, junk, phishing, has_attachments, size, cached_at`
+
+func scanMessageBasics(row rowScanner) (*domain.MessageMeta, error) {
+	var m domain.MessageMeta
+	var toJSON, ccJSON string
+	var receivedMS, dateMS, size, cachedMS int64
+	var unread, flagged, junk, phishing, hasAttachments int64
+	err := row.Scan(&m.ID, &m.MailboxID, &m.ProviderID, &m.ThreadID, &m.Subject,
+		&m.FromName, &m.FromAddress, &m.ReplyTo, &toJSON, &ccJSON, &m.ListID,
+		&m.Snippet, &receivedMS, &dateMS, &unread, &flagged, &junk, &phishing,
+		&hasAttachments, &size, &cachedMS)
+	if err != nil {
+		return nil, mapNotFound(err)
+	}
+	m.ReceivedAt = fromMS(receivedMS)
+	m.DateHeader = fromMS(dateMS)
+	m.Unread = intBool(unread)
+	m.Flagged = intBool(flagged)
+	m.Junk = intBool(junk)
+	m.Phishing = intBool(phishing)
+	m.HasAttachments = intBool(hasAttachments)
+	m.Size = size
+	m.CachedAt = fromMS(cachedMS)
+	m.To, err = parseSlice[domain.Address](toJSON)
+	if err != nil {
+		return nil, err
+	}
+	m.Cc, err = parseSlice[domain.Address](ccJSON)
+	if err != nil {
+		return nil, err
+	}
+	m.FolderIDs = []string{}
+	return &m, nil
+}
+
+func (r *messageRepo) hydrateFolders(ctx context.Context, msgs []domain.MessageMeta) error {
+	if len(msgs) == 0 {
+		return nil
+	}
+	ids := make([]string, 0, len(msgs))
+	for i := range msgs {
+		ids = append(ids, msgs[i].ID)
+		msgs[i].FolderIDs = []string{}
+	}
+	out := make(map[string][]string, len(ids))
+	const chunkSize = 400
+	for start := 0; start < len(ids); start += chunkSize {
+		end := start + chunkSize
+		if end > len(ids) {
+			end = len(ids)
+		}
+		chunk := ids[start:end]
+		args := stringArgs(chunk)
+		rows, err := r.s.query(ctx, `SELECT message_id, folder_id FROM message_folders
+			WHERE message_id IN (`+placeholders(len(chunk))+`)
+			ORDER BY message_id ASC, folder_id ASC`, args...)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var messageID, folderID string
+			if err := rows.Scan(&messageID, &folderID); err != nil {
+				rows.Close()
+				return err
+			}
+			out[messageID] = append(out[messageID], folderID)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		_ = rows.Close()
+	}
+	for i := range msgs {
+		if folders, ok := out[msgs[i].ID]; ok {
+			msgs[i].FolderIDs = folders
+		}
+	}
+	return nil
+}
+
+func (r *messageRepo) upsertOne(ctx context.Context, ts *Store, m *domain.MessageMeta) error {
+	if m.MailboxID == "" || m.ProviderID == "" {
+		return fmt.Errorf("%w: mailbox and provider id are required", domain.ErrInvalid)
+	}
+	if m.ID == "" {
+		m.ID = domain.MessageID(m.MailboxID, m.ProviderID)
+	}
+	toJSON, err := jsonSlice(m.To)
+	if err != nil {
+		return err
+	}
+	ccJSON, err := jsonSlice(m.Cc)
+	if err != nil {
+		return err
+	}
+	var id string
+	err = ts.queryRow(ctx, `INSERT INTO messages (
+		id, mailbox_id, provider_id, thread_id, subject, from_name, from_address,
+		reply_to, to_json, cc_json, list_id, snippet, received_ms, date_ms,
+		unread, flagged, junk, phishing, has_attachments, size, cached_at
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	ON CONFLICT(mailbox_id, provider_id) DO UPDATE SET
+		thread_id = excluded.thread_id,
+		subject = excluded.subject,
+		from_name = excluded.from_name,
+		from_address = excluded.from_address,
+		reply_to = excluded.reply_to,
+		to_json = excluded.to_json,
+		cc_json = excluded.cc_json,
+		list_id = excluded.list_id,
+		snippet = excluded.snippet,
+		received_ms = excluded.received_ms,
+		date_ms = excluded.date_ms,
+		unread = excluded.unread,
+		flagged = excluded.flagged,
+		junk = excluded.junk,
+		phishing = excluded.phishing,
+		has_attachments = excluded.has_attachments,
+		size = excluded.size,
+		cached_at = excluded.cached_at
+	RETURNING id`,
+		m.ID, m.MailboxID, m.ProviderID, m.ThreadID, m.Subject, m.FromName,
+		m.FromAddress, m.ReplyTo, toJSON, ccJSON, m.ListID, m.Snippet,
+		ms(m.ReceivedAt), ms(m.DateHeader), boolInt(m.Unread), boolInt(m.Flagged),
+		boolInt(m.Junk), boolInt(m.Phishing), boolInt(m.HasAttachments), m.Size,
+		ms(m.CachedAt)).Scan(&id)
+	if err != nil {
+		return mapWriteError("upsert message", err)
+	}
+	m.ID = id
+	if _, err := ts.exec(ctx, `DELETE FROM message_folders WHERE message_id = ?`, id); err != nil {
+		return err
+	}
+	for _, folderID := range dedupeStrings(m.FolderIDs) {
+		if _, err := ts.exec(ctx, `INSERT INTO message_folders (message_id, mailbox_id, folder_id)
+			VALUES (?, ?, ?)`, id, m.MailboxID, folderID); err != nil {
+			return mapWriteError("upsert message folder", err)
+		}
+	}
+	return nil
+}
+
+func (r *messageRepo) UpsertMessage(ctx context.Context, m *domain.MessageMeta) error {
+	if m == nil {
+		return fmt.Errorf("%w: nil message", domain.ErrInvalid)
+	}
+	return r.s.withTx(ctx, func(ts *Store) error {
+		return r.upsertOne(ctx, ts, m)
+	})
+}
+
+func (r *messageRepo) UpsertMessages(ctx context.Context, msgs []domain.MessageMeta) error {
+	if len(msgs) == 0 {
+		return nil
+	}
+	return r.s.withTx(ctx, func(ts *Store) error {
+		for i := range msgs {
+			if err := r.upsertOne(ctx, ts, &msgs[i]); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func (r *messageRepo) GetMessage(ctx context.Context, id string) (*domain.MessageMeta, error) {
+	m, err := scanMessageBasics(r.s.queryRow(ctx, `SELECT `+messageCols+` FROM messages WHERE id = ?`, id))
+	if err != nil {
+		return nil, err
+	}
+	list := []domain.MessageMeta{*m}
+	if err := r.hydrateFolders(ctx, list); err != nil {
+		return nil, err
+	}
+	return &list[0], nil
+}
+
+func (r *messageRepo) GetMessageByProviderID(ctx context.Context, mailboxID, providerID string) (*domain.MessageMeta, error) {
+	m, err := scanMessageBasics(r.s.queryRow(ctx, `SELECT `+messageCols+` FROM messages
+		WHERE mailbox_id = ? AND provider_id = ?`, mailboxID, providerID))
+	if err != nil {
+		return nil, err
+	}
+	list := []domain.MessageMeta{*m}
+	if err := r.hydrateFolders(ctx, list); err != nil {
+		return nil, err
+	}
+	return &list[0], nil
+}
+
+func folderRoleExistsSQL() string {
+	return `EXISTS (
+		SELECT 1 FROM message_folders mf
+		JOIN folders f ON f.mailbox_id = mf.mailbox_id
+			AND (f.provider_id = mf.folder_id OR f.id = mf.folder_id)
+		WHERE mf.message_id = m.id AND f.role = ?
+	)`
+}
+
+func (r *messageRepo) ListMessages(ctx context.Context, q domain.MessageQuery) ([]domain.MessageMeta, error) {
+	if q.FolderID != "" && q.MailboxID == "" {
+		return nil, fmt.Errorf("%w: folderId requires mailboxId", domain.ErrInvalid)
+	}
+	var where []string
+	var args []any
+	if q.MailboxID != "" {
+		where = append(where, `m.mailbox_id = ?`)
+		args = append(args, q.MailboxID)
+	}
+	if q.FolderID != "" {
+		where = append(where, `EXISTS (
+			SELECT 1 FROM message_folders mf
+			WHERE mf.message_id = m.id AND mf.mailbox_id = ?
+				AND (
+					mf.folder_id = ?
+					OR EXISTS (
+						SELECT 1 FROM folders f
+						WHERE f.mailbox_id = mf.mailbox_id AND f.id = mf.folder_id
+							AND f.provider_id = ?
+					)
+					OR EXISTS (
+						SELECT 1 FROM folders f
+						WHERE f.mailbox_id = mf.mailbox_id AND f.provider_id = mf.folder_id
+							AND f.id = ?
+					)
+				)
+		)`)
+		args = append(args, q.MailboxID, q.FolderID, q.FolderID, q.FolderID)
+	}
+	if q.FolderRole != "" {
+		where = append(where, folderRoleExistsSQL())
+		args = append(args, string(q.FolderRole))
+	}
+	if q.UnreadOnly {
+		where = append(where, `m.unread = 1`)
+	}
+	if q.FlaggedOnly {
+		where = append(where, `m.flagged = 1`)
+	}
+	if q.Search != "" {
+		pattern := likeContains(q.Search)
+		clauses := []string{
+			`LOWER(m.subject) LIKE ? ESCAPE '!'`,
+			`LOWER(m.from_name) LIKE ? ESCAPE '!'`,
+			`LOWER(m.from_address) LIKE ? ESCAPE '!'`,
+			`LOWER(REPLACE(REPLACE(m.to_json, '"email":', ''), '"name":', '')) LIKE ? ESCAPE '!'`,
+			`LOWER(REPLACE(REPLACE(m.cc_json, '"email":', ''), '"name":', '')) LIKE ? ESCAPE '!'`,
+			`LOWER(m.snippet) LIKE ? ESCAPE '!'`,
+		}
+		where = append(where, `(`+strings.Join(clauses, ` OR `)+`)`)
+		for range clauses {
+			args = append(args, pattern)
+		}
+	}
+	if !q.BeforeTime.IsZero() || q.BeforeID != "" {
+		switch {
+		case !q.BeforeTime.IsZero() && q.BeforeID != "":
+			where = append(where, `(m.received_ms < ? OR (m.received_ms = ? AND m.id < ?))`)
+			beforeMS := ms(q.BeforeTime)
+			args = append(args, beforeMS, beforeMS, q.BeforeID)
+		case !q.BeforeTime.IsZero():
+			where = append(where, `m.received_ms < ?`)
+			args = append(args, ms(q.BeforeTime))
+		default:
+			where = append(where, `m.id < ?`)
+			args = append(args, q.BeforeID)
+		}
+	}
+	query := `SELECT ` + messageCols + ` FROM messages m`
+	if len(where) > 0 {
+		query += ` WHERE ` + strings.Join(where, ` AND `)
+	}
+	query += ` ORDER BY m.received_ms DESC, m.id DESC LIMIT ?`
+	args = append(args, clampLimit(q.Limit))
+	rows, err := r.s.query(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]domain.MessageMeta, 0)
+	for rows.Next() {
+		m, err := scanMessageBasics(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *m)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := r.hydrateFolders(ctx, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (r *messageRepo) UpdateFlags(ctx context.Context, id string, unread, flagged bool) error {
+	res, err := r.s.exec(ctx, `UPDATE messages SET unread = ?, flagged = ? WHERE id = ?`,
+		boolInt(unread), boolInt(flagged), id)
+	if err != nil {
+		return err
+	}
+	return requireAffected(res, "update message flags")
+}
+
+func (r *messageRepo) SetFolderMembership(ctx context.Context, id string, folderIDs []string) error {
+	return r.s.withTx(ctx, func(ts *Store) error {
+		var mailboxID string
+		if err := ts.queryRow(ctx, `SELECT mailbox_id FROM messages WHERE id = ?`, id).Scan(&mailboxID); err != nil {
+			return mapNotFound(err)
+		}
+		if _, err := ts.exec(ctx, `DELETE FROM message_folders WHERE message_id = ?`, id); err != nil {
+			return err
+		}
+		for _, folderID := range dedupeStrings(folderIDs) {
+			if _, err := ts.exec(ctx, `INSERT INTO message_folders (message_id, mailbox_id, folder_id)
+				VALUES (?, ?, ?)`, id, mailboxID, folderID); err != nil {
+				return mapWriteError("set message folder", err)
+			}
+		}
+		return nil
+	})
+}
+
+func (r *messageRepo) RemoveFromFolder(ctx context.Context, mailboxID, folderID string, messageIDs []string) error {
+	if len(messageIDs) == 0 {
+		return nil
+	}
+	ids := dedupeStrings(messageIDs)
+	if len(ids) == 0 {
+		return nil
+	}
+	folderMatches := []string{folderID}
+	var localID, providerID string
+	err := r.s.queryRow(ctx, `SELECT id, provider_id FROM folders
+		WHERE mailbox_id = ? AND (id = ? OR provider_id = ?) LIMIT 1`,
+		mailboxID, folderID, folderID).Scan(&localID, &providerID)
+	if err == nil {
+		folderMatches = dedupeStrings([]string{localID, providerID, folderID})
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	args := []any{mailboxID}
+	args = append(args, stringArgs(ids)...)
+	args = append(args, stringArgs(folderMatches)...)
+	query := `DELETE FROM message_folders WHERE mailbox_id = ?
+		AND message_id IN (` + placeholders(len(ids)) + `)
+		AND folder_id IN (` + placeholders(len(folderMatches)) + `)`
+	_, err = r.s.exec(ctx, query, args...)
+	return err
+}
+
+func (r *messageRepo) DeleteMessage(ctx context.Context, id string) error {
+	_, err := r.s.exec(ctx, `DELETE FROM messages WHERE id = ?`, id)
+	return err
+}
+
+func (r *messageRepo) DeleteMessagesByMailbox(ctx context.Context, mailboxID string) error {
+	_, err := r.s.exec(ctx, `DELETE FROM messages WHERE mailbox_id = ?`, mailboxID)
+	return err
+}
+
+func (r *messageRepo) PruneMessages(ctx context.Context, mailboxID string, cutoff time.Time) (int64, error) {
+	cutoffMS := ms(cutoff)
+	var res sql.Result
+	var err error
+	if mailboxID == "" {
+		res, err = r.s.exec(ctx, `DELETE FROM messages WHERE received_ms < ?`, cutoffMS)
+	} else {
+		res, err = r.s.exec(ctx, `DELETE FROM messages WHERE mailbox_id = ? AND received_ms < ?`, mailboxID, cutoffMS)
+	}
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+func (r *messageRepo) CountMessages(ctx context.Context, mailboxID string) (int64, error) {
+	var count int64
+	var err error
+	if mailboxID == "" {
+		err = r.s.queryRow(ctx, `SELECT COUNT(*) FROM messages`).Scan(&count)
+	} else {
+		err = r.s.queryRow(ctx, `SELECT COUNT(*) FROM messages WHERE mailbox_id = ?`, mailboxID).Scan(&count)
+	}
+	return count, err
+}

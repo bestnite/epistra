@@ -1,0 +1,358 @@
+package store
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"mail/internal/domain"
+)
+
+type settingRepo struct{ s *Store }
+
+func (r *settingRepo) Get(ctx context.Context, scope, ownerID, key string) (*domain.Setting, error) {
+	var out domain.Setting
+	var updatedAt int64
+	err := r.s.queryRow(ctx, `SELECT scope, owner_id, "key", value, updated_at
+		FROM settings WHERE scope = ? AND owner_id = ? AND "key" = ?`,
+		scope, ownerID, key).Scan(&out.Scope, &out.OwnerID, &out.Key, &out.Value, &updatedAt)
+	if err != nil {
+		return nil, mapNotFound(err)
+	}
+	out.UpdatedAt = fromMS(updatedAt)
+	return &out, nil
+}
+
+func (r *settingRepo) Put(ctx context.Context, v *domain.Setting) error {
+	_, err := r.s.exec(ctx, `INSERT INTO settings (scope, owner_id, "key", value, updated_at)
+		VALUES (?, ?, ?, ?, ?)
+		ON CONFLICT(scope, owner_id, "key") DO UPDATE SET
+			value = excluded.value,
+			updated_at = excluded.updated_at`,
+		v.Scope, v.OwnerID, v.Key, v.Value, ms(v.UpdatedAt))
+	return mapWriteError("put setting", err)
+}
+
+func (r *settingRepo) Delete(ctx context.Context, scope, ownerID, key string) error {
+	_, err := r.s.exec(ctx, `DELETE FROM settings
+		WHERE scope = ? AND owner_id = ? AND "key" = ?`, scope, ownerID, key)
+	return err
+}
+
+func (r *settingRepo) List(ctx context.Context, scope, ownerID string) ([]domain.Setting, error) {
+	rows, err := r.s.query(ctx, `SELECT scope, owner_id, "key", value, updated_at
+		FROM settings WHERE scope = ? AND owner_id = ? ORDER BY "key" ASC`, scope, ownerID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]domain.Setting, 0)
+	for rows.Next() {
+		var v domain.Setting
+		var updatedAt int64
+		if err := rows.Scan(&v.Scope, &v.OwnerID, &v.Key, &v.Value, &updatedAt); err != nil {
+			return nil, err
+		}
+		v.UpdatedAt = fromMS(updatedAt)
+		out = append(out, v)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (r *settingRepo) DeleteOwner(ctx context.Context, ownerID string) error {
+	_, err := r.s.exec(ctx, `DELETE FROM settings WHERE owner_id = ?`, ownerID)
+	return err
+}
+
+type draftRepo struct{ s *Store }
+
+const draftCols = `id, mailbox_id, version, mode, subject, to_json, cc_json, bcc_json,
+	reply_to, in_reply_to, "references", body_html, body_text, quote_html, quote_text,
+	inline_upload_ids_json, attachment_ids_json, status, signature_auto,
+	unsubscribe_draft, created_at, updated_at`
+
+func scanDraft(row rowScanner) (*domain.Draft, error) {
+	var d domain.Draft
+	var version, sigAuto, unsubDraft, createdAt, updatedAt int64
+	var toJSON, ccJSON, bccJSON, inlineJSON, attachJSON string
+	err := row.Scan(&d.ID, &d.MailboxID, &version, &d.Mode, &d.Subject,
+		&toJSON, &ccJSON, &bccJSON, &d.ReplyTo, &d.InReplyTo, &d.References,
+		&d.BodyHTML, &d.BodyText, &d.QuoteHTML, &d.QuoteText, &inlineJSON,
+		&attachJSON, &d.Status, &sigAuto, &unsubDraft, &createdAt, &updatedAt)
+	if err != nil {
+		return nil, mapNotFound(err)
+	}
+	d.Version = version
+	d.SignatureAuto = intBool(sigAuto)
+	d.UnsubscribeDraft = intBool(unsubDraft)
+	d.CreatedAt = fromMS(createdAt)
+	d.UpdatedAt = fromMS(updatedAt)
+	if d.To, err = parseSlice[domain.Address](toJSON); err != nil {
+		return nil, err
+	}
+	if d.Cc, err = parseSlice[domain.Address](ccJSON); err != nil {
+		return nil, err
+	}
+	if d.Bcc, err = parseSlice[domain.Address](bccJSON); err != nil {
+		return nil, err
+	}
+	if d.InlineUploadIDs, err = parseSlice[string](inlineJSON); err != nil {
+		return nil, err
+	}
+	if d.AttachmentIDs, err = parseSlice[string](attachJSON); err != nil {
+		return nil, err
+	}
+	return &d, nil
+}
+
+func (r *draftRepo) CreateDraft(ctx context.Context, d *domain.Draft) error {
+	if d == nil {
+		return errInvalid("nil draft")
+	}
+	toJSON, err := jsonSlice(d.To)
+	if err != nil {
+		return err
+	}
+	ccJSON, err := jsonSlice(d.Cc)
+	if err != nil {
+		return err
+	}
+	bccJSON, err := jsonSlice(d.Bcc)
+	if err != nil {
+		return err
+	}
+	inlineJSON, err := jsonSlice(d.InlineUploadIDs)
+	if err != nil {
+		return err
+	}
+	attachJSON, err := jsonSlice(d.AttachmentIDs)
+	if err != nil {
+		return err
+	}
+	_, err = r.s.exec(ctx, `INSERT INTO drafts (
+		id, mailbox_id, version, mode, subject, to_json, cc_json, bcc_json,
+		reply_to, in_reply_to, "references", body_html, body_text, quote_html,
+		quote_text, inline_upload_ids_json, attachment_ids_json, status,
+		signature_auto, unsubscribe_draft, created_at, updated_at
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		d.ID, d.MailboxID, d.Version, d.Mode, d.Subject, toJSON, ccJSON, bccJSON,
+		d.ReplyTo, d.InReplyTo, d.References, d.BodyHTML, d.BodyText, d.QuoteHTML,
+		d.QuoteText, inlineJSON, attachJSON, d.Status, boolInt(d.SignatureAuto),
+		boolInt(d.UnsubscribeDraft), ms(d.CreatedAt), ms(d.UpdatedAt))
+	return mapWriteError("create draft", err)
+}
+
+func (r *draftRepo) GetDraft(ctx context.Context, id string) (*domain.Draft, error) {
+	return scanDraft(r.s.queryRow(ctx, `SELECT `+draftCols+` FROM drafts WHERE id = ?`, id))
+}
+
+func (r *draftRepo) ListDrafts(ctx context.Context, mailboxID string, limit, offset int) ([]domain.Draft, error) {
+	query := `SELECT ` + draftCols + ` FROM drafts`
+	var args []any
+	if mailboxID != "" {
+		query += ` WHERE mailbox_id = ?`
+		args = append(args, mailboxID)
+	}
+	query += ` ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?`
+	if offset < 0 {
+		offset = 0
+	}
+	args = append(args, positiveLimit(limit, 50), offset)
+	rows, err := r.s.query(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]domain.Draft, 0)
+	for rows.Next() {
+		d, err := scanDraft(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *d)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (r *draftRepo) UpdateDraft(ctx context.Context, d *domain.Draft, expectedVersion int64) error {
+	if d == nil {
+		return errInvalid("nil draft")
+	}
+	toJSON, err := jsonSlice(d.To)
+	if err != nil {
+		return err
+	}
+	ccJSON, err := jsonSlice(d.Cc)
+	if err != nil {
+		return err
+	}
+	bccJSON, err := jsonSlice(d.Bcc)
+	if err != nil {
+		return err
+	}
+	inlineJSON, err := jsonSlice(d.InlineUploadIDs)
+	if err != nil {
+		return err
+	}
+	attachJSON, err := jsonSlice(d.AttachmentIDs)
+	if err != nil {
+		return err
+	}
+	res, err := r.s.exec(ctx, `UPDATE drafts SET
+		mailbox_id = ?,
+		version = ?, mode = ?, subject = ?, to_json = ?, cc_json = ?, bcc_json = ?,
+		reply_to = ?, in_reply_to = ?, "references" = ?, body_html = ?, body_text = ?,
+		quote_html = ?, quote_text = ?, inline_upload_ids_json = ?,
+		attachment_ids_json = ?, status = ?, signature_auto = ?,
+		unsubscribe_draft = ?, updated_at = ?
+		WHERE id = ? AND version = ?`,
+		d.MailboxID, d.Version, d.Mode, d.Subject, toJSON, ccJSON, bccJSON, d.ReplyTo,
+		d.InReplyTo, d.References, d.BodyHTML, d.BodyText, d.QuoteHTML,
+		d.QuoteText, inlineJSON, attachJSON, d.Status, boolInt(d.SignatureAuto),
+		boolInt(d.UnsubscribeDraft), ms(d.UpdatedAt), d.ID, expectedVersion)
+	if err != nil {
+		return mapWriteError("update draft", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n > 0 {
+		return nil
+	}
+	var current int64
+	err = r.s.queryRow(ctx, `SELECT version FROM drafts WHERE id = ?`, d.ID).Scan(&current)
+	if err != nil {
+		return mapNotFound(err)
+	}
+	if current != expectedVersion {
+		return fmt.Errorf("%w: draft version mismatch", domain.ErrConflict)
+	}
+	return fmt.Errorf("%w: draft update did not apply", domain.ErrConflict)
+}
+
+func (r *draftRepo) DeleteDraft(ctx context.Context, id string) error {
+	_, err := r.s.exec(ctx, `DELETE FROM drafts WHERE id = ?`, id)
+	return err
+}
+
+func (r *draftRepo) CountDraftsByMailbox(ctx context.Context, mailboxID string) (int, error) {
+	var count int64
+	if err := r.s.queryRow(ctx, `SELECT COUNT(*) FROM drafts WHERE mailbox_id = ?`, mailboxID).Scan(&count); err != nil {
+		return 0, err
+	}
+	return int(count), nil
+}
+
+type uploadRepo struct{ s *Store }
+
+const uploadCols = `id, mailbox_id, draft_id, filename, content_type, size, inline,
+	sha256, storage_key, created_at, updated_at`
+
+func scanUpload(row rowScanner) (*domain.Upload, error) {
+	var u domain.Upload
+	var inline, createdAt, updatedAt int64
+	err := row.Scan(&u.ID, &u.MailboxID, &u.DraftID, &u.Filename, &u.ContentType,
+		&u.Size, &inline, &u.SHA256, &u.StorageKey, &createdAt, &updatedAt)
+	if err != nil {
+		return nil, mapNotFound(err)
+	}
+	u.Inline = intBool(inline)
+	u.CreatedAt = fromMS(createdAt)
+	u.UpdatedAt = fromMS(updatedAt)
+	return &u, nil
+}
+
+func (r *uploadRepo) CreateUpload(ctx context.Context, u *domain.Upload) error {
+	if u == nil {
+		return errInvalid("nil upload")
+	}
+	_, err := r.s.exec(ctx, `INSERT INTO uploads (
+		id, mailbox_id, draft_id, filename, content_type, size, inline,
+		sha256, storage_key, created_at, updated_at
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		u.ID, u.MailboxID, u.DraftID, u.Filename, u.ContentType, u.Size,
+		boolInt(u.Inline), u.SHA256, u.StorageKey, ms(u.CreatedAt), ms(u.UpdatedAt))
+	return mapWriteError("create upload", err)
+}
+
+func (r *uploadRepo) GetUpload(ctx context.Context, id string) (*domain.Upload, error) {
+	return scanUpload(r.s.queryRow(ctx, `SELECT `+uploadCols+` FROM uploads WHERE id = ?`, id))
+}
+
+func (r *uploadRepo) ListUploads(ctx context.Context, draftID string) ([]domain.Upload, error) {
+	rows, err := r.s.query(ctx, `SELECT `+uploadCols+` FROM uploads
+		WHERE draft_id = ? ORDER BY created_at ASC, id ASC`, draftID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]domain.Upload, 0)
+	for rows.Next() {
+		u, err := scanUpload(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *u)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (r *uploadRepo) UpdateUpload(ctx context.Context, u *domain.Upload) error {
+	if u == nil {
+		return errInvalid("nil upload")
+	}
+	res, err := r.s.exec(ctx, `UPDATE uploads SET
+		mailbox_id = ?, draft_id = ?, filename = ?, content_type = ?, size = ?,
+		inline = ?, sha256 = ?, storage_key = ?, updated_at = ?
+		WHERE id = ?`,
+		u.MailboxID, u.DraftID, u.Filename, u.ContentType, u.Size,
+		boolInt(u.Inline), u.SHA256, u.StorageKey, ms(u.UpdatedAt), u.ID)
+	if err != nil {
+		return mapWriteError("update upload", err)
+	}
+	return requireAffected(res, "update upload")
+}
+
+func (r *uploadRepo) DeleteUpload(ctx context.Context, id string) error {
+	_, err := r.s.exec(ctx, `DELETE FROM uploads WHERE id = ?`, id)
+	return err
+}
+
+func (r *uploadRepo) ListAllUploads(ctx context.Context) ([]domain.Upload, error) {
+	rows, err := r.s.query(ctx, `SELECT `+uploadCols+` FROM uploads ORDER BY created_at ASC, id ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]domain.Upload, 0)
+	for rows.Next() {
+		u, err := scanUpload(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *u)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (r *uploadRepo) SetUploadDraft(ctx context.Context, id, draftID string) error {
+	res, err := r.s.exec(ctx, `UPDATE uploads SET draft_id = ?, updated_at = ? WHERE id = ?`,
+		draftID, ms(time.Now()), id)
+	if err != nil {
+		return err
+	}
+	return requireAffected(res, "set upload draft")
+}
