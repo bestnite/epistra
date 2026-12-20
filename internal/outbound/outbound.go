@@ -265,8 +265,8 @@ func newTransport(timeout time.Duration, dial func(context.Context, string, stri
 		ResponseHeaderTimeout: timeout,
 		ExpectContinueTimeout: time.Second,
 		IdleConnTimeout:       60 * time.Second,
-		MaxIdleConns:          32,
-		MaxIdleConnsPerHost:   4,
+		MaxIdleConns:          64,
+		MaxIdleConnsPerHost:   16,
 	}
 }
 

@@ -330,12 +330,14 @@ func (r *Runtime) assembleCore(profile *bootstrap.Profile, st domain.Store, ciph
 	if err != nil {
 		return nil, err
 	}
+	throttle := mailsync.NewThrottle(4, 2)
 	offlineSvc := offline.New(offline.Options{
 		Store:      st,
 		Providers:  fac,
 		Prefetcher: readerSvc,
 		Events:     r.events,
 		Paused:     r.Paused,
+		Limiter:    throttle,
 	})
 	scheduler, err := mailsync.New(mailsync.Options{
 		Store:         st,
@@ -345,6 +347,7 @@ func (r *Runtime) assembleCore(profile *bootstrap.Profile, st domain.Store, ciph
 		Prefetcher:    offlineSvc,
 		Events:        r.events,
 		Paused:        r.Paused,
+		Throttle:      throttle,
 	})
 	if err != nil {
 		return nil, err

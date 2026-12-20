@@ -187,7 +187,10 @@ func (p *Provider) FetchBody(ctx context.Context, providerID string) (domain.Bod
 			Size: att.Size, Inline: att.IsInline,
 		})
 	}
-	if len(downloadable) == 0 {
+	// Body-only messages already have everything needed in the message body.
+	// Fetch the exact raw message on demand only when inline images must be
+	// preserved in the cached MIME.
+	if len(downloadable) == 0 && len(embedded) > 0 {
 		raw, err := p.FetchRaw(ctx, id)
 		if err != nil {
 			return domain.BodyContent{}, err

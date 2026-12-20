@@ -124,9 +124,10 @@ func (p *Provider) fetchAttachmentBytes(ctx context.Context, messageID, attachme
 	return data, nil
 }
 
-// FetchBody returns the original raw message when no downloadable attachments
-// exist, and otherwise a reduced MIME message containing headers plus the
-// text/HTML body and referenced inline images only.
+// FetchBody returns a body-only MIME message built from the full payload when
+// there are no attachments or inline images, the original raw message when
+// only inline images exist, and otherwise a reduced MIME message containing
+// headers plus the text/HTML body and referenced inline images only.
 func (p *Provider) FetchBody(ctx context.Context, providerID string) (domain.BodyContent, error) {
 	id := strings.TrimSpace(providerID)
 	if id == "" {
@@ -195,7 +196,10 @@ func (p *Provider) FetchBody(ctx context.Context, providerID string) (domain.Bod
 			})
 		}
 	}
-	if len(downloadable) == 0 {
+	// With inline images only, fetching raw once is cheaper than fetching each
+	// inline part separately. Body-only messages reuse the full payload above
+	// and avoid a second format=raw request.
+	if len(downloadable) == 0 && len(inlineParts) > 0 {
 		raw, err := p.FetchRaw(ctx, id)
 		if err != nil {
 			return domain.BodyContent{}, err

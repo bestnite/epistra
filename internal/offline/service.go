@@ -28,10 +28,18 @@ type Prefetcher interface {
 	Prefetch(ctx context.Context, mailboxID, messageID, providerID string) (int64, error)
 }
 
+// Limiter is the app-wide provider request limiter (global and per-host
+// caps). The sync scheduler and the offline worker share one instance.
+type Limiter interface {
+	Acquire(ctx context.Context, host string) error
+	Release(host string)
+}
+
 type Options struct {
 	Store      domain.Store
 	Providers  ProviderSource
 	Prefetcher Prefetcher
+	Limiter    Limiter
 	Events     *events.Broker
 	Paused     func() bool
 	Now        func() time.Time
@@ -46,10 +54,11 @@ type Service struct {
 	enumActive map[string]bool
 	enumCancel map[string]context.CancelFunc
 	enumWG     sync.WaitGroup
+	wake       chan struct{}
 }
 
 func New(opts Options) *Service {
-	s := &Service{opts: opts, now: time.Now, enumActive: map[string]bool{}, enumCancel: map[string]context.CancelFunc{}}
+	s := &Service{opts: opts, now: time.Now, enumActive: map[string]bool{}, enumCancel: map[string]context.CancelFunc{}, wake: make(chan struct{}, 1)}
 	if opts.Now != nil {
 		s.now = opts.Now
 	}
@@ -107,6 +116,16 @@ func (s *Service) paused() bool {
 	return s.opts.Paused != nil && s.opts.Paused()
 }
 
+func (s *Service) wakeUp() {
+	if s == nil || s.wake == nil {
+		return
+	}
+	select {
+	case s.wake <- struct{}{}:
+	default:
+	}
+}
+
 // Run drives archive enumeration and processes due content jobs until ctx is
 // canceled.
 func (s *Service) Run(ctx context.Context) {
@@ -116,35 +135,44 @@ func (s *Service) Run(ctx context.Context) {
 	if cq := s.queue(s.opts.Store); cq != nil {
 		_ = cq.ResetRunningContentJobs(ctx)
 	}
-	if ctx.Err() == nil {
-		s.tick(ctx)
-	}
-	timer := time.NewTimer(s.opts.Tick)
-	defer timer.Stop()
+	delay := time.Duration(0)
 	for {
+		timer := time.NewTimer(delay)
 		select {
 		case <-ctx.Done():
+			timer.Stop()
 			s.enumWG.Wait()
 			return
+		case <-s.wake:
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
 		case <-timer.C:
-			s.tick(ctx)
-			timer.Reset(s.opts.Tick)
+		}
+		if s.tick(ctx) {
+			delay = 10 * time.Millisecond
+		} else {
+			delay = s.opts.Tick
 		}
 	}
 }
 
-func (s *Service) tick(ctx context.Context) {
+func (s *Service) tick(ctx context.Context) bool {
 	if s.paused() {
-		return
+		return false
 	}
 	cq := s.queue(s.opts.Store)
 	if cq == nil {
-		return
+		return false
 	}
 	mailboxes, err := s.opts.Store.Mailboxes().ListMailboxes(ctx)
 	if err != nil {
-		return
+		return false
 	}
+	busy := false
 	for i := range mailboxes {
 		mb := &mailboxes[i]
 		if mb.State != domain.MailboxActive {
@@ -154,11 +182,15 @@ func (s *Service) tick(ctx context.Context) {
 		if st != nil {
 			s.driveArchive(ctx, mb, st)
 		}
-		s.processJobs(ctx, mb, st, cq)
-		if st != nil && st.Status == domain.ArchiveRunning && st.EnumerationDone {
+		processed := s.processJobs(ctx, mb, st, cq)
+		if processed >= jobBatchSize {
+			busy = true
+		}
+		if processed > 0 || (st != nil && st.Status == domain.ArchiveRunning && st.EnumerationDone) {
 			s.maybeFinishArchive(ctx, mb.ID, cq)
 		}
 	}
+	return busy
 }
 
 func (s *Service) driveArchive(ctx context.Context, mb *domain.Mailbox, st *domain.ArchiveState) {
@@ -206,6 +238,7 @@ func (s *Service) driveArchive(ctx context.Context, mb *domain.Mailbox, st *doma
 				cur.NextAttemptAt = time.Time{}
 				_ = s.saveState(context.Background(), mb.ID, cur)
 				s.emit(mb.ID, "archive-failed")
+				s.wakeUp()
 				return
 			}
 			cur.EnumerationDone = true
@@ -220,6 +253,7 @@ func (s *Service) driveArchive(ctx context.Context, mb *domain.Mailbox, st *doma
 			}
 			_ = s.saveState(context.Background(), mb.ID, cur)
 			s.emit(mb.ID, "archive-enumerated")
+			s.wakeUp()
 		}()
 	}
 }
@@ -291,6 +325,7 @@ func (s *Service) enumerate(ctx context.Context, mb *domain.Mailbox, since time.
 					return err
 				}
 				s.emit(mb.ID, "archive-progress")
+				s.wakeUp()
 			}
 			if strings.TrimSpace(page.NextPageToken) == "" {
 				break
@@ -374,54 +409,84 @@ func dedupe(in []string) []string {
 	return out
 }
 
-func (s *Service) processJobs(ctx context.Context, mb *domain.Mailbox, st *domain.ArchiveState, cq domain.ContentQueueRepo) {
+const jobBatchSize = 16
+
+func (s *Service) processJobs(ctx context.Context, mb *domain.Mailbox, st *domain.ArchiveState, cq domain.ContentQueueRepo) int {
 	if s.opts.Prefetcher == nil {
-		return
+		return 0
 	}
 	now := s.now().UTC()
-	jobs, err := cq.ListDueContentJobs(ctx, mb.ID, now, 16)
+	jobs, err := cq.ListDueContentJobs(ctx, mb.ID, now, jobBatchSize)
 	if err != nil {
-		return
+		return 0
 	}
-	processed := 0
+	batch := make([]domain.ContentJob, 0, jobBatchSize)
 	for i := range jobs {
-		if processed >= 4 {
-			break
-		}
 		job := jobs[i]
 		if job.Source == domain.ContentSourceArchive {
 			if st == nil || (st.Status != domain.ArchiveEnumerating && st.Status != domain.ArchiveRunning) {
 				continue
 			}
 		}
-		if ctx.Err() != nil {
+		batch = append(batch, job)
+	}
+	if len(batch) == 0 {
+		return 0
+	}
+	var wg sync.WaitGroup
+	for i := range batch {
+		job := batch[i]
+		wg.Add(1)
+		go func(job domain.ContentJob) {
+			defer wg.Done()
+			s.processJob(ctx, mb, &job, cq)
+		}(job)
+	}
+	wg.Wait()
+	return len(batch)
+}
+
+func (s *Service) processJob(ctx context.Context, mb *domain.Mailbox, job *domain.ContentJob, cq domain.ContentQueueRepo) {
+	if s.paused() || ctx.Err() != nil {
+		return
+	}
+	if s.opts.Limiter != nil {
+		host := domain.UpstreamHost(mb)
+		if err := s.opts.Limiter.Acquire(ctx, host); err != nil {
 			return
 		}
-		processed++
-		attempts := job.Attempts + 1
-		_ = cq.FinishContentJob(ctx, job.ID, domain.ContentJobRunning, attempts, job.Bytes, job.LastError, time.Time{})
-		n, perr := s.opts.Prefetcher.Prefetch(ctx, mb.ID, job.MessageID, job.ProviderID)
-		if perr == nil {
-			_ = cq.FinishContentJob(ctx, job.ID, domain.ContentJobDone, attempts, n, "", time.Time{})
-			s.emit(mb.ID, "content-progress")
-			s.maybeFinishArchive(ctx, mb.ID, cq)
-			continue
-		}
-		cat := category(perr)
-		permanent := errors.Is(perr, domain.ErrTooLarge) || errors.Is(perr, domain.ErrInvalid) ||
-			errors.Is(perr, domain.ErrUnsupported) || errors.Is(perr, domain.ErrUnauthorized) || attempts >= 3
-		if permanent {
-			_ = cq.FinishContentJob(ctx, job.ID, domain.ContentJobFailed, attempts, job.Bytes, cat, time.Time{})
-		} else {
-			delay := time.Minute * time.Duration(1<<uint(attempts-1))
-			if errors.Is(perr, domain.ErrRateLimited) {
-				delay = 5 * time.Minute
-			}
-			_ = cq.FinishContentJob(ctx, job.ID, domain.ContentJobPending, attempts, job.Bytes, cat, s.now().UTC().Add(delay))
-		}
-		s.emit(mb.ID, "content-progress")
-		s.maybeFinishArchive(ctx, mb.ID, cq)
+		defer s.opts.Limiter.Release(host)
 	}
+	if s.paused() || ctx.Err() != nil {
+		return
+	}
+	if job.Source == domain.ContentSourceArchive {
+		cur, _ := s.loadState(ctx, mb.ID)
+		if cur == nil || (cur.Status != domain.ArchiveEnumerating && cur.Status != domain.ArchiveRunning) {
+			return
+		}
+	}
+	attempts := job.Attempts + 1
+	_ = cq.FinishContentJob(ctx, job.ID, domain.ContentJobRunning, attempts, job.Bytes, job.LastError, time.Time{})
+	n, perr := s.opts.Prefetcher.Prefetch(ctx, mb.ID, job.MessageID, job.ProviderID)
+	if perr == nil {
+		_ = cq.FinishContentJob(ctx, job.ID, domain.ContentJobDone, attempts, n, "", time.Time{})
+		s.emit(mb.ID, "content-progress")
+		return
+	}
+	cat := category(perr)
+	permanent := errors.Is(perr, domain.ErrTooLarge) || errors.Is(perr, domain.ErrInvalid) ||
+		errors.Is(perr, domain.ErrUnsupported) || errors.Is(perr, domain.ErrUnauthorized) || attempts >= 3
+	if permanent {
+		_ = cq.FinishContentJob(ctx, job.ID, domain.ContentJobFailed, attempts, job.Bytes, cat, time.Time{})
+	} else {
+		delay := time.Minute * time.Duration(1<<uint(attempts-1))
+		if errors.Is(perr, domain.ErrRateLimited) {
+			delay = 5 * time.Minute
+		}
+		_ = cq.FinishContentJob(ctx, job.ID, domain.ContentJobPending, attempts, job.Bytes, cat, s.now().UTC().Add(delay))
+	}
+	s.emit(mb.ID, "content-progress")
 }
 
 func (s *Service) maybeFinishArchive(ctx context.Context, mailboxID string, cq domain.ContentQueueRepo) {
@@ -572,6 +637,7 @@ func (s *Service) Start(ctx context.Context, mailboxID string, since time.Time) 
 		_, _ = cq.RetryFailedContentJobs(ctx, mailboxID, domain.ContentSourceArchive)
 	}
 	s.emit(mailboxID, "archive-started")
+	s.wakeUp()
 	return nil
 }
 
@@ -620,6 +686,7 @@ func (s *Service) Resume(ctx context.Context, mailboxID string) error {
 		return err
 	}
 	s.emit(mailboxID, "archive-resumed")
+	s.wakeUp()
 	return nil
 }
 

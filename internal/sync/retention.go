@@ -175,7 +175,7 @@ func (s *Scheduler) attemptBackfill(ctx context.Context, mb *domain.Mailbox, now
 	var runErr error
 	defer func() { s.finishRun(mb.ID, run, runErr) }()
 
-	host := mailboxHost(mb)
+	host := domain.UpstreamHost(mb)
 	if err := s.throttle.Acquire(ctx, host); err != nil {
 		if ctx.Err() != nil {
 			runErr = ctx.Err()

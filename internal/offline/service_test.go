@@ -10,6 +10,7 @@ import (
 	"mail/internal/domain"
 	"mail/internal/events"
 	"mail/internal/store"
+	mailsync "mail/internal/sync"
 )
 
 type archiveProvider struct {
@@ -63,6 +64,40 @@ func (a archiveProviders) ForMailbox(ctx context.Context, mb *domain.Mailbox) (d
 type archivePrefetcher struct {
 	mu    sync.Mutex
 	calls []string
+}
+
+type blockingPrefetcher struct {
+	mu          sync.Mutex
+	active      int
+	maxActive   int
+	started     chan struct{}
+	release     chan struct{}
+	startedOnce sync.Once
+}
+
+func (p *blockingPrefetcher) Prefetch(ctx context.Context, mailboxID, messageID, providerID string) (int64, error) {
+	p.mu.Lock()
+	p.active++
+	if p.active > p.maxActive {
+		p.maxActive = p.active
+	}
+	reached := p.active >= 2
+	p.mu.Unlock()
+	if reached {
+		p.startedOnce.Do(func() { close(p.started) })
+	}
+	select {
+	case <-p.release:
+	case <-ctx.Done():
+		p.mu.Lock()
+		p.active--
+		p.mu.Unlock()
+		return 0, ctx.Err()
+	}
+	p.mu.Lock()
+	p.active--
+	p.mu.Unlock()
+	return 42, nil
 }
 
 func (p *archivePrefetcher) Prefetch(ctx context.Context, mailboxID, messageID, providerID string) (int64, error) {
@@ -411,5 +446,121 @@ func TestRunResumesInterruptedJobsImmediatelyOnStartup(t *testing.T) {
 	prefetch.mu.Unlock()
 	if calls != 1 {
 		t.Fatalf("prefetch calls = %d, want 1", calls)
+	}
+}
+
+func TestArchivePrefetchesConcurrentlyWithinSharedLimiter(t *testing.T) {
+	ctx := context.Background()
+	st := openOfflineStore(t)
+	now := time.Now().UTC()
+	mb := &domain.Mailbox{
+		ID: "mb1", Name: "Test", Email: "owner@example.com", Provider: domain.ProviderIMAP,
+		State: domain.MailboxActive, CreatedAt: now,
+	}
+	if err := st.Mailboxes().CreateMailbox(ctx, mb); err != nil {
+		t.Fatalf("CreateMailbox: %v", err)
+	}
+	msgs := make([]domain.MessageMeta, 0, 4)
+	for i := 0; i < 4; i++ {
+		msgs = append(msgs, domain.MessageMeta{ProviderID: "m" + string(rune('1'+i)), ReceivedAt: now})
+	}
+	prov := &archiveProvider{folders: map[string][]domain.MessageMeta{"INBOX": msgs}}
+	prefetch := &blockingPrefetcher{started: make(chan struct{}), release: make(chan struct{})}
+	limiter := mailsync.NewThrottle(4, 2)
+	svc := New(Options{
+		Store: st, Providers: archiveProviders{p: prov}, Prefetcher: prefetch,
+		Limiter: limiter, Events: events.New(), Now: func() time.Time { return now },
+	})
+	if err := svc.Start(ctx, "mb1", time.Time{}); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	svc.tick(ctx)
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		progress, err := svc.Progress(ctx, "mb1")
+		if err != nil {
+			t.Fatalf("Progress: %v", err)
+		}
+		if progress != nil && progress.EnumerationDone {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("enumeration did not complete: %+v", progress)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	done := make(chan bool, 1)
+	go func() { done <- svc.tick(ctx) }()
+	select {
+	case <-prefetch.started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("prefetch jobs did not run concurrently")
+	}
+	close(prefetch.release)
+	<-done
+	prefetch.mu.Lock()
+	maxActive := prefetch.maxActive
+	prefetch.mu.Unlock()
+	if maxActive != 2 {
+		t.Fatalf("max concurrent prefetches = %d, want shared per-host cap 2", maxActive)
+	}
+	progress, err := svc.Progress(ctx, "mb1")
+	if err != nil {
+		t.Fatalf("Progress: %v", err)
+	}
+	if progress == nil || progress.Status != domain.ArchiveDone || progress.Processed != 4 {
+		t.Fatalf("archive progress = %+v", progress)
+	}
+}
+
+func TestRunDrainsMultipleJobBatchesWithoutWaitingForTick(t *testing.T) {
+	ctx := context.Background()
+	st := openOfflineStore(t)
+	now := time.Now().UTC()
+	mb := &domain.Mailbox{
+		ID: "mb1", Name: "Test", Email: "owner@example.com", Provider: domain.ProviderIMAP,
+		State: domain.MailboxActive, CreatedAt: now,
+	}
+	if err := st.Mailboxes().CreateMailbox(ctx, mb); err != nil {
+		t.Fatalf("CreateMailbox: %v", err)
+	}
+	msgs := make([]domain.MessageMeta, 0, jobBatchSize+4)
+	for i := 0; i < jobBatchSize+4; i++ {
+		msgs = append(msgs, domain.MessageMeta{ProviderID: "msg-" + time.Duration(i).String(), ReceivedAt: now})
+	}
+	prov := &archiveProvider{folders: map[string][]domain.MessageMeta{"INBOX": msgs}}
+	prefetch := &archivePrefetcher{}
+	svc := New(Options{
+		Store: st, Providers: archiveProviders{p: prov}, Prefetcher: prefetch,
+		Events: events.New(), Now: func() time.Time { return now }, Tick: time.Hour,
+	})
+	if err := svc.Start(ctx, "mb1", time.Time{}); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	runCtx, cancel := context.WithCancel(ctx)
+	runDone := make(chan struct{})
+	go func() {
+		svc.Run(runCtx)
+		close(runDone)
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		progress, err := svc.Progress(ctx, "mb1")
+		if err != nil {
+			t.Fatalf("Progress: %v", err)
+		}
+		if progress != nil && progress.Status == domain.ArchiveDone {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("archive did not drain multiple batches: %+v", progress)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	select {
+	case <-runDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Run did not stop after context cancellation")
 	}
 }
