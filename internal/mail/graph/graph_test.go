@@ -138,7 +138,7 @@ func TestListFoldersBFSRolesCountsPagingAndPrefer(t *testing.T) {
 				t.Errorf("top folder query = %v", q)
 			}
 			if q.Get("$skiptoken") == "" {
-				if q.Get("$select") != folderSelect {
+				if q.Get("$select") != "" {
 					t.Errorf("top folder select = %v", q)
 				}
 				jsonReply(200, fmt.Sprintf(`{"value":[
@@ -158,7 +158,7 @@ func TestListFoldersBFSRolesCountsPagingAndPrefer(t *testing.T) {
 				{"id":"f-drafts","displayName":"Drafts","wellKnownName":"drafts","totalItemCount":1,"unreadItemCount":1}
 			]}`)(w, r)
 		case strings.HasSuffix(r.URL.Path, "/childFolders"):
-			if q.Get("$select") != folderSelect || q.Get("$top") != "100" {
+			if q.Get("$select") != "" || q.Get("$top") != "100" {
 				t.Errorf("child folder query = %v", q)
 			}
 			switch r.URL.Path {
@@ -225,6 +225,14 @@ func TestListFoldersBFSRolesCountsPagingAndPrefer(t *testing.T) {
 	for _, r := range reqs {
 		if r.Method != http.MethodGet {
 			t.Fatalf("folder listing issued %s", r.Method)
+		}
+	}
+}
+
+func TestMessageSelectOmitsPropertiesGraphRejects(t *testing.T) {
+	for _, field := range strings.Split(messageSelect, ",") {
+		if strings.TrimSpace(field) == "size" {
+			t.Fatalf("messageSelect must not request size: Graph v1.0 rejects it")
 		}
 	}
 }

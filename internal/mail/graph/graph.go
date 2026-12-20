@@ -29,7 +29,9 @@ const (
 	maxRawResponse  = 40 << 20
 	maxSendBytes    = 3 << 20
 	preferHeader    = `IdType="ImmutableId"`
-	messageSelect   = "id,conversationId,subject,from,toRecipients,ccRecipients,replyTo,receivedDateTime,sentDateTime,isRead,hasAttachments,flag,bodyPreview,size,parentFolderId,internetMessageHeaders"
+	// Graph v1.0 rejects a $select that names "size" on a message
+	// (RequestBroker--ParseUri), so message size stays zero for this provider.
+	messageSelect = "id,conversationId,subject,from,toRecipients,ccRecipients,replyTo,receivedDateTime,sentDateTime,isRead,hasAttachments,flag,bodyPreview,parentFolderId,internetMessageHeaders"
 )
 
 // Config constructs a Microsoft Graph provider for one mailbox.

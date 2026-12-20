@@ -12,7 +12,6 @@ import (
 )
 
 const (
-	folderSelect     = "id,displayName,parentFolderId,wellKnownName,totalItemCount,unreadItemCount"
 	maxFolderPages   = 50
 	maxFolderCount   = 2000
 	maxFolderFetches = 2500
@@ -109,7 +108,8 @@ func sortFolders(folders []graphFolder) {
 func (p *Provider) ListFolders(ctx context.Context) ([]domain.Folder, error) {
 	state := &folderFetchState{}
 	topQuery := url.Values{}
-	topQuery.Set("$select", folderSelect)
+	// Graph v1.0 rejects "wellKnownName" in $select even though the default
+	// folder projection includes it, so folders are fetched without $select.
 	topQuery.Set("$top", "100")
 	top, err := p.fetchFolderCollection(ctx, "/me/mailFolders", topQuery, state)
 	if err != nil {
@@ -174,7 +174,6 @@ func (p *Provider) ListFolders(ctx context.Context) ([]domain.Folder, error) {
 				return nil, err
 			}
 			q := url.Values{}
-			q.Set("$select", folderSelect)
 			q.Set("$top", "100")
 			children, err := p.fetchFolderCollection(ctx, "/me/mailFolders/"+url.PathEscape(parent.ID)+"/childFolders", q, state)
 			if err != nil {
