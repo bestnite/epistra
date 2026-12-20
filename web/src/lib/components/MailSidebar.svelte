@@ -173,7 +173,7 @@
     <button
       type="button"
       class={cn(
-        'flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[13px] transition-colors hover:bg-sidebar-accent',
+        'flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm transition-colors hover:bg-sidebar-accent',
         unifiedSelected && 'bg-sidebar-accent font-semibold text-sidebar-accent-foreground'
       )}
       aria-current={unifiedSelected ? 'page' : undefined}
@@ -182,19 +182,19 @@
       <Inbox class="size-4 shrink-0" aria-hidden="true" />
       <span class="min-w-0 flex-1 truncate">{t('sidebar.unifiedInbox')}</span>
       {#if unifiedUnread > 0}
-        <span class="rounded-full bg-sidebar-primary px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-sidebar-primary-foreground">{unifiedUnread}</span>
+        <span class="rounded-full bg-sidebar-primary px-1.5 py-0.5 text-xs font-semibold tabular-nums text-sidebar-primary-foreground">{unifiedUnread}</span>
       {/if}
     </button>
 
     {#if mailboxes.length === 0}
       <div class="mt-3 rounded-md border border-dashed border-sidebar-border px-3 py-3 text-center">
         <p class="text-xs font-medium">{t('sidebar.noMailboxes')}</p>
-        <p class="mt-1 text-[11px] leading-relaxed text-muted-foreground">{t('sidebar.noMailboxesHint')}</p>
+        <p class="mt-1 text-xs leading-relaxed text-muted-foreground">{t('sidebar.noMailboxesHint')}</p>
         <Button variant="outline" size="sm" className="mt-2" onclick={onsettings}>{t('sidebar.connectMailbox')}</Button>
       </div>
     {:else}
       <div class="mt-3 flex items-center justify-between px-2 pb-1">
-        <span class="text-[10.5px] font-semibold uppercase tracking-wide text-muted-foreground">{t('sidebar.mailboxes')}</span>
+        <span class="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{t('sidebar.mailboxes')}</span>
         {#if onrefresh}
           <IconButton label={t('sidebar.refresh')} size="sm" onclick={onrefresh}>
             <RefreshCw class="size-3.5" aria-hidden="true" />
@@ -210,7 +210,7 @@
               <StateIcon class={cn('size-3.5 shrink-0', stateClass(m.state))} aria-hidden="true" />
               <span class="min-w-0 flex-1">
                 <span class="block truncate text-xs font-semibold">{m.name}</span>
-                <span class="block truncate text-[10.5px] text-muted-foreground">{m.email}</span>
+                <span class="block truncate text-xs text-muted-foreground">{m.email}</span>
               </span>
             </button>
             <IconButton
@@ -231,12 +231,12 @@
             </IconButton>
           </div>
           {#if m.state !== 'active'}
-            <p class="ml-5 mt-0.5 text-[10.5px] text-muted-foreground">
+            <p class="ml-5 mt-0.5 text-xs text-muted-foreground">
               {mailboxStateLabel(m.state)}{#if m.lastError} · {errorCategory(m.lastError)}{/if}
             </p>
           {/if}
           {#if m.possibleGap}
-            <p class="ml-5 mt-0.5 flex items-start gap-1 text-[10.5px] text-warning-fg"><TriangleAlert class="mt-0.5 size-3 shrink-0" aria-hidden="true" /><span>{t('sidebar.possibleGap', { note: m.gapNote || '' })}</span></p>
+            <p class="ml-5 mt-0.5 flex items-start gap-1 text-xs text-warning-fg"><TriangleAlert class="mt-0.5 size-3 shrink-0" aria-hidden="true" /><span>{t('sidebar.possibleGap', { note: m.gapNote || '' })}</span></p>
           {/if}
           <div class="mt-0.5 flex flex-col">
             {#each sortedFolders(m) as f (f.id)}
@@ -252,13 +252,13 @@
               >
                 <FIcon class="size-3.5 shrink-0 opacity-80" aria-hidden="true" />
                 <span class="min-w-0 flex-1 truncate">{folderName(f)}</span>
-                <span class={cn('shrink-0 text-[10.5px] tabular-nums', f.countsKnown ? 'text-muted-foreground' : 'text-muted-foreground/80')}>{folderCountText(f)}</span>
+                <span class={cn('shrink-0 text-xs tabular-nums', f.countsKnown ? 'text-muted-foreground' : 'text-muted-foreground/80')}>{folderCountText(f)}</span>
               </button>
             {/each}
           </div>
         </section>
       {/each}
-      <p class="px-2 pt-1 text-[10px] leading-snug text-muted-foreground/80">{t('sidebar.recentListNote')}</p>
+      <p class="px-2 pt-1 text-xs leading-snug text-muted-foreground/80">{t('sidebar.recentListNote')}</p>
     {/if}
   </div>
 
@@ -267,7 +267,7 @@
     {#if pending}
       <a
         href="/settings/server"
-        class="mb-2 block rounded-md border border-warning-border bg-warning-bg p-2 text-[11px] text-warning-fg hover:opacity-90"
+        class="mb-2 block rounded-md border border-warning-border bg-warning-bg p-2 text-xs text-warning-fg hover:opacity-90"
         onclick={(e) => { e.preventDefault(); onsettings(); }}
       >
         <span class="flex items-center gap-1 font-semibold"><Clock class="size-3.5" aria-hidden="true" /> {t('sidebar.pendingListener')}</span>
@@ -275,7 +275,7 @@
       </a>
     {/if}
     {#if workersPaused}
-      <div class="mb-2 rounded-md border border-warning-border bg-warning-bg p-2 text-[11px] text-warning-fg">
+      <div class="mb-2 rounded-md border border-warning-border bg-warning-bg p-2 text-xs text-warning-fg">
         <p class="flex items-center gap-1 font-semibold"><Pause class="size-3.5" aria-hidden="true" /> {t('sidebar.workersPaused')}</p>
         <p class="mt-0.5 leading-snug">{t('sidebar.workersPausedNote')}</p>
         <Button variant="outline" size="sm" className="mt-1.5" loading={resuming} onclick={resumeWorkers}>{t('sidebar.resume')}</Button>
@@ -283,7 +283,7 @@
     {/if}
 
     {#if selectedMailbox}
-      <div class="rounded-md border border-sidebar-border bg-background/60 p-2 text-[10.5px] leading-relaxed">
+      <div class="rounded-md border border-sidebar-border bg-background/60 p-2 text-xs leading-relaxed">
         <div class="flex items-center justify-between gap-2">
           <span class="font-semibold">{t('sidebar.syncStatus')}</span>
           <span class={cn('inline-flex items-center gap-1 font-medium', stateClass(selectedMailbox.state))}>
@@ -297,7 +297,7 @@
         {#if selectedMailbox.state === 'paused'}<p class="mt-0.5 text-muted-foreground">{t('sidebar.paused')}</p>{/if}
       </div>
     {:else if mailboxes.length > 0}
-      <div class="rounded-md border border-sidebar-border bg-background/60 p-2 text-[10.5px] leading-relaxed">
+      <div class="rounded-md border border-sidebar-border bg-background/60 p-2 text-xs leading-relaxed">
         <p class="mb-1 font-semibold">{t('sidebar.syncStatus')}</p>
         {#each mailboxes as m (m.id)}
           <div class="flex items-center justify-between gap-2">
@@ -312,7 +312,7 @@
     {/if}
 
     <div class="mt-2 flex items-center justify-between gap-1">
-      <span class="truncate text-[10.5px] text-muted-foreground">{t('app.signedInAs')}</span>
+      <span class="truncate text-xs text-muted-foreground">{t('app.signedInAs')}</span>
       <div class="flex items-center gap-0.5">
         <IconButton label={t('app.themeToggle')} size="sm" onclick={() => app.toggleTheme()}>
           {#if app.isDark}<Sun class="size-3.5" aria-hidden="true" />{:else}<Moon class="size-3.5" aria-hidden="true" />{/if}

@@ -208,6 +208,33 @@ func intReLogin(t *testing.T, client *intTestClient, password string) {
 	client.csrf = intString(t, "re-login login", intJSON(t, "re-login login", body), "csrfToken")
 }
 
+func TestSetupStatusUsesBootstrapListener(t *testing.T) {
+	for _, addr := range []string{"0.0.0.0:0", ":0", "127.0.0.1:0"} {
+		t.Run(addr, func(t *testing.T) {
+			ctx := context.Background()
+			rt, err := app.NewRuntime(ctx, app.Options{ConfigDir: t.TempDir(), Stdout: io.Discard})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer rt.Close()
+			if err := rt.StartHTTP(ctx, http.NotFoundHandler(), addr); err != nil {
+				t.Fatal(err)
+			}
+			boot, _ := rt.Listener().Current()
+			if boot.Host == "" {
+				boot.Host = "0.0.0.0"
+			}
+			out, err := NewServer(rt).handleSetupStatus(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if out.Body.Listener != boot || out.Body.DataDir != "/data" {
+				t.Fatalf("wizard offered %+v, %q; want %+v, /data", out.Body.Listener, out.Body.DataDir, boot)
+			}
+		})
+	}
+}
+
 func TestIntegrationSetupAuthSettingsInstanceStatus(t *testing.T) {
 	ctx := context.Background()
 	tmp := t.TempDir()
@@ -376,6 +403,21 @@ func TestIntegrationSetupAuthSettingsInstanceStatus(t *testing.T) {
 
 	status, _, body = c.mutateNoCSRF(http.MethodPost, "/api/setup/activate", nil)
 	intExpect(t, "setup activate no csrf", status, http.StatusForbidden, body)
+	// A target that changed after validation must not be overwritten. The
+	// conflict must identify the database, and a corrected path can be retried.
+	if err := os.Mkdir(sqlitePath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	status, _, body = c.mutate(http.MethodPost, "/api/setup/activate", nil)
+	intExpect(t, "setup database conflict", status, http.StatusConflict, body)
+	title, _, _ = intErrorTitles(t, "setup database conflict", body)
+	if title != "database_not_empty" || rt.Initialized() {
+		t.Fatalf("unexpected database conflict: %s", body)
+	}
+	sqlitePath = filepath.Join(dataDir, "retry.db")
+	validateBody["database"] = map[string]any{"engine": "sqlite", "sqlitePath": sqlitePath}
+	status, _, body = c.mutate(http.MethodPost, "/api/setup/validate", validateBody)
+	intExpect(t, "setup retry", status, http.StatusOK, body)
 	status, _, body = c.mutate(http.MethodPost, "/api/setup/activate", nil)
 	intExpect(t, "setup activate", status, http.StatusOK, body)
 	if !rt.Initialized() || !rt.Ready() {

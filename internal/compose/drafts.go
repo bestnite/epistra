@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 
+	xhtml "golang.org/x/net/html"
+
 	"mail/internal/domain"
 )
 
@@ -275,6 +277,239 @@ func (s *Service) UpdateDraft(ctx context.Context, id string, expectedVersion in
 		return nil, err
 	}
 	return updated, nil
+}
+
+// MoveDraft transfers a stored draft to another sending mailbox. Mailbox
+// ownership of existing uploads is never rewritten in place: every referenced
+// upload owned by the current mailbox is copied into the target mailbox within
+// its upload budget, and the draft's references are changed to the new upload
+// IDs. Uploads owned by a third mailbox are rejected, global inline assets stay
+// shared, and the original uploads remain available to other drafts and are
+// reclaimed later as orphans. The returned map contains old -> new upload IDs
+// for references that were copied.
+func (s *Service) MoveDraft(ctx context.Context, id string, expectedVersion int64, mailboxID string) (*domain.Draft, []domain.Upload, map[string]string, error) {
+	if err := s.requireStore(); err != nil {
+		return nil, nil, nil, err
+	}
+	if err := s.requireFiles(); err != nil {
+		return nil, nil, nil, err
+	}
+	draftID := strings.TrimSpace(id)
+	targetID := strings.TrimSpace(mailboxID)
+	if expectedVersion <= 0 {
+		return nil, nil, nil, &domain.ValidationError{Fields: []domain.FieldError{{Field: "expectedVersion", Message: "must be a positive version"}}}
+	}
+	if targetID == "" {
+		return nil, nil, nil, &domain.ValidationError{Fields: []domain.FieldError{{Field: "mailboxId", Message: "mailboxId is required"}}}
+	}
+	if _, err := s.lookupMailbox(ctx, targetID); err != nil {
+		if errors.Is(err, domain.ErrNotFound) {
+			return nil, nil, nil, &domain.ValidationError{Fields: []domain.FieldError{{Field: "mailboxId", Message: "mailbox does not exist"}}}
+		}
+		return nil, nil, nil, err
+	}
+
+	// SendDraft and RetryAttempt hold the same per-revision lock through
+	// dispatch. Wait for any in-flight send, then re-read the draft so an
+	// accepted attempt cannot be followed by a cross-mailbox move.
+	unlock := lockDraftRevision(s, draftID, expectedVersion)
+	defer unlock()
+	cur, err := s.store.Drafts().GetDraft(ctx, draftID)
+	if err != nil {
+		if errors.Is(err, domain.ErrNotFound) {
+			return nil, nil, nil, fmt.Errorf("draft: %w", domain.ErrNotFound)
+		}
+		return nil, nil, nil, err
+	}
+	if cur.Status != StatusDraft {
+		return nil, nil, nil, &DraftConflictError{Current: cur, Reason: "draft is not editable"}
+	}
+	if cur.Version != expectedVersion {
+		return nil, nil, nil, &DraftConflictError{Current: cur, Reason: "version_mismatch"}
+	}
+	if targetID == cur.MailboxID {
+		d, uploads, err := s.GetDraft(ctx, draftID)
+		return d, uploads, map[string]string{}, err
+	}
+	pending, err := s.store.Attempts().ListAttempts(ctx, domain.AttemptQuery{
+		DraftID:  draftID,
+		Statuses: []string{AttemptPending},
+		Limit:    1,
+	})
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if len(pending) > 0 {
+		a := pending[0]
+		return nil, nil, nil, &SendConflictError{Code: SendConflictInProgress, Attempt: &a, Detail: "draft has a pending send attempt"}
+	}
+
+	budgetBytes, budgetMB, err := s.uploadBudgetBytes(ctx, targetID)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	inlineIDs := append([]string{}, cur.InlineUploadIDs...)
+	inlineIDs = append(inlineIDs, htmlUploadIDs(cur.BodyHTML)...)
+	inlineIDs = dedupeStrings(append(inlineIDs, htmlUploadIDs(cur.QuoteHTML)...))
+	attachmentIDs := dedupeStrings(cur.AttachmentIDs)
+	allIDs := dedupeStrings(append(append([]string{}, inlineIDs...), attachmentIDs...))
+	inlineSet := make(map[string]bool, len(inlineIDs))
+	for _, uid := range inlineIDs {
+		inlineSet[uid] = true
+	}
+	fieldFor := func(uid string) string {
+		if inlineSet[uid] {
+			return "inlineUploadIds"
+		}
+		return "attachmentIds"
+	}
+
+	sources := make(map[string]*domain.Upload, len(allIDs))
+	for _, uid := range allIDs {
+		u, uerr := s.store.Uploads().GetUpload(ctx, uid)
+		if uerr != nil {
+			if errors.Is(uerr, domain.ErrNotFound) {
+				return nil, nil, nil, &UploadRefError{Reason: ErrUploadPending, UploadIDs: []string{uid}, Field: fieldFor(uid), Detail: "upload has not been stored"}
+			}
+			return nil, nil, nil, uerr
+		}
+		switch {
+		case u.MailboxID == targetID:
+		case u.MailboxID == GlobalMailbox && u.Inline:
+		case u.MailboxID == cur.MailboxID:
+			if u.Size > budgetBytes {
+				return nil, nil, nil, &TooLargeError{LimitBytes: budgetBytes, LimitMB: budgetMB, Detail: "upload exceeds upload budget"}
+			}
+		default:
+			return nil, nil, nil, &UploadRefError{Reason: ErrUploadNotOwned, UploadIDs: []string{uid}, Field: fieldFor(uid), Detail: "upload belongs to another mailbox"}
+		}
+		sources[uid] = u
+	}
+
+	mapping := make(map[string]string)
+	var created []*domain.Upload
+	cleanup := func() {
+		s.cleanupUploads(context.WithoutCancel(ctx), created)
+	}
+	now := s.currentTime()
+	for _, uid := range allIDs {
+		u := sources[uid]
+		if u.MailboxID != cur.MailboxID {
+			continue
+		}
+		data, rerr := s.readUploadBytes(u)
+		if rerr != nil {
+			cleanup()
+			return nil, nil, nil, rerr
+		}
+		clone, serr := s.storeUploadBytes(ctx, targetID, cur.ID, u.Filename, u.ContentType, data, u.Inline, now)
+		if serr != nil {
+			cleanup()
+			return nil, nil, nil, serr
+		}
+		created = append(created, clone)
+		sources[clone.ID] = clone
+		mapping[uid] = clone.ID
+	}
+
+	updated := *cur
+	updated.MailboxID = targetID
+	updated.Version = cur.Version + 1
+	updated.UpdatedAt = now
+	updated.InlineUploadIDs = remapUploadIDs(cur.InlineUploadIDs, mapping)
+	updated.AttachmentIDs = remapUploadIDs(cur.AttachmentIDs, mapping)
+	updated.BodyHTML, err = remapUploadIDsInHTML(cur.BodyHTML, mapping)
+	if err != nil {
+		cleanup()
+		return nil, nil, nil, xerr("rewrite draft html", err)
+	}
+	updated.QuoteHTML, err = remapUploadIDsInHTML(cur.QuoteHTML, mapping)
+	if err != nil {
+		cleanup()
+		return nil, nil, nil, xerr("rewrite draft quote html", err)
+	}
+
+	if updated.Mode == ModeRich {
+		inlineRefs := dedupeStrings(append(append([]string{}, updated.InlineUploadIDs...), htmlUploadIDs(updated.BodyHTML)...))
+		for _, uid := range inlineRefs {
+			if _, rerr := s.resolveUpload(ctx, targetID, uid, true, "inlineUploadIds"); rerr != nil {
+				cleanup()
+				return nil, nil, nil, rerr
+			}
+		}
+	}
+	for _, uid := range dedupeStrings(updated.AttachmentIDs) {
+		if _, rerr := s.resolveUpload(ctx, targetID, uid, false, "attachmentIds"); rerr != nil {
+			cleanup()
+			return nil, nil, nil, rerr
+		}
+	}
+
+	refIDs := append([]string{}, updated.InlineUploadIDs...)
+	if updated.Mode == ModeRich {
+		refIDs = append(refIDs, htmlUploadIDs(updated.BodyHTML)...)
+	}
+	refIDs = dedupeStrings(append(refIDs, updated.AttachmentIDs...))
+	uploads := make([]domain.Upload, 0, len(refIDs))
+	for _, uid := range refIDs {
+		if u := sources[uid]; u != nil {
+			uploads = append(uploads, *u)
+		}
+	}
+
+	if err := s.store.Drafts().UpdateDraft(ctx, &updated, expectedVersion); err != nil {
+		cleanup()
+		if errors.Is(err, domain.ErrConflict) {
+			latest, gerr := s.store.Drafts().GetDraft(ctx, draftID)
+			if gerr != nil {
+				latest = cur
+			}
+			return nil, nil, nil, &DraftConflictError{Current: latest, Reason: "version_mismatch"}
+		}
+		return nil, nil, nil, err
+	}
+	return &updated, uploads, mapping, nil
+}
+
+func remapUploadIDs(ids []string, mapping map[string]string) []string {
+	if len(ids) == 0 {
+		return nil
+	}
+	out := append([]string(nil), ids...)
+	if len(mapping) == 0 {
+		return out
+	}
+	for i, uid := range out {
+		if next := mapping[uid]; next != "" {
+			out[i] = next
+		}
+	}
+	return out
+}
+
+func remapUploadIDsInHTML(raw string, mapping map[string]string) (string, error) {
+	if raw == "" || len(mapping) == 0 {
+		return raw, nil
+	}
+	root, err := parseHTMLFragment(raw)
+	if err != nil {
+		return "", err
+	}
+	changed := false
+	walkHTML(root, func(n *xhtml.Node) {
+		if n.Type != xhtml.ElementNode || n.Data != "img" {
+			return
+		}
+		uid := strings.TrimSpace(getAttr(n, "data-upload-id"))
+		if next := mapping[uid]; next != "" {
+			setAttr(n, "data-upload-id", next)
+			changed = true
+		}
+	})
+	if !changed {
+		return raw, nil
+	}
+	return renderNodeChildren(root)
 }
 
 // GetDraft returns the stored draft together with metadata for every upload it

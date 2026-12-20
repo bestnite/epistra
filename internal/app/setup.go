@@ -20,6 +20,12 @@ import (
 	"mail/internal/store"
 )
 
+var (
+	ErrSetupValidationRequired = fmt.Errorf("%w: setup validation is required", domain.ErrConflict)
+	ErrSetupValidationStale    = fmt.Errorf("%w: setup validation is stale", domain.ErrConflict)
+	ErrSetupListenerBind       = fmt.Errorf("%w: listener_bind_failed", domain.ErrConflict)
+)
+
 // Check is one named validation result.
 type Check struct {
 	Name    string `json:"name"`
@@ -191,12 +197,10 @@ func (r *Runtime) SetupValidate(ctx context.Context, setupSessionID string, req 
 	return validation, nil
 }
 
-// checkSetupListenerBind validates that the proposed listener can be bound.
-// During first-run setup the bootstrap HTTP server may already own exactly that
-// address (for example the default 127.0.0.1:8080). That address is considered
-// valid because the runtime itself will keep serving it.
+// Only the exact listener reused by prepareSavedListener can skip the probe.
+// A wildcard socket covers loopback but cannot become loopback-only in place.
 func (r *Runtime) checkSetupListenerBind(l bootstrap.ListenerConfig) Check {
-	if r.listenerOwnsAddress(l) {
+	if cur, ok := r.Listener().Current(); ok && sameListenerConfig(cur, l) {
 		return Check{Name: "listener_bind", OK: true}
 	}
 	return checkListenerBind(l)
@@ -463,15 +467,15 @@ func (r *Runtime) SetupActivate(ctx context.Context, setupSessionID string) erro
 	}
 	rec, ok := r.getSetupValidated(setupSessionID)
 	if !ok {
-		return fmt.Errorf("%w: setup validation is required", domain.ErrConflict)
+		return ErrSetupValidationRequired
 	}
 	if rec.Fingerprint != setupPendingFingerprint(pending) {
-		return fmt.Errorf("%w: setup validation is stale", domain.ErrConflict)
+		return ErrSetupValidationStale
 	}
 	lm := r.Listener()
 	prepared, err := lm.prepareSavedListener(pending.Listener)
 	if err != nil {
-		return fmt.Errorf("%w: listener_bind_failed", domain.ErrConflict)
+		return ErrSetupListenerBind
 	}
 	adopted := false
 	defer func() {

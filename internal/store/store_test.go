@@ -137,6 +137,7 @@ func runStoreSuite(t *testing.T, open storeOpener) {
 		{"SessionsAndOAuth", testSessionsAndOAuth},
 		{"UnsubscribeAndReceipts", testUnsubscribeAndReceipts},
 		{"Stats", testStats},
+		{"HistoryRetention", testHistoryRetention},
 		{"Concurrency", testConcurrency},
 	}
 	for _, tc := range tests {

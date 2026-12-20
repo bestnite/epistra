@@ -73,7 +73,7 @@
           <Mail class="size-5" aria-hidden="true" />
         </div>
         <h1 class="text-xl font-semibold tracking-tight">{t('auth.loginTitle')}</h1>
-        <p class="mt-1 max-w-sm text-[13px] leading-relaxed text-muted-foreground">{t('auth.loginSubtitle')}</p>
+        <p class="mt-1 max-w-sm text-sm leading-relaxed text-muted-foreground">{t('auth.loginSubtitle')}</p>
       </div>
       <div class="panel flex flex-col gap-4 p-5 shadow-sm">
         {#if app.session.expiredNotice}
@@ -113,7 +113,7 @@
           </div>
         {/if}
       </div>
-      <p class="mt-4 text-center text-[11px] text-muted-foreground">{t('common.appName')} · {t('app.singleOwnerTagline')}</p>
+      <p class="mt-4 text-center text-xs text-muted-foreground">{t('common.appName')} · {t('app.singleOwnerTagline')}</p>
     </div>
   </div>
 </div>

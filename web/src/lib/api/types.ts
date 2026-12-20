@@ -114,6 +114,12 @@ export interface Draft {
   updatedAt: string;
 }
 
+export interface DraftMoveResult {
+  draft: Draft;
+  uploads: Upload[];
+  uploadIdMap?: Record<string, string>;
+}
+
 export interface Upload {
   id: string;
   mailboxId: string;
@@ -362,6 +368,7 @@ export interface ReceiptResult {
 
 export interface SearchLocalResult {
   messages: MessageRow[];
+  nextCursor?: { beforeTime: string; beforeId: string };
   total?: number;
 }
 

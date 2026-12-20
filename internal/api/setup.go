@@ -12,6 +12,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"mail/internal/app"
+	"mail/internal/auth"
 	"mail/internal/bootstrap"
 	"mail/internal/domain"
 )
@@ -49,6 +50,19 @@ func (s *Server) handleSetupStatus(ctx context.Context, _ *struct{}) (*setupStat
 	out.Body.Listener = status.Listener
 	out.Body.PublicBaseURL = status.PublicBaseURL
 	out.Body.DataDir = status.DataDir
+	if status.NeedsSetup {
+		if out.Body.DataDir == "" {
+			out.Body.DataDir = "/data"
+		}
+		if s.RT != nil {
+			if cur, ok := s.RT.Listener().Current(); ok {
+				if cur.Host == "" {
+					cur.Host = "0.0.0.0"
+				}
+				out.Body.Listener = cur
+			}
+		}
+	}
 	out.Body.DBEngines = []string{"sqlite", "postgres"}
 	out.Body.Version = s.versionString()
 	if s.RT != nil {
@@ -263,15 +277,27 @@ func (s *Server) handleSetupActivate(ctx context.Context, in *setupActivateInput
 		return nil, err
 	}
 	if err := s.RT.SetupActivate(ctx, sess.ID); err != nil {
-		if errors.Is(err, domain.ErrConflict) {
-			return nil, APIError(http.StatusConflict, "setup_conflict", "setup could not be activated; revalidate the wizard fields")
-		}
-		return nil, formatApplyError(err)
+		return nil, setupActivationError(err)
 	}
 	out := &setupActivateOutput{}
 	out.SetCookie = clearSessionCookieHeaders()
 	out.Body.OK = true
 	return out, nil
+}
+
+func setupActivationError(err error) error {
+	switch {
+	case errors.Is(err, app.ErrSetupListenerBind):
+		return APIError(http.StatusConflict, "listener_bind_failed", "could not bind the selected listener")
+	case errors.Is(err, app.ErrSetupValidationRequired), errors.Is(err, app.ErrSetupValidationStale):
+		return APIError(http.StatusConflict, "setup_revalidate", "validate the setup fields again")
+	case errors.Is(err, auth.ErrSetupMasterKeyMismatch):
+		return APIError(http.StatusConflict, "setup_master_key_mismatch", "a different master key already exists")
+	case errors.Is(err, domain.ErrConflict) && safeDomainDetail(err) == "":
+		return APIError(http.StatusConflict, "setup_conflict", "check setup status and validate the wizard fields again")
+	default:
+		return formatApplyError(err)
+	}
 }
 
 func init() {

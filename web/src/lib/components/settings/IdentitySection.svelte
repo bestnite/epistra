@@ -225,7 +225,7 @@
       <div class="flex flex-wrap items-start justify-between gap-2">
         <div>
           <h2 class="text-sm font-semibold">{t('settings.identity.title')}</h2>
-          <p class="mt-0.5 text-[11px] text-muted-foreground">{t('settings.identity.mailboxNameHint')} · {t('settings.identity.sortHint')}</p>
+          <p class="mt-0.5 text-xs text-muted-foreground">{t('settings.identity.mailboxNameHint')} · {t('settings.identity.sortHint')}</p>
         </div>
         <div class="flex flex-wrap items-center gap-1.5">
           <Badge variant="outline">{providerName(mailbox.provider)}</Badge>
@@ -246,7 +246,7 @@
         <label class="flex flex-col gap-1">
           <span class="label-text">{t('settings.identity.displayName')}</span>
           <Input bind:value={displayName} aria-label={t('settings.identity.displayName')} />
-          <span class="text-[10.5px] text-muted-foreground">{t('settings.identity.displayNameHint')}</span>
+          <span class="text-xs text-muted-foreground">{t('settings.identity.displayNameHint')}</span>
         </label>
         <label class="flex flex-col gap-1">
           <span class="label-text">{t('settings.identity.sortOrder')}</span>
@@ -260,7 +260,7 @@
       <div class="flex flex-wrap items-start justify-between gap-2">
         <div>
           <h2 class="text-sm font-semibold">{t('settings.identity.folderMapping')}</h2>
-          <p class="mt-0.5 text-[11px] text-muted-foreground">{t('settings.connections.folderMappingHint')}</p>
+          <p class="mt-0.5 text-xs text-muted-foreground">{t('settings.connections.folderMappingHint')}</p>
         </div>
         <div class="flex flex-wrap items-center gap-1.5">
           <Badge variant="outline">{t('settings.identity.folderMappedCount', { count: mappingCount(folderMapping) })}</Badge>
@@ -280,7 +280,7 @@
         <div class="mt-3 rounded-md border border-dashed border-border p-4 text-center text-xs text-muted-foreground">{t('settings.identity.folderEmpty')}</div>
       {:else}
         <div class="mt-3 overflow-hidden rounded-lg border border-border">
-          <div class="grid grid-cols-[1fr_1fr] gap-2 border-b border-border bg-muted/35 px-3 py-1.5 text-[10.5px] font-semibold uppercase tracking-wide text-muted-foreground">
+          <div class="grid grid-cols-[1fr_1fr] gap-2 border-b border-border bg-muted/35 px-3 py-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
             <span>{t('settings.identity.folderRole')}</span>
             <span>{t('settings.identity.folderTarget')}</span>
           </div>
@@ -290,7 +290,7 @@
             <div class="grid grid-cols-[1fr_1fr] items-center gap-2 border-b border-border px-3 py-2 last:border-b-0">
               <div>
                 <p class="text-xs font-medium">{folderRoleLabel(role)}</p>
-                <p class="text-[10px] text-muted-foreground">{current && valid ? t('settings.identity.mappedBadge') : t('settings.identity.folderUnmapped')}</p>
+                <p class="text-xs text-muted-foreground">{current && valid ? t('settings.identity.mappedBadge') : t('settings.identity.folderUnmapped')}</p>
               </div>
               <div class="flex items-center gap-2">
                 <Select
@@ -323,7 +323,7 @@
               ariaLabel={t('settings.identity.sentPolicy')}
               onValueChange={(v) => { sentPolicy = v; }}
             />
-            <span class="text-[10.5px] text-muted-foreground">{t('settings.identity.sentPolicyProvider')} / {t('settings.identity.sentFolderAppendHint')}</span>
+            <span class="text-xs text-muted-foreground">{t('settings.identity.sentPolicyProvider')} / {t('settings.identity.sentFolderAppendHint')}</span>
           </label>
           <label class="flex flex-col gap-1">
             <span class="label-text">{t('settings.identity.sentFolderId')}</span>
@@ -340,7 +340,7 @@
     {/if}
 
     <div class="flex flex-wrap items-center justify-end gap-2">
-      <span class="mr-auto text-[11px] text-muted-foreground">{t('settings.identity.save')}</span>
+      <span class="mr-auto text-xs text-muted-foreground">{t('settings.identity.save')}</span>
       {#if snapshot !== baseline}
         <Button variant="ghost" size="sm" disabled={saving} onclick={resetChanges}>{t('settings.discardChanges')}</Button>
       {/if}

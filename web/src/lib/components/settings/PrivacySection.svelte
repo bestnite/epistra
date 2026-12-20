@@ -321,14 +321,14 @@
     <div class="mb-2 flex flex-wrap items-center justify-between gap-2">
       <div>
         <h2 class="text-sm font-semibold">{t('settings.privacy.exceptionsManagerTitle')}</h2>
-        <p class="mt-0.5 max-w-3xl text-[11px] leading-relaxed text-muted-foreground">{t('settings.privacy.exceptionsIntro')}</p>
+        <p class="mt-0.5 max-w-3xl text-xs leading-relaxed text-muted-foreground">{t('settings.privacy.exceptionsIntro')}</p>
       </div>
       <Button variant="outline" size="sm" onclick={startCreate}><Plus class="size-3.5" aria-hidden="true" /> {t('settings.privacy.exceptionsAdd')}</Button>
     </div>
 
     <div class="banner mb-3">
       <Info class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-      <div class="flex flex-col gap-0.5 text-[11px]">
+      <div class="flex flex-col gap-0.5 text-xs">
         <span>{t('settings.privacy.publicSuffixNote')}</span>
         <span>{t('settings.privacy.exceptionsOverrideNote')} {t('settings.privacy.exceptionsOneTimeNote')}</span>
       </div>
@@ -383,7 +383,7 @@
             </label>
             <div class="flex items-end pb-1">
               {#if form.value.trim()}
-                <p class="text-[11px] text-muted-foreground">{t('settings.normalizedPreview', { value: normalizePreview(form.value, form.type) })}</p>
+                <p class="text-xs text-muted-foreground">{t('settings.normalizedPreview', { value: normalizePreview(form.value, form.type) })}</p>
               {/if}
             </div>
           </div>
@@ -445,8 +445,8 @@
               {:else if e.type === 'sender'}<Mail class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
               {:else}<Globe class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />{/if}
               <div class="min-w-0 flex-1">
-                <p class="break-all font-mono text-[12px] font-medium">{e.value}</p>
-                <p class="mt-0.5 flex flex-wrap items-center gap-1.5 text-[10.5px] text-muted-foreground">
+                <p class="break-all font-mono text-sm font-medium">{e.value}</p>
+                <p class="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
                   <span>{typeLabel(e.type)}</span>
                   <span>·</span>
                   <span>{e.entryScope === 'mailbox' ? t('settings.privacy.exceptionsMailboxScope', { mailbox: mailboxes.find((m) => m.id === mailboxId)?.name || mailboxId }) : t('settings.privacy.exceptionsGlobalScope')}</span>
@@ -459,10 +459,10 @@
           {/each}
         </ul>
       </div>
-      <p class="mt-1.5 text-[10.5px] text-muted-foreground">{t('settings.privacy.exceptionsOneTimeNote')}</p>
+      <p class="mt-1.5 text-xs text-muted-foreground">{t('settings.privacy.exceptionsOneTimeNote')}</p>
     {/if}
     {#if canHaveMailboxScope}
-      <p class="mt-2 text-[10.5px] text-muted-foreground">{t('settings.privacy.exceptionsManageFromReader')}</p>
+      <p class="mt-2 text-xs text-muted-foreground">{t('settings.privacy.exceptionsManageFromReader')}</p>
     {/if}
   </section>
 </div>

@@ -457,7 +457,7 @@
 <div class="flex flex-col gap-4">
   <div class="banner">
     <ShieldCheck class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-    <div class="flex flex-col gap-0.5 text-[11px]">
+    <div class="flex flex-col gap-0.5 text-xs">
       <span class="font-medium">{t('settings.security.freshAuthTitle')}</span>
       <span>{t('settings.security.freshAuthNote')}</span>
     </div>
@@ -480,7 +480,7 @@
     <div class="flex flex-wrap items-start justify-between gap-2">
       <div>
         <h2 class="flex items-center gap-1.5 text-sm font-semibold"><Lock class="size-4" aria-hidden="true" /> {t('settings.security.passwordTitle')}</h2>
-        <p class="mt-0.5 text-[11px] text-muted-foreground">{t('auth.passwordHint')}</p>
+        <p class="mt-0.5 text-xs text-muted-foreground">{t('auth.passwordHint')}</p>
       </div>
       <Button variant="outline" size="sm" onclick={openPassword}>{t('settings.security.changePassword')}</Button>
     </div>
@@ -491,7 +491,7 @@
     <div class="flex flex-wrap items-start justify-between gap-2">
       <div>
         <h2 class="text-sm font-semibold">{t('settings.security.sessionsTitle')}</h2>
-        <p class="mt-0.5 text-[11px] text-muted-foreground">{t('settings.security.freshAuthTitle')} · {t('settings.security.sessionLifetimeTitle')}</p>
+        <p class="mt-0.5 text-xs text-muted-foreground">{t('settings.security.freshAuthTitle')} · {t('settings.security.sessionLifetimeTitle')}</p>
       </div>
       <Button variant="ghost" size="sm" loading={sessionsLoading} onclick={loadSessions}><RefreshCw class="size-3.5" aria-hidden="true" /> {t('common.refresh')}</Button>
     </div>
@@ -510,7 +510,7 @@
                 <span class="font-medium">{shortAgent(s.userAgent)}</span>
                 {#if s.current}<Badge variant="success">{t('settings.security.currentSession')}</Badge>{/if}
               </div>
-              <p class="mt-0.5 flex flex-wrap gap-x-3 gap-y-0.5 text-[10.5px] text-muted-foreground">
+              <p class="mt-0.5 flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-muted-foreground">
                 <span>{t('settings.security.createdAt', { time: fmt(s.createdAt) })}</span>
                 <span>{t('settings.security.lastSeen', { time: fmt(s.lastSeenAt) })}</span>
                 <span>{t('settings.security.expiresAt', { time: fmt(s.expiresAt) })}</span>
@@ -530,12 +530,12 @@
     <div class="flex flex-wrap items-start justify-between gap-2">
       <div>
         <h2 class="flex items-center gap-1.5 text-sm font-semibold"><KeyRound class="size-4" aria-hidden="true" /> {t('settings.security.masterKeyTitle')}</h2>
-        <p class="mt-0.5 max-w-2xl text-[11px] leading-relaxed text-muted-foreground">{t('settings.security.masterKeyIntro')}</p>
+        <p class="mt-0.5 max-w-2xl text-xs leading-relaxed text-muted-foreground">{t('settings.security.masterKeyIntro')}</p>
       </div>
       <Button variant="outline" size="sm" onclick={openMasterKey}><RotateCw class="size-3.5" aria-hidden="true" /> {t('settings.security.masterKeyRotate')}</Button>
     </div>
     {#if mkFingerprint}
-      <p class="mt-2 rounded-md border border-success-border bg-success-bg px-2.5 py-1.5 text-[11px] text-success-fg">{t('settings.security.masterKeyRotated')} · <span class="font-mono break-all">{mkFingerprint}</span></p>
+      <p class="mt-2 rounded-md border border-success-border bg-success-bg px-2.5 py-1.5 text-xs text-success-fg">{t('settings.security.masterKeyRotated')} · <span class="font-mono break-all">{mkFingerprint}</span></p>
     {/if}
   </section>
 
@@ -544,7 +544,7 @@
     <div class="flex flex-wrap items-start justify-between gap-2">
       <div>
         <h2 class="text-sm font-semibold">{t('settings.security.recoveryTitle')}</h2>
-        <p class="mt-0.5 max-w-2xl text-[11px] leading-relaxed text-muted-foreground">{t('settings.security.recoveryIntro')}</p>
+        <p class="mt-0.5 max-w-2xl text-xs leading-relaxed text-muted-foreground">{t('settings.security.recoveryIntro')}</p>
       </div>
       <Button variant="outline" size="sm" onclick={openRenew}>{t('settings.security.renewRecovery')}</Button>
     </div>
@@ -555,7 +555,7 @@
     <div class="flex flex-wrap items-center justify-between gap-2">
       <div>
         <h2 class="text-sm font-semibold">{t('settings.security.setupDisabled')}</h2>
-        <p class="mt-0.5 text-[11px] text-muted-foreground">{t('settings.security.setupDisabledNote')}</p>
+        <p class="mt-0.5 text-xs text-muted-foreground">{t('settings.security.setupDisabledNote')}</p>
       </div>
       {#if setupStatus}
         <Badge variant={setupStatus.setupDisabled ? 'success' : 'warning'}>{setupStatus.setupDisabled ? t('common.enabled') : t('common.disabled')}</Badge>
@@ -568,7 +568,7 @@
   <!-- Export / import -->
   <section class="panel">
     <h2 class="text-sm font-semibold">{t('settings.exportImport')}</h2>
-    <p class="mt-0.5 text-[11px] text-muted-foreground">{t('settings.security.exportIntro')}</p>
+    <p class="mt-0.5 text-xs text-muted-foreground">{t('settings.security.exportIntro')}</p>
     <div class="mt-3 grid gap-3 sm:grid-cols-2">
       <div class="rounded-lg border border-border p-3">
         <h3 class="flex items-center gap-1.5 text-xs font-semibold"><Download class="size-3.5" aria-hidden="true" /> {t('settings.security.exportTitle')}</h3>
@@ -583,7 +583,7 @@
       </div>
       <div class="rounded-lg border border-border p-3">
         <h3 class="flex items-center gap-1.5 text-xs font-semibold"><Upload class="size-3.5" aria-hidden="true" /> {t('settings.security.importTitle')}</h3>
-        <p class="mt-1 text-[11px] text-muted-foreground">{t('settings.security.importIntro')}</p>
+        <p class="mt-1 text-xs text-muted-foreground">{t('settings.security.importIntro')}</p>
         <Button variant="outline" size="sm" className="mt-3" onclick={openImport}><FileJson class="size-3.5" aria-hidden="true" /> {t('settings.security.importPreview')}</Button>
       </div>
     </div>
@@ -602,7 +602,7 @@
     <label class="flex flex-col gap-1">
       <span class="label-text">{t('auth.newPassword')}</span>
       <Input type={showPw ? 'text' : 'password'} autocomplete="new-password" bind:value={newPw} invalid={Boolean(pwFieldErrors.newPassword)} aria-label={t('auth.newPassword')} />
-      {#if pwFieldErrors.newPassword}<p class="field-error">{pwFieldErrors.newPassword}</p>{:else}<p class="text-[10.5px] text-muted-foreground">{t('auth.passwordHint')}</p>{/if}
+      {#if pwFieldErrors.newPassword}<p class="field-error">{pwFieldErrors.newPassword}</p>{:else}<p class="text-xs text-muted-foreground">{t('auth.passwordHint')}</p>{/if}
     </label>
     <label class="flex flex-col gap-1">
       <span class="label-text">{t('auth.confirmNewPassword')}</span>
@@ -693,7 +693,7 @@
       <Button variant="outline" size="sm" loading={importPreviewBusy} disabled={!importDoc} onclick={previewImport}>
         <Eye class="size-3.5" aria-hidden="true" /> {importPreviewBusy ? t('settings.security.importingPreview') : t('settings.security.importPreview')}
       </Button>
-      {#if importFileName}<span class="text-[11px] text-muted-foreground">{t('settings.security.importChooseFile')}: {importFileName}</span>{/if}
+      {#if importFileName}<span class="text-xs text-muted-foreground">{t('settings.security.importChooseFile')}: {importFileName}</span>{/if}
     </div>
 
     {#if importPreview}
@@ -715,10 +715,10 @@
       {#if importNewHosts.length > 0}
         <div class="rounded-md border border-warning-border bg-warning-bg p-2.5 text-xs text-warning-fg" role="status">
           <p class="flex items-center gap-1.5 font-semibold"><TriangleAlert class="size-3.5 shrink-0" aria-hidden="true" /> {t('settings.security.importNewHosts')}</p>
-          <ul class="mt-1 flex flex-wrap gap-1">{#each importNewHosts as h (h)}<li class="rounded-full border border-warning-border bg-background/60 px-2 py-0.5 font-mono text-[11px]">{h}</li>{/each}</ul>
+          <ul class="mt-1 flex flex-wrap gap-1">{#each importNewHosts as h (h)}<li class="rounded-full border border-warning-border bg-background/60 px-2 py-0.5 font-mono text-xs">{h}</li>{/each}</ul>
         </div>
       {:else}
-        <p class="text-[11px] text-muted-foreground">{t('settings.security.importNoNewHosts')}</p>
+        <p class="text-xs text-muted-foreground">{t('settings.security.importNoNewHosts')}</p>
       {/if}
 
       {#if importChanges.length > 0}
@@ -726,7 +726,7 @@
           <summary class="cursor-pointer font-medium">{t('settings.security.importPreview')} · {importChanges.length}</summary>
           <ul class="mt-2 flex max-h-44 flex-col gap-1 overflow-y-auto">
             {#each importChanges.slice(0, 60) as c, i (c.key + i)}
-              <li class="rounded border border-border px-2 py-1 font-mono text-[10.5px] break-all">{c.key}{#if c.from !== undefined || c.to !== undefined}: <span class="text-muted-foreground">{JSON.stringify(c.from)}</span> → {JSON.stringify(c.to)}{/if}</li>
+              <li class="rounded border border-border px-2 py-1 font-mono text-xs break-all">{c.key}{#if c.from !== undefined || c.to !== undefined}: <span class="text-muted-foreground">{JSON.stringify(c.from)}</span> → {JSON.stringify(c.to)}{/if}</li>
             {/each}
           </ul>
         </details>
@@ -738,7 +738,7 @@
           <div class="flex flex-col gap-2">
             {#each unresolvedMailboxIds() as id (id)}
               <label class="grid gap-1 sm:grid-cols-[1fr_1fr] sm:items-center">
-                <span class="font-mono text-[11px] break-all">{id}</span>
+                <span class="font-mono text-xs break-all">{id}</span>
                 <Select value={mailboxMap[id] || ''} options={mailboxTargetOptions()} ariaLabel={`${t('settings.security.importMapMailbox')} ${id}`} onValueChange={(v) => { mailboxMap = { ...mailboxMap, [id]: v }; }} />
               </label>
             {/each}
@@ -750,12 +750,12 @@
         <div class="rounded-md border border-warning-border bg-warning-bg/40 p-2.5">
           <p class="mb-1.5 text-xs font-semibold text-warning-fg">{t('settings.security.importMapDestination')}</p>
           {#if destinations.length === 0}
-            <p class="text-[11px] text-muted-foreground">{t('settings.notifications.noDestinations')}</p>
+            <p class="text-xs text-muted-foreground">{t('settings.notifications.noDestinations')}</p>
           {:else}
             <div class="flex flex-col gap-2">
               {#each unresolvedDestinationIds() as id (id)}
                 <label class="grid gap-1 sm:grid-cols-[1fr_1fr] sm:items-center">
-                  <span class="font-mono text-[11px] break-all">{id}</span>
+                  <span class="font-mono text-xs break-all">{id}</span>
                   <Select value={destinationMap[id] || ''} options={destinationOptions()} ariaLabel={`${t('settings.security.importMapDestination')} ${id}`} onValueChange={(v) => { destinationMap = { ...destinationMap, [id]: v }; }} />
                 </label>
               {/each}
@@ -768,15 +768,15 @@
         <div class="banner banner-warning" role="status"><TriangleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span>{t('settings.security.importDisabledRules', { count: importRulesDisabled })}</span></div>
       {/if}
       {#if importRulesErrors.length > 0}
-        <ul class="flex flex-col gap-1 text-[11px] text-warning-fg">
+        <ul class="flex flex-col gap-1 text-xs text-warning-fg">
           {#each importRulesErrors as r, i ((r.id || '') + i)}<li>{r.name || r.id}: {r.reason}</li>{/each}
         </ul>
       {/if}
       {#if previewedKey !== currentPreviewKey}
-        <p class="text-[11px] text-warning-fg">{t('settings.security.importRePreview')}</p>
+        <p class="text-xs text-warning-fg">{t('settings.security.importRePreview')}</p>
       {/if}
       {#if previewedKey === currentPreviewKey && importValid && unresolvedMailboxIds().length + unresolvedDestinationIds().length > 0}
-        <p class="text-[11px] text-muted-foreground">{t('settings.security.importUnresolved')} · {unresolvedReason()}</p>
+        <p class="text-xs text-muted-foreground">{t('settings.security.importUnresolved')} · {unresolvedReason()}</p>
       {/if}
     {/if}
 

@@ -1,10 +1,12 @@
 package compose
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"mail/internal/domain"
 	"mail/internal/settings"
@@ -419,4 +421,338 @@ func TestUpdateDraftToPlainWithMovedAttachments(t *testing.T) {
 		t.Fatalf("plain inline err = %v", err)
 	}
 	_ = strings.TrimSpace
+}
+
+func TestMoveDraftClonesUploadsAndPreservesOtherDrafts(t *testing.T) {
+	env := newTestEnv(t)
+	env.addMailbox(t, "mb1", "me@example.org", "Me", domain.ProviderGmail)
+	env.addMailbox(t, "mb2", "other@example.org", "Other", domain.ProviderGmail)
+	ctx := context.Background()
+
+	imgData := makePNG(t, 3, 3)
+	img := uploadBytes(t, env, "mb1", imgData, "inline.png", "image/png", true)
+	attData := []byte("attachment body")
+	att := uploadBytes(t, env, "mb1", attData, "note.txt", "text/plain", false)
+	unrelated := uploadBytes(t, env, "mb1", []byte("leave me"), "other.txt", "text/plain", false)
+
+	d, err := env.svc.CreateDraft(ctx, DraftInput{
+		MailboxID:       "mb1",
+		Subject:         "Move me",
+		To:              []domain.Address{{Email: "alice@example.com"}},
+		BodyHTML:        `<p>Hello <img data-upload-id="` + img.ID + `" alt="pic"></p>`,
+		InlineUploadIDs: []string{img.ID},
+		AttachmentIDs:   []string{att.ID},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dup, err := env.svc.DuplicateDraft(ctx, d.ID, d.Version)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	moved, uploads, mapping, err := env.svc.MoveDraft(ctx, d.ID, d.Version, "mb2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if moved.ID != d.ID || moved.MailboxID != "mb2" || moved.Version != d.Version+1 || !moved.CreatedAt.Equal(d.CreatedAt) {
+		t.Fatalf("moved draft = %+v", moved)
+	}
+	newImgID := mapping[img.ID]
+	newAttID := mapping[att.ID]
+	if newImgID == "" || newImgID == img.ID || newAttID == "" || newAttID == att.ID {
+		t.Fatalf("upload mapping = %+v", mapping)
+	}
+	if len(mapping) != 2 {
+		t.Fatalf("mapping should only copy referenced uploads: %+v", mapping)
+	}
+	if !strings.Contains(moved.BodyHTML, `data-upload-id="`+newImgID+`"`) || strings.Contains(moved.BodyHTML, img.ID) {
+		t.Fatalf("body html not remapped: %s", moved.BodyHTML)
+	}
+	if len(moved.InlineUploadIDs) != 1 || moved.InlineUploadIDs[0] != newImgID {
+		t.Fatalf("inline ids = %+v", moved.InlineUploadIDs)
+	}
+	if len(moved.AttachmentIDs) != 1 || moved.AttachmentIDs[0] != newAttID {
+		t.Fatalf("attachment ids = %+v", moved.AttachmentIDs)
+	}
+	if len(uploads) != 2 {
+		t.Fatalf("moved uploads = %+v", uploads)
+	}
+	byID := make(map[string]domain.Upload, len(uploads))
+	for _, u := range uploads {
+		byID[u.ID] = u
+		if u.MailboxID != "mb2" || u.DraftID != moved.ID {
+			t.Fatalf("moved upload ownership = %+v", u)
+		}
+	}
+	newImg, ok := byID[newImgID]
+	if !ok {
+		t.Fatalf("missing cloned inline upload in %+v", uploads)
+	}
+	gotImg, err := env.svc.readUploadBytes(&newImg)
+	if err != nil || !bytes.Equal(gotImg, imgData) {
+		t.Fatalf("cloned inline bytes err=%v equal=%v", err, bytes.Equal(gotImg, imgData))
+	}
+	newAtt, ok := byID[newAttID]
+	if !ok {
+		t.Fatalf("missing cloned attachment in %+v", uploads)
+	}
+	gotAtt, err := env.svc.readUploadBytes(&newAtt)
+	if err != nil || !bytes.Equal(gotAtt, attData) {
+		t.Fatalf("cloned attachment bytes err=%v equal=%v", err, bytes.Equal(gotAtt, attData))
+	}
+
+	// Source rows stay with mb1, including the unrelated upload, and the
+	// duplicate draft keeps its original references intact.
+	for _, id := range []string{img.ID, att.ID, unrelated.ID} {
+		u, err := env.store.Uploads().GetUpload(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if u.MailboxID != "mb1" {
+			t.Fatalf("source upload %s moved to %s", id, u.MailboxID)
+		}
+	}
+	keptDup, dupUploads, err := env.svc.GetDraft(ctx, dup.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if keptDup.MailboxID != "mb1" || len(dupUploads) != 2 {
+		t.Fatalf("duplicate after move = %+v uploads=%+v", keptDup, dupUploads)
+	}
+	for _, u := range dupUploads {
+		if u.ID != img.ID && u.ID != att.ID {
+			t.Fatalf("duplicate upload references changed: %+v", dupUploads)
+		}
+	}
+
+	// Editing and sending the moved draft uses the new mailbox and its uploads.
+	updated, err := env.svc.UpdateDraft(ctx, moved.ID, moved.Version, DraftInput{
+		MailboxID:       "mb2",
+		Mode:            ModeRich,
+		Subject:         "Moved",
+		To:              []domain.Address{{Email: "alice@example.com"}},
+		BodyHTML:        moved.BodyHTML,
+		InlineUploadIDs: []string{newImgID},
+		AttachmentIDs:   []string{newAttID},
+	})
+	if err != nil {
+		t.Fatalf("update after move: %v", err)
+	}
+	p := &fakeProvider{sendFn: func(ctx context.Context, msg domain.OutgoingMessage) (domain.SendResult, error) {
+		return domain.SendResult{Status: domain.SendAccepted, ProviderMessageID: "moved_ok"}, nil
+	}}
+	env.providers.set("mb2", p)
+	attempt, err := env.svc.SendDraft(ctx, updated.ID, updated.Version, "move-send")
+	if err != nil {
+		t.Fatalf("send after move: %v", err)
+	}
+	if attempt.MailboxID != "mb2" || attempt.Status != AttemptAccepted {
+		t.Fatalf("attempt after move = %+v", attempt)
+	}
+	foundImg, foundAtt := false, false
+	for _, id := range attempt.FrozenUploadIDs {
+		if id == newImgID {
+			foundImg = true
+		}
+		if id == newAttID {
+			foundAtt = true
+		}
+		if id == img.ID || id == att.ID {
+			t.Fatalf("attempt froze old mailbox upload %s", id)
+		}
+	}
+	if !foundImg || !foundAtt {
+		t.Fatalf("attempt uploads = %+v", attempt.FrozenUploadIDs)
+	}
+	if sends := p.sends(); len(sends) != 1 || !strings.Contains(string(sends[0].msg.Raw), "other@example.org") {
+		t.Fatalf("provider did not receive the moved sender: %+v", sends)
+	}
+}
+
+func TestMoveDraftValidatesTargetVersionBudgetAndOwnership(t *testing.T) {
+	env := newTestEnv(t)
+	env.addMailbox(t, "mb1", "me@example.org", "Me", domain.ProviderGmail)
+	env.addMailbox(t, "mb2", "other@example.org", "Other", domain.ProviderGmail)
+	env.addMailbox(t, "mb3", "third@example.org", "Third", domain.ProviderGmail)
+	ctx := context.Background()
+
+	d, err := env.svc.CreateDraft(ctx, DraftInput{MailboxID: "mb1", BodyText: "plain"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := env.svc.MoveDraft(ctx, d.ID, d.Version, "mb_missing"); findFieldError(t, err, "mailboxId") == nil {
+		t.Fatalf("unknown target err = %v", err)
+	}
+	if got, _, err := env.svc.GetDraft(ctx, d.ID); err != nil || got.MailboxID != "mb1" || got.Version != 1 {
+		t.Fatalf("draft changed after unknown target: %+v err=%v", got, err)
+	}
+
+	att := uploadBytes(t, env, "mb1", []byte("data"), "data.txt", "text/plain", false)
+	d2, err := env.svc.CreateDraft(ctx, DraftInput{MailboxID: "mb1", Mode: ModePlain, BodyText: "x", AttachmentIDs: []string{att.ID}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	beforeUploads := len(env.store.uploads)
+	_, _, _, err = env.svc.MoveDraft(ctx, d2.ID, 99, "mb2")
+	var conflict *DraftConflictError
+	if !errors.As(err, &conflict) || conflict.Current == nil || conflict.Current.Version != 1 {
+		t.Fatalf("stale move err = %v", err)
+	}
+	if len(env.store.uploads) != beforeUploads {
+		t.Fatal("stale move created upload rows")
+	}
+	if got, _, _ := env.svc.GetDraft(ctx, d2.ID); got.MailboxID != "mb1" || got.Version != 1 {
+		t.Fatalf("draft changed after stale move: %+v", got)
+	}
+
+	// A target mailbox with a smaller upload budget rejects copied files.
+	big := uploadBytes(t, env, "mb1", bytes.Repeat([]byte("b"), 2*1024*1024), "big.bin", "application/octet-stream", false)
+	d3, err := env.svc.CreateDraft(ctx, DraftInput{
+		MailboxID:     "mb1",
+		Mode:          ModePlain,
+		BodyText:      "big",
+		AttachmentIDs: []string{big.ID},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	env.settings.setMailbox(t, "mb2", settings.KeyUploadBudgetMB, 1)
+	beforeUploads = len(env.store.uploads)
+	_, _, _, err = env.svc.MoveDraft(ctx, d3.ID, d3.Version, "mb2")
+	var tooLarge *TooLargeError
+	if !errors.As(err, &tooLarge) || tooLarge.LimitMB != 1 {
+		t.Fatalf("over-budget move err = %v", err)
+	}
+	if len(env.store.uploads) != beforeUploads {
+		t.Fatal("over-budget move created upload rows")
+	}
+	if got, _, _ := env.svc.GetDraft(ctx, d3.ID); got.MailboxID != "mb1" || got.Version != 1 {
+		t.Fatalf("draft changed after over-budget move: %+v", got)
+	}
+
+	// A referenced upload owned by an unrelated mailbox is never carried over.
+	foreign := uploadBytes(t, env, "mb1", []byte("foreign"), "foreign.txt", "text/plain", false)
+	d4, err := env.svc.CreateDraft(ctx, DraftInput{
+		MailboxID:     "mb1",
+		Mode:          ModePlain,
+		BodyText:      "foreign",
+		AttachmentIDs: []string{foreign.ID},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	row, err := env.store.Uploads().GetUpload(ctx, foreign.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row.MailboxID = "mb3"
+	if err := env.store.Uploads().UpdateUpload(ctx, row); err != nil {
+		t.Fatal(err)
+	}
+	beforeUploads = len(env.store.uploads)
+	_, _, _, err = env.svc.MoveDraft(ctx, d4.ID, d4.Version, "mb2")
+	var refErr *UploadRefError
+	if !errors.As(err, &refErr) || !errors.Is(err, ErrUploadNotOwned) || refErr.Field != "attachmentIds" {
+		t.Fatalf("foreign upload move err = %v", err)
+	}
+	if len(env.store.uploads) != beforeUploads {
+		t.Fatal("foreign upload move created upload rows")
+	}
+}
+
+func TestMoveDraftBlocksPendingSendAttempt(t *testing.T) {
+	env := newTestEnv(t)
+	env.addMailbox(t, "mb1", "me@example.org", "Me", domain.ProviderGmail)
+	env.addMailbox(t, "mb2", "other@example.org", "Other", domain.ProviderGmail)
+	ctx := context.Background()
+	d, err := env.svc.CreateDraft(ctx, DraftInput{MailboxID: "mb1", BodyText: "x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	attempt := &domain.SendAttempt{
+		ID:             domain.NewID("att"),
+		MailboxID:      "mb1",
+		DraftID:        d.ID,
+		DraftVersion:   d.Version,
+		IdempotencyKey: "pending-move",
+		Status:         AttemptPending,
+		CreatedAt:      env.now,
+		UpdatedAt:      env.now,
+	}
+	if err := env.store.Attempts().CreateAttempt(ctx, attempt); err != nil {
+		t.Fatal(err)
+	}
+	_, _, _, err = env.svc.MoveDraft(ctx, d.ID, d.Version, "mb2")
+	var sc *SendConflictError
+	if !errors.As(err, &sc) || sc.Code != SendConflictInProgress {
+		t.Fatalf("pending attempt move err = %v", err)
+	}
+	if got, _, _ := env.svc.GetDraft(ctx, d.ID); got.MailboxID != "mb1" || got.Version != 1 {
+		t.Fatalf("draft changed with pending attempt: %+v", got)
+	}
+}
+
+func TestMoveDraftWaitsForInFlightSend(t *testing.T) {
+	env := newTestEnv(t)
+	env.addMailbox(t, "mb1", "me@example.org", "Me", domain.ProviderGmail)
+	env.addMailbox(t, "mb2", "other@example.org", "Other", domain.ProviderGmail)
+	ctx := context.Background()
+	d, err := env.svc.CreateDraft(ctx, DraftInput{
+		MailboxID: "mb1",
+		To:        []domain.Address{{Email: "alice@example.com"}},
+		BodyText:  "hello",
+		Subject:   "Move race",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	started := make(chan struct{})
+	release := make(chan struct{})
+	p := &fakeProvider{sendFn: func(ctx context.Context, msg domain.OutgoingMessage) (domain.SendResult, error) {
+		close(started)
+		<-release
+		return domain.SendResult{Status: domain.SendAccepted, ProviderMessageID: "move_race"}, nil
+	}}
+	env.providers.set("mb1", p)
+	sendDone := make(chan error, 1)
+	go func() {
+		_, err := env.svc.SendDraft(ctx, d.ID, d.Version, "move-race-send")
+		sendDone <- err
+	}()
+	select {
+	case <-started:
+	case err := <-sendDone:
+		t.Fatalf("send ended before dispatch: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("send did not reach provider")
+	}
+	moveDone := make(chan error, 1)
+	go func() {
+		_, _, _, err := env.svc.MoveDraft(ctx, d.ID, d.Version, "mb2")
+		moveDone <- err
+	}()
+	select {
+	case err := <-moveDone:
+		close(release)
+		<-sendDone
+		t.Fatalf("MoveDraft finished while send was in flight: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(release)
+	if err := <-sendDone; err != nil {
+		t.Fatalf("SendDraft: %v", err)
+	}
+	err = <-moveDone
+	var conflict *DraftConflictError
+	if !errors.As(err, &conflict) {
+		t.Fatalf("MoveDraft after send err = %v, want draft conflict", err)
+	}
+	got, _, err := env.svc.GetDraft(ctx, d.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.MailboxID != "mb1" || got.Status != StatusSent {
+		t.Fatalf("draft after racing move = %+v", got)
+	}
 }

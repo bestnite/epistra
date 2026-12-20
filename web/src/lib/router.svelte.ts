@@ -7,6 +7,8 @@ export interface RouteState {
   href: string;
 }
 
+export type PopStateGuard = (from: RouteState, to: RouteState) => boolean;
+
 function parseLocation(): RouteState {
   const path = window.location.pathname || '/';
   const query = new URLSearchParams(window.location.search);
@@ -16,17 +18,35 @@ function parseLocation(): RouteState {
 class Router {
   route = $state<RouteState>(parseLocation());
   private started = false;
+  private popStateGuard: PopStateGuard | null = null;
 
   start(): void {
     if (this.started) return;
     this.started = true;
-    window.addEventListener('popstate', () => {
-      this.route = parseLocation();
-    });
-    window.addEventListener('hashchange', () => {
-      this.route = parseLocation();
-    });
+    window.addEventListener('popstate', this.handleLocationChange);
+    window.addEventListener('hashchange', this.handleLocationChange);
   }
+
+  // Runtime components can veto a browser history navigation. The router
+  // restores the still-rendered URL and leaves the route untouched so a page
+  // can present its own dialog before deciding whether to navigate.
+  setPopStateGuard(guard: PopStateGuard): () => void {
+    this.popStateGuard = guard;
+    return () => {
+      if (this.popStateGuard === guard) this.popStateGuard = null;
+    };
+  }
+
+  private handleLocationChange = (): void => {
+    const from = this.route;
+    const to = parseLocation();
+    if (to.href === from.href) return;
+    if (this.popStateGuard && !this.popStateGuard(from, to)) {
+      window.history.pushState({}, '', this.route.href);
+      return;
+    }
+    this.route = to;
+  };
 
   navigate(to: string, opts: { replace?: boolean } = {}): void {
     let target = to;

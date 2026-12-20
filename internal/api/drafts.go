@@ -207,6 +207,57 @@ func (s *Server) handleDraftDuplicate(ctx context.Context, in *wrDraftDuplicateI
 	return out, nil
 }
 
+// --- POST /api/drafts/{id}/move ---
+
+type wrDraftMoveBody struct {
+	ExpectedVersion int64  `json:"expectedVersion"`
+	MailboxID       string `json:"mailboxId"`
+}
+
+type wrDraftMoveInput struct {
+	Session string `cookie:"mail_session"`
+	CSRF    string `header:"X-CSRF-Token"`
+	ID      string `path:"id"`
+	Body    wrDraftMoveBody
+}
+
+type wrDraftMoveOutput struct {
+	Body struct {
+		Draft       domain.Draft      `json:"draft"`
+		Uploads     []domain.Upload   `json:"uploads"`
+		UploadIDMap map[string]string `json:"uploadIdMap,omitempty"`
+	}
+}
+
+func (s *Server) handleDraftMove(ctx context.Context, in *wrDraftMoveInput) (*wrDraftMoveOutput, error) {
+	_, core, err := s.authWeb(ctx, in.Session, in.CSRF, true)
+	if err != nil {
+		return nil, err
+	}
+	if err := wrRequireCompose(core); err != nil {
+		return nil, err
+	}
+	d, uploads, uploadIDMap, err := core.Compose.MoveDraft(ctx, in.ID, in.Body.ExpectedVersion, in.Body.MailboxID)
+	if err != nil {
+		return nil, MapError(err)
+	}
+	nd := wrNormalizeDraft(d)
+	if nd == nil {
+		return nil, APIError(http.StatusInternalServerError, "internal_error", "internal server error")
+	}
+	out := &wrDraftMoveOutput{}
+	out.Body.Draft = *nd
+	if uploads == nil {
+		out.Body.Uploads = []domain.Upload{}
+	} else {
+		out.Body.Uploads = uploads
+	}
+	if len(uploadIDMap) > 0 {
+		out.Body.UploadIDMap = uploadIDMap
+	}
+	return out, nil
+}
+
 // --- POST /api/drafts/{id}/convert-preview ---
 
 type wrDraftConvertBody struct {
@@ -336,6 +387,15 @@ func init() {
 			Tags:        []string{"compose"},
 			Errors:      []int{400, 401, 403, 404, 409, 413, 422, 503},
 		}), s.handleDraftDuplicate)
+
+		huma.Register(api, WithJSONBodyLimit(huma.Operation{
+			OperationID: "compose-drafts-move",
+			Method:      http.MethodPost,
+			Path:        "/api/drafts/{id}/move",
+			Summary:     "Move a draft to another sending mailbox",
+			Tags:        []string{"compose"},
+			Errors:      []int{400, 401, 403, 404, 409, 413, 422, 503},
+		}), s.handleDraftMove)
 
 		huma.Register(api, WithJSONBodyLimit(huma.Operation{
 			OperationID: "compose-drafts-convert-preview",

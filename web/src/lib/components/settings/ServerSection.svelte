@@ -360,11 +360,11 @@
         <h2 class="flex items-center gap-2 text-base font-semibold"><Clock class="size-4" aria-hidden="true" /> {t('settings.server.reconnectTitle')}</h2>
         <p class="mt-2 text-xs leading-relaxed text-muted-foreground">{t('settings.server.reconnectBody', { url: reconnect.target })}</p>
         <div class="mt-3 rounded-lg border border-border bg-muted/30 p-3 text-center">
-          <p class="text-[11px] text-muted-foreground">{t('settings.server.reconnectCountdown', { seconds: reconnect.remaining })}</p>
+          <p class="text-xs text-muted-foreground">{t('settings.server.reconnectCountdown', { seconds: reconnect.remaining })}</p>
           <p class="mt-1 font-mono text-2xl font-semibold tabular-nums">{reconnect.remaining}s</p>
-          <p class="mt-1 text-[11px] text-muted-foreground">{t('settings.server.fallbackNote')}</p>
+          <p class="mt-1 text-xs text-muted-foreground">{t('settings.server.fallbackNote')}</p>
         </div>
-        <p class="mt-2 break-all rounded-md border border-border bg-muted/20 px-2 py-1.5 font-mono text-[10.5px]">{reconnect.target}</p>
+        <p class="mt-2 break-all rounded-md border border-border bg-muted/20 px-2 py-1.5 font-mono text-xs">{reconnect.target}</p>
         <div class="mt-3 flex flex-wrap justify-end gap-2">
           <Button variant="outline" loading={listenerConfirmBusy} onclick={confirmListenerFromCurrent}>{t('settings.server.confirmNewAddress')}</Button>
           <Button variant="primary" onclick={openNewListener}><ArrowRight class="size-4" aria-hidden="true" /> {t('settings.server.openNewAddress')}</Button>
@@ -394,7 +394,7 @@
       <div class="flex flex-wrap items-start justify-between gap-2">
         <div>
           <h2 class="flex items-center gap-1.5 text-sm font-semibold"><Server class="size-4" aria-hidden="true" /> {t('settings.server.listenerTitle')}</h2>
-          <p class="mt-0.5 text-[11px] text-muted-foreground">{t('settings.server.listenerUnchanged')}</p>
+          <p class="mt-0.5 text-xs text-muted-foreground">{t('settings.server.listenerUnchanged')}</p>
         </div>
         <Badge variant="outline" className="font-mono">{instance.listener?.host}:{instance.listener?.port}</Badge>
       </div>
@@ -416,7 +416,7 @@
         </div>
       {/if}
       <div class="mt-3 flex flex-wrap items-center justify-between gap-2">
-        <p class="text-[10.5px] text-muted-foreground">{t('settings.server.fallbackNote')}</p>
+        <p class="text-xs text-muted-foreground">{t('settings.server.fallbackNote')}</p>
         <div class="flex flex-wrap gap-2">
           <Button variant="outline" size="sm" loading={listenerTestBusy} disabled={listenerApplying} onclick={testListener}>
             {#if !listenerTestBusy}<Play class="size-3.5" aria-hidden="true" />{/if}
@@ -432,7 +432,7 @@
     <!-- Public URL and callbacks -->
     <section class="panel">
       <h2 class="flex items-center gap-1.5 text-sm font-semibold"><Globe class="size-4" aria-hidden="true" /> {t('settings.server.publicUrl')}</h2>
-      <p class="mt-0.5 text-[11px] text-muted-foreground">{t('settings.server.publicUrlHint')}</p>
+      <p class="mt-0.5 text-xs text-muted-foreground">{t('settings.server.publicUrlHint')}</p>
       {#if publicError}<div class="banner banner-destructive mt-2" role="alert"><CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span>{publicError}</span></div>{/if}
       <div class="mt-3 flex flex-wrap items-end gap-2">
         <label class="flex min-w-[14rem] flex-1 flex-col gap-1">
@@ -442,15 +442,15 @@
         <Button variant="primary" loading={publicSaving} onclick={savePublicUrl}>{t('settings.server.savePublicUrl')}</Button>
       </div>
       {#if publicSavedAt}
-        <p class="mt-2 flex items-center gap-1.5 text-[11px] text-warning-fg"><TriangleAlert class="size-3.5" aria-hidden="true" /> {t('settings.server.callbackChanged')}</p>
+        <p class="mt-2 flex items-center gap-1.5 text-xs text-warning-fg"><TriangleAlert class="size-3.5" aria-hidden="true" /> {t('settings.server.callbackChanged')}</p>
       {/if}
       <div class="mt-3 rounded-lg border border-border bg-muted/20 p-3">
         <h3 class="flex items-center gap-1.5 text-xs font-semibold"><Link2 class="size-3.5" aria-hidden="true" /> {t('settings.server.callbackPreview')}</h3>
         <div class="mt-2 flex flex-col gap-2">
           {#each [{ key: 'gmail' as const, label: t('settings.server.callbackGmail') }, { key: 'graph' as const, label: t('settings.server.callbackGraph') }] as item (item.key)}
             <div class="flex flex-wrap items-center gap-2">
-              <span class="w-24 shrink-0 text-[11px] font-medium text-muted-foreground">{item.label}</span>
-              <code class="min-w-0 flex-1 break-all rounded border border-border bg-background px-2 py-1 font-mono text-[10.5px]">{instance.callbacks?.[item.key] || '—'}</code>
+              <span class="w-24 shrink-0 text-xs font-medium text-muted-foreground">{item.label}</span>
+              <code class="min-w-0 flex-1 break-all rounded border border-border bg-background px-2 py-1 font-mono text-xs">{instance.callbacks?.[item.key] || '—'}</code>
               <IconButton label={t('common.copy')} size="sm" disabled={!instance.callbacks?.[item.key]} onclick={() => copyCallback(item.key)}>
                 {#if copiedKey === item.key}<Check class="size-3.5 text-success-fg" aria-hidden="true" />{:else}<Copy class="size-3.5" aria-hidden="true" />{/if}
               </IconButton>
@@ -463,20 +463,20 @@
     <!-- Private allowlist -->
     <section class="panel">
       <h2 class="flex items-center gap-1.5 text-sm font-semibold"><Network class="size-4" aria-hidden="true" /> {t('settings.server.allowlistTitle')}</h2>
-      <p class="mt-0.5 text-[11px] text-muted-foreground">{t('settings.server.allowlistIntro')}</p>
+      <p class="mt-0.5 text-xs text-muted-foreground">{t('settings.server.allowlistIntro')}</p>
       {#if allowError}<div class="banner banner-destructive mt-2" role="alert"><CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span>{allowError}</span></div>{/if}
       {#if allowlist.length === 0}
         <p class="mt-3 rounded-md border border-dashed border-border p-4 text-center text-xs text-muted-foreground">{t('settings.server.allowlistEmpty')}</p>
       {:else}
         <div class="mt-3 overflow-hidden rounded-lg border border-border">
-          <div class="grid grid-cols-[6rem_1fr_4.5rem_2.5rem] gap-2 border-b border-border bg-muted/30 px-2.5 py-1.5 text-[10.5px] font-semibold uppercase tracking-wide text-muted-foreground">
+          <div class="grid grid-cols-[6rem_1fr_4.5rem_2.5rem] gap-2 border-b border-border bg-muted/30 px-2.5 py-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
             <span>{t('settings.server.allowlistService')}</span><span>{t('settings.server.allowlistHost')}</span><span>{t('settings.server.allowlistPort')}</span><span aria-hidden="true"></span>
           </div>
           {#each allowlist as entry, i (entry.service + entry.host + entry.port + i)}
             <div class="grid grid-cols-[6rem_1fr_4.5rem_2.5rem] items-center gap-2 border-b border-border px-2.5 py-2 text-xs last:border-b-0">
               <Badge variant="outline" className="w-fit">{serviceLabel(entry.service)}</Badge>
-              <span class="min-w-0 truncate font-mono text-[11px]">{entry.host}</span>
-              <span class="font-mono text-[11px] tabular-nums">{entry.port}</span>
+              <span class="min-w-0 truncate font-mono text-xs">{entry.host}</span>
+              <span class="font-mono text-xs tabular-nums">{entry.port}</span>
               <IconButton label={t('settings.server.allowlistRemove')} size="sm" onclick={() => removeAllowEntry(i)}><Trash2 class="size-3.5" aria-hidden="true" /></IconButton>
             </div>
           {/each}
@@ -498,7 +498,7 @@
         <Button variant="outline" size="sm" type="submit" className="self-end"><Plus class="size-3.5" aria-hidden="true" /> {t('settings.server.allowlistAdd')}</Button>
       </form>
       <div class="mt-3 flex flex-wrap items-center justify-end gap-2 border-t border-border pt-3">
-        {#if allowSaved}<span class="mr-auto text-[11px] text-success-fg">{t('settings.server.allowlistSaved')}</span>{/if}
+        {#if allowSaved}<span class="mr-auto text-xs text-success-fg">{t('settings.server.allowlistSaved')}</span>{/if}
         <Button variant="primary" size="sm" loading={allowBusy} onclick={saveAllowlist}>{t('common.save')}</Button>
       </div>
     </section>
@@ -506,7 +506,7 @@
     <!-- Data dir -->
     <section class="panel">
       <h2 class="flex items-center gap-1.5 text-sm font-semibold"><FolderInput class="size-4" aria-hidden="true" /> {t('settings.server.dataDirTitle')}</h2>
-      <p class="mt-0.5 text-[11px] text-muted-foreground">{t('settings.server.dataDirHint')}</p>
+      <p class="mt-0.5 text-xs text-muted-foreground">{t('settings.server.dataDirHint')}</p>
       {#if !workersPaused}
         <div class="banner banner-warning mt-2" role="status">
           <Pause class="mt-0.5 size-4 shrink-0" aria-hidden="true" />

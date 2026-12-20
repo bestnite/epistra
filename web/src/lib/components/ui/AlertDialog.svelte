@@ -36,13 +36,13 @@
     <AlertDialog.Overlay class="dialog-overlay" />
     <AlertDialog.Content class="dialog-content max-w-[30rem] animate-in">
       <div class="px-4 pt-4 pb-2">
-        <AlertDialog.Title class="text-[15px] font-semibold leading-5 tracking-tight">{title}</AlertDialog.Title>
-        <AlertDialog.Description class={cn('mt-1.5 text-[13px] leading-relaxed text-muted-foreground', !description && 'sr-only')}>
+        <AlertDialog.Title class="text-base font-semibold leading-5 tracking-tight">{title}</AlertDialog.Title>
+        <AlertDialog.Description class={cn('mt-1.5 text-sm leading-relaxed text-muted-foreground', !description && 'sr-only')}>
           {description || title}
         </AlertDialog.Description>
       </div>
       {#if children}
-        <div class="px-4 pb-3 text-[13px] leading-relaxed">
+        <div class="px-4 pb-3 text-sm leading-relaxed">
           {@render children()}
         </div>
       {/if}

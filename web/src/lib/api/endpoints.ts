@@ -6,6 +6,7 @@ import type {
   Destination,
   DestinationInput,
   Draft,
+  DraftMoveResult,
   Folder,
   ImportPreview,
   InstanceResponse,
@@ -192,7 +193,29 @@ export const api = {
       unread?: boolean;
       flagged?: boolean;
       limit?: number;
-    }) => GET<{ messages: MessageRow[]; total?: number }>('/api/search/local', query),
+      cursor?: { beforeTime: string; beforeId: string };
+    }) =>
+      GET<{
+        messages: MessageRow[];
+        nextCursor?: { beforeTime: string; beforeId: string };
+        total?: number;
+      }>('/api/search/local', {
+        q: query.q,
+        mailboxId: query.mailboxId,
+        folderId: query.folderId,
+        from: query.from,
+        to: query.to,
+        subject: query.subject,
+        since: query.since,
+        before: query.before,
+        unread: query.unread,
+        flagged: query.flagged,
+        limit: query.limit,
+        // The backend accepts either an opaque cursor or beforeTime/beforeId.
+        // Forward the structured cursor as the individual query fields.
+        beforeTime: query.cursor?.beforeTime,
+        beforeId: query.cursor?.beforeId
+      }),
     providers: (input: ProviderSearchRequest) => POST<ProviderSearchResponse>('/api/search/providers', input)
   },
   unsubscribe: {
@@ -213,6 +236,8 @@ export const api = {
     get: (id: string) => GET<{ draft: Draft; uploads: Upload[] }>(`/api/drafts/${enc(id)}`),
     update: (id: string, input: DraftUpdateInput) => PUT<Draft>(`/api/drafts/${enc(id)}`, input),
     duplicate: (id: string, expectedVersion?: number) => POST<{ draft: Draft }>(`/api/drafts/${enc(id)}/duplicate`, { expectedVersion }),
+    move: (id: string, input: { expectedVersion: number; mailboxId: string }) =>
+      POST<DraftMoveResult>(`/api/drafts/${enc(id)}/move`, input),
     remove: (id: string) => DELETE<{ ok: boolean }>(`/api/drafts/${enc(id)}`),
     convertPreview: (id: string, to: 'plain' | 'rich') => POST<ConvertPreview>(`/api/drafts/${enc(id)}/convert-preview`, { to }),
     send: (id: string, expectedVersion: number, idempotencyKey: string) =>

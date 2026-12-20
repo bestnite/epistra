@@ -7,9 +7,50 @@ import (
 	"fmt"
 	"net/mail"
 	"strings"
+	"sync"
 
 	"mail/internal/domain"
 )
+
+// revisionLock serializes send and retry operations for one draft revision
+// within this service instance. The service is designed as a single instance.
+type revisionLock struct {
+	mu   sync.Mutex
+	refs int
+}
+
+var revisionLocks = struct {
+	sync.Mutex
+	m map[string]*revisionLock
+}{m: make(map[string]*revisionLock)}
+
+// lockDraftRevision blocks until no other send or retry for the same
+// draft revision is in flight, then returns the unlock function. Locks are
+// scoped per service, draft and revision so unrelated drafts never contend.
+func lockDraftRevision(s *Service, draftID string, version int64) func() {
+	if draftID == "" {
+		return func() {}
+	}
+	key := fmt.Sprintf("%p|%s|%d", s, draftID, version)
+	revisionLocks.Lock()
+	l := revisionLocks.m[key]
+	if l == nil {
+		l = &revisionLock{}
+		revisionLocks.m[key] = l
+	}
+	l.refs++
+	revisionLocks.Unlock()
+	l.mu.Lock()
+	return func() {
+		l.mu.Unlock()
+		revisionLocks.Lock()
+		l.refs--
+		if l.refs == 0 {
+			delete(revisionLocks.m, key)
+		}
+		revisionLocks.Unlock()
+	}
+}
 
 // GetAttempt returns one frozen send attempt.
 func (s *Service) GetAttempt(ctx context.Context, id string) (*domain.SendAttempt, error) {
@@ -74,6 +115,12 @@ func (s *Service) SendDraft(ctx context.Context, draftID string, expectedVersion
 	if draftID == "" {
 		return nil, fmt.Errorf("draft: %w", domain.ErrNotFound)
 	}
+
+	// Hold the revision lock across the existence checks, attempt insertion
+	// and provider dispatch so concurrent sends of the same revision cannot
+	// both observe a sendable state and deliver twice.
+	unlock := lockDraftRevision(s, draftID, expectedVersion)
+	defer unlock()
 
 	// Idempotent replay is checked before draft state so a repeated request
 	// still returns its attempt after the draft was sent or discarded.
@@ -196,6 +243,21 @@ func (s *Service) RetryAttempt(ctx context.Context, attemptID, idempotencyKey st
 		return nil, err
 	}
 
+	// Retries share the per-revision lock with SendDraft. The attempt is
+	// re-read after acquiring it so a concurrent retry that already finished
+	// is observed with its terminal state instead of the stale snapshot.
+	if orig.DraftID != "" {
+		unlock := lockDraftRevision(s, orig.DraftID, orig.DraftVersion)
+		defer unlock()
+		orig, err = s.store.Attempts().GetAttempt(ctx, orig.ID)
+		if err != nil {
+			if errors.Is(err, domain.ErrNotFound) {
+				return nil, fmt.Errorf("attempt: %w", domain.ErrNotFound)
+			}
+			return nil, err
+		}
+	}
+
 	if existing, gerr := s.store.Attempts().GetAttemptByIdempotencyKey(ctx, orig.DraftID, idempotencyKey); gerr == nil && existing != nil {
 		if existing.RetryOf == orig.ID {
 			return existing, nil
@@ -262,6 +324,26 @@ func (s *Service) RetryAttempt(ctx context.Context, attemptID, idempotencyKey st
 			return nil, &SendConflictError{Code: SendConflictInProgress, Attempt: pending, Detail: "a send attempt for this revision is pending"}
 		} else if perr != nil && !errors.Is(perr, domain.ErrNotFound) {
 			return nil, perr
+		}
+		// A concurrent retry of the same revision may have completed while
+		// this request waited for the revision lock. Its accepted, partial or
+		// unknown outcome means delivery was already (possibly) attempted;
+		// retrying this older attempt again could deliver duplicates.
+		siblings, lerr := s.store.Attempts().ListAttempts(ctx, domain.AttemptQuery{DraftID: orig.DraftID, Limit: 1000})
+		if lerr != nil {
+			return nil, lerr
+		}
+		for i := range siblings {
+			a := siblings[i]
+			if a.ID == orig.ID || a.DraftVersion != orig.DraftVersion {
+				continue
+			}
+			switch a.Status {
+			case AttemptAccepted:
+				return nil, &SendConflictError{Code: SendConflictAttemptAccepted, Attempt: &a, Detail: "a later attempt for this revision was accepted"}
+			case AttemptPartial, AttemptUnknown:
+				return nil, &SendConflictError{Code: SendConflictRevisionAlreadyAttempted, Attempt: &a, Detail: "this revision already has a later attempt; retry the latest attempt"}
+			}
 		}
 	}
 	mb, err := s.lookupMailbox(ctx, orig.MailboxID)

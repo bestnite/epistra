@@ -361,14 +361,14 @@
     <div class="flex flex-wrap items-start justify-between gap-2">
       <div>
         <h2 class="text-sm font-semibold">{t('settings.notifications.destinationsTitle')}</h2>
-        <p class="mt-0.5 text-[11px] text-muted-foreground">{t('settings.notifications.intro')}</p>
+        <p class="mt-0.5 text-xs text-muted-foreground">{t('settings.notifications.intro')}</p>
       </div>
       <div class="flex items-center gap-1.5">
         <Button variant="ghost" size="sm" loading={loading} onclick={() => loadDestinations(false)}><RefreshCw class="size-3.5" aria-hidden="true" /> {t('common.refresh')}</Button>
         <Button variant="primary" size="sm" onclick={openCreate}><Plus class="size-3.5" aria-hidden="true" /> {t('settings.notifications.addDestination')}</Button>
       </div>
     </div>
-    <p class="mt-2 text-[11px] leading-relaxed text-muted-foreground">{t('settings.notifications.testNote')} {t('settings.notifications.freshAuthHint')}</p>
+    <p class="mt-2 text-xs leading-relaxed text-muted-foreground">{t('settings.notifications.testNote')} {t('settings.notifications.freshAuthHint')}</p>
 
     {#if loadError}
       <div class="banner banner-destructive mt-3" role="alert"><CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span class="flex-1">{loadError}</span><Button variant="outline" size="sm" onclick={() => loadDestinations(false)}>{t('common.retry')}</Button></div>
@@ -390,13 +390,13 @@
               <div class="flex size-8 shrink-0 items-center justify-center rounded-md bg-muted"><KIcon class="size-4 text-muted-foreground" aria-hidden="true" /></div>
               <div class="min-w-0 flex-1">
                 <div class="flex flex-wrap items-center gap-1.5">
-                  <h3 class="truncate text-[13px] font-semibold">{d.name}</h3>
+                  <h3 class="truncate text-sm font-semibold">{d.name}</h3>
                   <Badge variant="outline">{d.kind === 'ntfy' ? t('settings.notifications.kindNtfy') : t('settings.notifications.kindWebhook')}</Badge>
                   <Badge variant={d.enabled ? 'success' : 'secondary'}>{d.enabled ? t('settings.notifications.enabledBadge') : t('settings.notifications.disabledBadge')}</Badge>
                   <Badge variant="outline">{t('settings.notifications.privacyMax')}: {privacyLabel(d.privacyMax)}</Badge>
                   {#if d.kind === 'ntfy'}<Badge variant="outline">{t('settings.notifications.priority')}: {d.priority ?? 3}</Badge>{/if}
                 </div>
-                <p class="mt-1 break-all text-[11px] text-muted-foreground">
+                <p class="mt-1 break-all text-xs text-muted-foreground">
                   {#if d.kind === 'ntfy'}
                     {t('settings.notifications.topic')}: <span class="font-mono">{d.topic || '—'}</span>
                     {#if d.endpointHost} · {d.endpointHost}{/if}
@@ -406,7 +406,7 @@
                   {#if d.clickLink} · {t('settings.notifications.clickLink')}{/if}
                   {#if d.titleFormat} · {t('settings.notifications.titleFormat')}: <span class="font-mono">{d.titleFormat}</span>{/if}
                 </p>
-                <div class="mt-1 flex flex-wrap items-center gap-1.5 text-[11px]">
+                <div class="mt-1 flex flex-wrap items-center gap-1.5 text-xs">
                   {#if d.kind === 'ntfy'}
                     {#if d.hasToken}<Badge variant="success">{t('settings.notifications.secretConfigured')}</Badge>{:else}<Badge variant="outline">{t('settings.notifications.secretNotConfigured')}</Badge>{/if}
                   {:else}
@@ -430,7 +430,7 @@
               </div>
             </div>
             {#if tr && tr.message}
-              <p class={cn('mt-2 flex items-start gap-1.5 rounded-md border px-2 py-1.5 text-[11px]', tr.ok ? 'border-success-border bg-success-bg text-success-fg' : 'border-destructive/40 bg-destructive/5 text-destructive')} role={tr.ok ? 'status' : 'alert'}>
+              <p class={cn('mt-2 flex items-start gap-1.5 rounded-md border px-2 py-1.5 text-xs', tr.ok ? 'border-success-border bg-success-bg text-success-fg' : 'border-destructive/40 bg-destructive/5 text-destructive')} role={tr.ok ? 'status' : 'alert'}>
                 {#if tr.ok}<CheckCircle2 class="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />{:else}<CircleAlert class="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />{/if}
                 <span>{tr.message}</span>
               </p>
@@ -445,7 +445,7 @@
       <div class="flex flex-wrap items-start justify-between gap-2">
         <div>
           <h3 class="text-xs font-semibold">{t('settings.notifications.fallbackTitle')}</h3>
-          <p class="mt-0.5 text-[11px] text-muted-foreground">{t('settings.notifications.fallbackHint')}</p>
+          <p class="mt-0.5 text-xs text-muted-foreground">{t('settings.notifications.fallbackHint')}</p>
         </div>
         {#if fallbackHasOverride}
           <Badge variant="primary">{t('settings.overridden')}</Badge>
@@ -460,7 +460,7 @@
             <label class={cn('flex items-center gap-2 rounded-md border px-2.5 py-1.5 text-xs', fallbackSelection.includes(d.id) ? 'border-primary/50 bg-accent' : 'border-border')}>
               <Checkbox checked={fallbackSelection.includes(d.id)} ariaLabel={d.name} onCheckedChange={(v) => toggleFallback(d.id, v)} />
               <span class="font-medium">{d.name}</span>
-              <span class="text-[10.5px] text-muted-foreground">{d.kind}</span>
+              <span class="text-xs text-muted-foreground">{d.kind}</span>
             </label>
           {/each}
         </div>
@@ -497,7 +497,7 @@
       <label class="flex flex-col gap-1">
         <span class="label-text">{t('settings.notifications.privacyMax')}</span>
         <Select value={form.privacyMax} options={privacyOptions} ariaLabel={t('settings.notifications.privacyMax')} onValueChange={(v) => { form.privacyMax = v; }} />
-        <span class="text-[10.5px] text-muted-foreground">{t('settings.notifications.privacyMaxHint')}</span>
+        <span class="text-xs text-muted-foreground">{t('settings.notifications.privacyMaxHint')}</span>
       </label>
       <div class="flex flex-col gap-1">
         <span class="label-text">{t('settings.notifications.enabled')}</span>
@@ -517,31 +517,31 @@
         <label class="flex flex-col gap-1">
           <span class="label-text">{t('settings.notifications.endpoint')}</span>
           <Input id="field-ntfy-endpoint" bind:value={form.endpoint} invalid={Boolean(fieldErrors.endpoint)} placeholder={editingId ? t('settings.notifications.endpointKeep') : 'https://ntfy.sh'} aria-label={t('settings.notifications.endpoint')} />
-          <span class="text-[10.5px] text-muted-foreground">{editingId ? t('settings.notifications.endpointKeep') : t('settings.notifications.endpointNtfy')}</span>
+          <span class="text-xs text-muted-foreground">{editingId ? t('settings.notifications.endpointKeep') : t('settings.notifications.endpointNtfy')}</span>
           {#if fieldErrors.endpoint}<span class="field-error">{fieldErrors.endpoint}</span>{/if}
         </label>
         <label class="flex flex-col gap-1">
           <span class="label-text">{t('settings.notifications.token')}</span>
           <Input type="password" autocomplete="new-password" value={form.token} placeholder={editingDest?.hasToken ? t('settings.notifications.secretKeep') : t('common.optional')} aria-label={t('settings.notifications.token')} oninput={(e) => { form.token = e.currentTarget.value; }} />
-          {#if editingDest?.hasToken}<span class="text-[10.5px] text-muted-foreground">{t('settings.notifications.secretConfigured')} · {t('settings.notifications.secretReplace')}</span>{/if}
+          {#if editingDest?.hasToken}<span class="text-xs text-muted-foreground">{t('settings.notifications.secretConfigured')} · {t('settings.notifications.secretReplace')}</span>{/if}
         </label>
         <label class="flex flex-col gap-1">
           <span class="label-text">{t('settings.notifications.priority')}</span>
           <Select value={String(form.priority)} options={priorityOptions} ariaLabel={t('settings.notifications.priority')} onValueChange={(v) => { form.priority = Number(v) || 3; }} />
-          <span class="text-[10.5px] text-muted-foreground">{t('settings.notifications.ntfyWarning')}</span>
+          <span class="text-xs text-muted-foreground">{t('settings.notifications.ntfyWarning')}</span>
         </label>
       </div>
     {:else}
       <label class="flex flex-col gap-1">
         <span class="label-text">{t('settings.notifications.endpoint')}</span>
         <Input id="field-endpoint" bind:value={form.endpoint} invalid={Boolean(fieldErrors.endpoint)} placeholder={editingId ? t('settings.notifications.endpointKeep') : 'https://example.com/hook'} aria-label={t('settings.notifications.endpoint')} />
-        <span class="text-[10.5px] text-muted-foreground">{editingId ? t('settings.notifications.endpointKeep') : t('settings.notifications.endpointWebhook')}</span>
+        <span class="text-xs text-muted-foreground">{editingId ? t('settings.notifications.endpointKeep') : t('settings.notifications.endpointWebhook')}</span>
       </label>
       <div class="grid gap-3 sm:grid-cols-2">
         <label class="flex flex-col gap-1">
           <span class="label-text">{t('settings.notifications.webhookSecret')}</span>
           <Input type="password" autocomplete="new-password" value={form.secret} placeholder={editingDest?.hasSecret ? t('settings.notifications.secretKeep') : t('common.optional')} aria-label={t('settings.notifications.webhookSecret')} oninput={(e) => { form.secret = e.currentTarget.value; }} />
-          {#if editingDest?.hasSecret}<span class="text-[10.5px] text-muted-foreground">{t('settings.notifications.secretConfigured')} · {t('settings.notifications.secretReplace')}</span>{/if}
+          {#if editingDest?.hasSecret}<span class="text-xs text-muted-foreground">{t('settings.notifications.secretConfigured')} · {t('settings.notifications.secretReplace')}</span>{/if}
         </label>
         <label class="flex flex-col gap-1">
           <span class="label-text">{t('settings.notifications.secretHeader')}</span>
@@ -557,7 +557,7 @@
       <label class="flex flex-col gap-1">
         <span class="label-text">{t('settings.notifications.titleFormat')}</span>
         <Input bind:value={form.titleFormat} placeholder={"{sender} · {subject}"} aria-label={t('settings.notifications.titleFormat')} />
-        <span class="text-[10.5px] text-muted-foreground">{t('settings.notifications.disclosure.description')}</span>
+        <span class="text-xs text-muted-foreground">{t('settings.notifications.disclosure.description')}</span>
       </label>
       <label class="flex items-center gap-2 self-end pb-1 text-xs">
         <Checkbox checked={form.clickLink} onCheckedChange={(v) => { form.clickLink = v; }} ariaLabel={t('settings.notifications.clickLink')} />

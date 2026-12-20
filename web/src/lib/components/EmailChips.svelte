@@ -107,7 +107,7 @@
     {/each}
     <input
       {id}
-      class="min-w-[8rem] flex-1 bg-transparent px-1 py-0.5 text-[13px] outline-none placeholder:text-muted-foreground"
+      class="min-w-[8rem] flex-1 bg-transparent px-1 py-0.5 text-sm outline-none placeholder:text-muted-foreground"
       value={text}
       {placeholder}
       aria-label={ariaLabel || placeholder}

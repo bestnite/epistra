@@ -22,6 +22,8 @@
 
   type Filter = 'all' | 'unread' | 'flagged';
   type BatchOp = 'read' | 'unread' | 'flag' | 'unflag' | 'archive' | 'trash';
+  // Upper bound on provider pages scanned in one "load older" action while a filter matches nothing.
+  const OLDER_SCAN_PAGE_CAP = 10;
 
   let mailboxes = $state<MailboxView[]>([]);
   let status = $state<StatusResponse | null>(null);
@@ -35,6 +37,7 @@
   let olderDone = $state(false);
   let olderError = $state('');
   let olderToken: string | undefined = undefined;
+  let olderSeq = 0;
   let mailboxesLoading = $state(true);
   let refreshing = $state(false);
 
@@ -103,6 +106,12 @@
   function folderDisplayName(f: Folder): string {
     if (f.role && ['inbox', 'sent', 'drafts', 'trash', 'junk', 'archive'].includes(f.role)) return folderRoleLabel(f.role);
     return f.name;
+  }
+
+  function matchesFilter(m: MessageRow, f: Filter): boolean {
+    if (f === 'unread') return m.unread;
+    if (f === 'flagged') return m.flagged;
+    return true;
   }
 
   function buildHref(overrides: Record<string, string | null | undefined> = {}): string {
@@ -248,7 +257,9 @@
   async function silentRefresh() {
     if (loadingMore || loadingOlder) return;
     await loadMailboxesAndStatus(false);
-    await loadMessages(true);
+    if (loadingMore || loadingOlder) return;
+    // Automatic refresh keeps older pages already loaded; manual refresh still resets the list.
+    await loadMessages(true, false, true);
   }
 
   // Context switches load a fresh list.
@@ -257,6 +268,8 @@
     if (key === lastContextKey) return;
     lastContextKey = key;
     selectedIds = new Set();
+    olderSeq += 1;
+    loadingOlder = false;
     olderToken = undefined;
     olderDone = false;
     olderError = '';
@@ -282,9 +295,10 @@
     restorePending = null;
   }
 
-  async function loadMessages(silent: boolean, append = false) {
+  async function loadMessages(silent: boolean, append = false, merge = false) {
     const token = ++listSeq;
     const ctx = { mailboxId, folderId, folderRole, filter };
+    const ctxKey = `${ctx.mailboxId || 'all'}|${ctx.folderId || ctx.folderRole}|${ctx.filter}`;
     const focusedId = (document.activeElement as HTMLElement | null)?.getAttribute('data-message-row') || '';
     if (!silent && !append) {
       listLoading = true;
@@ -304,7 +318,7 @@
         params.beforeId = nextCursor.beforeId;
       }
       const res = await api.messages.list(params);
-      if (token !== listSeq) return;
+      if (token !== listSeq || ctxKey !== contextKey) return;
       const rows = (res.messages || []).map((m) => ({
         ...m,
         mailboxName: m.mailboxName || '',
@@ -313,8 +327,25 @@
       if (append) {
         const seen = new Set(messages.map((m) => m.id));
         messages = [...messages, ...rows.filter((m) => !seen.has(m.id))];
+      } else if (merge) {
+        const seen = new Set<string>();
+        const merged: MessageRow[] = [];
+        for (const m of rows) {
+          if (seen.has(m.id)) continue;
+          seen.add(m.id);
+          merged.push(m);
+        }
+        for (const m of messages) {
+          if (seen.has(m.id) || !matchesFilter(m, ctx.filter)) continue;
+          seen.add(m.id);
+          merged.push(m);
+        }
+        messages = merged;
       } else {
         messages = rows;
+        olderToken = undefined;
+        olderDone = false;
+        olderError = '';
       }
       nextCursor = res.nextCursor || null;
       listError = '';
@@ -331,7 +362,7 @@
       }
       if (!append) applyPendingScroll();
     } catch (err) {
-      if (token !== listSeq) return;
+      if (token !== listSeq || ctxKey !== contextKey) return;
       listLoading = false;
       listError = localizeError(err);
     }
@@ -349,24 +380,52 @@
 
   async function loadOlder() {
     if (!mailboxId || !folderId || loadingOlder || olderDone) return;
+    const token = listSeq;
+    const seq = ++olderSeq;
+    const ctxKey = contextKey;
+    const ctxFilter = filter;
+    const ctxMailboxId = mailboxId;
+    const ctxFolderId = folderId;
+    const ctxMailboxName = selectedMailbox?.name || '';
+    const ctxMailboxEmail = selectedMailbox?.email || '';
     loadingOlder = true;
     olderError = '';
     try {
-      const res = await api.mailboxes.folderOlder(mailboxId, folderId, olderToken, pageSize);
-      const rows = (res.messages || []).map((m) => ({
-        ...m,
-        mailboxName: m.mailboxName || selectedMailbox?.name || '',
-        mailboxEmail: m.mailboxEmail || selectedMailbox?.email || ''
-      }));
+      let pageToken = olderToken;
+      let nextToken: string | undefined;
+      let exhausted = false;
+      let warning = '';
+      const matched: MessageRow[] = [];
+      for (let pages = 0; pages < OLDER_SCAN_PAGE_CAP; pages += 1) {
+        const res = await api.mailboxes.folderOlder(ctxMailboxId, ctxFolderId, pageToken, pageSize);
+        if (token !== listSeq || ctxKey !== contextKey || seq !== olderSeq) return;
+        const rows = (res.messages || []).map((m) => ({
+          ...m,
+          mailboxName: m.mailboxName || ctxMailboxName,
+          mailboxEmail: m.mailboxEmail || ctxMailboxEmail
+        }));
+        for (const row of rows) {
+          if (matchesFilter(row, ctxFilter)) matched.push(row);
+        }
+        if (res.warning) warning = res.warning;
+        nextToken = res.nextPageToken || undefined;
+        if (!nextToken) {
+          exhausted = true;
+          break;
+        }
+        if (matched.length > 0) break;
+        pageToken = nextToken;
+      }
       const seen = new Set(messages.map((m) => m.id));
-      messages = [...messages, ...rows.filter((m) => !seen.has(m.id))];
-      olderToken = res.nextPageToken || undefined;
-      if (!res.nextPageToken) olderDone = true;
-      if (res.warning) app.toast({ title: res.warning, variant: 'warning' });
+      messages = [...messages, ...matched.filter((m) => !seen.has(m.id))];
+      olderToken = nextToken;
+      olderDone = exhausted;
+      if (warning) app.toast({ title: warning, variant: 'warning' });
     } catch (err) {
+      if (token !== listSeq || ctxKey !== contextKey || seq !== olderSeq) return;
       olderError = localizeError(err);
     } finally {
-      loadingOlder = false;
+      if (seq === olderSeq) loadingOlder = false;
     }
   }
 
@@ -657,8 +716,8 @@
             </IconButton>
           {/if}
           <div class="min-w-0 flex-1">
-            <h1 class="truncate text-[15px] font-semibold leading-tight tracking-tight">{listTitle}</h1>
-            <p class="truncate text-[11px] text-muted-foreground">{listSubtitle}</p>
+            <h1 class="truncate text-base font-semibold leading-tight tracking-tight">{listTitle}</h1>
+            <p class="truncate text-xs text-muted-foreground">{listSubtitle}</p>
           </div>
           <IconButton label={t('sidebar.refresh')} onclick={manualRefresh} disabled={refreshing}>
             <RefreshCw class={cn('size-4', refreshing && 'animate-spin')} aria-hidden="true" />
@@ -689,7 +748,7 @@
               </button>
             {/each}
           </div>
-          <span class="text-[11px] tabular-nums text-muted-foreground">{t('list.count', { count: messages.length })}</span>
+          <span class="text-xs tabular-nums text-muted-foreground">{t('list.count', { count: messages.length })}</span>
         </div>
 
         {#if selectedIds.size > 0}
@@ -808,10 +867,10 @@
                     {#if msg.hasAttachments}
                       <Paperclip class="size-3.5 shrink-0 text-muted-foreground" role="img" aria-label={t('list.hasAttachment')} />
                     {/if}
-                    <span class="ml-auto shrink-0 text-[10.5px] tabular-nums text-muted-foreground">{formatDate(msg.receivedAt, dateFormat, timeZone)}</span>
+                    <span class="ml-auto shrink-0 text-xs tabular-nums text-muted-foreground">{formatDate(msg.receivedAt, dateFormat, timeZone)}</span>
                   </span>
                   <span class="flex min-w-0 items-center gap-1.5">
-                    <span class={cn('min-w-0 flex-1 truncate text-[13px]', msg.unread ? 'font-semibold text-foreground' : 'text-foreground/90')}>
+                    <span class={cn('min-w-0 flex-1 truncate text-sm', msg.unread ? 'font-semibold text-foreground' : 'text-foreground/90')}>
                       {msg.subject || t('list.noSubject')}
                     </span>
                     {#if msg.phishing}
@@ -820,9 +879,9 @@
                       <Badge variant="warning" className="shrink-0">{t('list.junk')}</Badge>
                     {/if}
                   </span>
-                  <span class="flex min-w-0 items-center gap-2 text-[11.5px] text-muted-foreground">
+                  <span class="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
                     <span class="min-w-0 flex-1 truncate">{msg.snippet || ''}</span>
-                    <span class="max-w-[45%] shrink-0 truncate text-[10.5px]" title={t('list.mailboxTag', { mailbox: msg.mailboxName || msg.mailboxEmail })}>
+                    <span class="max-w-[45%] shrink-0 truncate text-xs" title={t('list.mailboxTag', { mailbox: msg.mailboxName || msg.mailboxEmail })}>
                       {msg.mailboxName || msg.mailboxEmail}
                     </span>
                   </span>

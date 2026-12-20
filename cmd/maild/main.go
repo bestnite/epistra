@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"syscall"
 	_ "time/tzdata"
 
@@ -66,11 +67,7 @@ func main() {
 		os.Exit(1)
 	}
 	if cur, ok := rt.Listener().Current(); ok {
-		if cur.Host == "" || cur.Host == "0.0.0.0" || cur.Host == "::" {
-			log.Printf("listening on %s", net.JoinHostPort("127.0.0.1", fmt.Sprintf("%d", cur.Port)))
-		} else {
-			log.Printf("listening on %s", net.JoinHostPort(cur.Host, fmt.Sprintf("%d", cur.Port)))
-		}
+		log.Printf("listening on %s", listenLogAddress(cur.Host, cur.Port))
 	}
 	switch {
 	case !rt.Initialized():
@@ -87,4 +84,10 @@ func main() {
 		log.Printf("shutdown failed: %v", err)
 	}
 	log.Printf("stopped")
+}
+
+// listenLogAddress formats the bound address for the startup log without
+// replacing wildcard or empty hosts with loopback.
+func listenLogAddress(host string, port int) string {
+	return net.JoinHostPort(host, strconv.Itoa(port))
 }

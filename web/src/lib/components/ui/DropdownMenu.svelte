@@ -64,11 +64,11 @@
               <span class="flex items-center justify-between gap-3">
                 <span class="truncate">{item.label}</span>
                 {#if item.checked}
-                  <span class="text-[10px] text-muted-foreground">✓</span>
+                  <span class="text-xs text-muted-foreground">✓</span>
                 {/if}
               </span>
               {#if item.hint}
-                <span class="whitespace-normal text-[11px] leading-snug text-muted-foreground">{item.hint}</span>
+                <span class="whitespace-normal text-xs leading-snug text-muted-foreground">{item.hint}</span>
               {/if}
             </span>
           </DropdownMenu.Item>

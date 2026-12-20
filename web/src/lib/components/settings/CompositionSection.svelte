@@ -265,14 +265,14 @@
       bind:dirty={regDirty}
       {onSaved}
     />
-    <p class="mt-1.5 text-[11px] text-muted-foreground">{t('settings.composition.quoteRepliesHint')} · {t('settings.composition.autosaveHint')}</p>
+    <p class="mt-1.5 text-xs text-muted-foreground">{t('settings.composition.quoteRepliesHint')} · {t('settings.composition.autosaveHint')}</p>
   </section>
 
   <section class="panel">
     <div class="flex flex-wrap items-start justify-between gap-2">
       <div>
         <h2 class="text-sm font-semibold">{t('settings.composition.signatureTitle')}</h2>
-        <p class="mt-0.5 text-[11px] text-muted-foreground">{t('settings.composition.signatureScopeHint', { scope: sigScopeLabel })}</p>
+        <p class="mt-0.5 text-xs text-muted-foreground">{t('settings.composition.signatureScopeHint', { scope: sigScopeLabel })}</p>
       </div>
       <div class="flex flex-wrap items-center gap-1.5">
         <Badge variant={mailboxId ? 'primary' : 'secondary'}>{sigScopeLabel}</Badge>
@@ -287,7 +287,7 @@
 
     <div class="mt-3 banner">
       <Info class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-      <div class="flex flex-col gap-0.5 text-[11px]">
+      <div class="flex flex-col gap-0.5 text-xs">
         <span>{t('settings.composition.signatureModeNotice')}</span>
         {#if !mailboxId}<span>{t('settings.composition.signatureUploadGlobalHint')}</span>{/if}
       </div>
@@ -320,10 +320,10 @@
         </div>
         {#if inlineUploadIds.length > 0}
           <div class="rounded-lg border border-border bg-muted/20 p-2">
-            <p class="mb-1 text-[11px] font-medium">{t('settings.composition.signatureInlineAssets')}</p>
+            <p class="mb-1 text-xs font-medium">{t('settings.composition.signatureInlineAssets')}</p>
             <ul class="flex flex-col gap-1">
               {#each inlineUploadIds as id (id)}
-                <li class="flex items-center gap-2 rounded-md border border-border bg-background px-2 py-1 text-[11px]">
+                <li class="flex items-center gap-2 rounded-md border border-border bg-background px-2 py-1 text-xs">
                   {#if imageUrls[id]}
                     <img src={imageUrls[id]} alt="" class="size-7 shrink-0 rounded border border-border object-cover" />
                   {:else}
@@ -351,9 +351,9 @@
           {#if previewHtml || sigText.trim()}
             <div class="scroll-area min-h-[10rem] rounded-lg border border-border bg-background p-3">
               {#if previewHtml}
-                <div class="mail-prose text-[13px]" data-signature-preview>{@html previewHtml}</div>
+                <div class="mail-prose" data-signature-preview>{@html previewHtml}</div>
               {:else}
-                <pre class="whitespace-pre-wrap break-words font-sans text-[13px] leading-relaxed">{sigText}</pre>
+                <pre class="whitespace-pre-wrap break-words font-sans text-base leading-relaxed">{sigText}</pre>
               {/if}
             </div>
           {:else}
@@ -365,7 +365,7 @@
         {:else}
           <div class="flex min-h-[10rem] items-center justify-center rounded-lg border border-dashed border-border p-4 text-center text-xs text-muted-foreground">{t('settings.composition.signaturePreview')}</div>
         {/if}
-        <p class="text-[10.5px] leading-relaxed text-muted-foreground">{t('settings.composition.signatureHint', { scope: sigScopeLabel })}</p>
+        <p class="text-xs leading-relaxed text-muted-foreground">{t('settings.composition.signatureHint', { scope: sigScopeLabel })}</p>
       </div>
     </div>
 

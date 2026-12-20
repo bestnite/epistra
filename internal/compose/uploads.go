@@ -376,7 +376,9 @@ func (s *Service) DeleteUpload(ctx context.Context, id string) error {
 
 // CleanupOrphans removes unreferenced uploads older than grace. Uploads still
 // referenced by a saved draft, a global/mailbox signature setting or a
-// pending/unknown attempt are never removed. It returns the number removed.
+// pending/unknown/partial attempt are never removed. Uploads bound to an
+// editable draft through their draft id are also retained. It returns the
+// number removed.
 func (s *Service) CleanupOrphans(ctx context.Context, grace time.Duration) (int, error) {
 	if err := s.requireStore(); err != nil {
 		return 0, err
@@ -399,9 +401,21 @@ func (s *Service) CleanupOrphans(ctx context.Context, grace time.Duration) (int,
 	cutoff := now.Add(-grace)
 	removed := 0
 	for i := range uploads {
+		if err := ctx.Err(); err != nil {
+			return removed, err
+		}
 		u := uploads[i]
 		if _, keep := refs[u.ID]; keep {
 			continue
+		}
+		if u.DraftID != "" {
+			d, derr := s.store.Drafts().GetDraft(ctx, u.DraftID)
+			if derr == nil && d != nil && d.Status == StatusDraft {
+				continue
+			}
+			if derr != nil && !errors.Is(derr, domain.ErrNotFound) {
+				return removed, derr
+			}
 		}
 		if !u.CreatedAt.IsZero() && !u.CreatedAt.Before(cutoff) {
 			continue
@@ -424,8 +438,9 @@ func (s *Service) CleanupOrphans(ctx context.Context, grace time.Duration) (int,
 	return removed, nil
 }
 
-// referencedUploads scans saved drafts, signature settings and unresolved
-// attempts, returning upload id -> reason ("draft", "signature", "attempt").
+// referencedUploads scans saved drafts, signature settings and attempts that
+// still need action, returning upload id -> reason ("draft", "signature",
+// "attempt").
 func (s *Service) referencedUploads(ctx context.Context) (map[string]string, error) {
 	refs := make(map[string]string)
 	mailboxes, err := s.store.Mailboxes().ListMailboxes(ctx)
@@ -474,9 +489,10 @@ func (s *Service) referencedUploads(ctx context.Context) (map[string]string, err
 		}
 	}
 
-	// Unresolved attempts: pending and unknown.
+	// Unresolved attempts: pending, unknown and partial. A partial attempt can
+	// still be retried for its failed recipients.
 	attempts, err := s.store.Attempts().ListAttempts(ctx, domain.AttemptQuery{
-		Statuses: []string{AttemptPending, AttemptUnknown},
+		Statuses: []string{AttemptPending, AttemptUnknown, AttemptPartial},
 		Limit:    100000,
 	})
 	if err != nil {
@@ -486,7 +502,7 @@ func (s *Service) referencedUploads(ctx context.Context) (map[string]string, err
 	for _, mb := range mailboxes {
 		more, err := s.store.Attempts().ListAttempts(ctx, domain.AttemptQuery{
 			MailboxID: mb.ID,
-			Statuses:  []string{AttemptPending, AttemptUnknown},
+			Statuses:  []string{AttemptPending, AttemptUnknown, AttemptPartial},
 			Limit:     100000,
 		})
 		if err != nil {
@@ -496,7 +512,7 @@ func (s *Service) referencedUploads(ctx context.Context) (map[string]string, err
 	}
 	for i := range attempts {
 		a := &attempts[i]
-		if a.Status != AttemptPending && a.Status != AttemptUnknown {
+		if a.Status != AttemptPending && a.Status != AttemptUnknown && a.Status != AttemptPartial {
 			continue
 		}
 		addRefs(refs, a.FrozenUploadIDs, "attempt")

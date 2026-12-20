@@ -365,7 +365,8 @@ func (r *Runtime) startCoreWorkers(core *Core) {
 	}
 	bgCtx, cancel := context.WithCancel(r.baseCtx)
 	core.bgCancel = cancel
-	core.bgWG.Add(2)
+	maintenance := newMaintenanceWorker(r, core)
+	core.bgWG.Add(3)
 	go func() {
 		defer core.bgWG.Done()
 		core.Sync.Run(bgCtx)
@@ -373,6 +374,10 @@ func (r *Runtime) startCoreWorkers(core *Core) {
 	go func() {
 		defer core.bgWG.Done()
 		core.Notify.Run(bgCtx)
+	}()
+	go func() {
+		defer core.bgWG.Done()
+		maintenance.Run(bgCtx)
 	}()
 }
 

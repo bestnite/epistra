@@ -188,7 +188,7 @@
   {:else if instance}
     <div class="banner banner-warning" role="note">
       <TriangleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-      <div class="flex flex-col gap-0.5 text-[11px]">
+      <div class="flex flex-col gap-0.5 text-xs">
         <span class="font-medium">{t('settings.database.maintenanceNotice')}</span>
         <span>{t('settings.database.sameEngineOnly')} · {t('settings.database.pauseWorkersFirst')}</span>
       </div>
@@ -198,7 +198,7 @@
       <div class="flex flex-wrap items-start justify-between gap-2">
         <div>
           <h2 class="flex items-center gap-1.5 text-sm font-semibold"><Database class="size-4" aria-hidden="true" /> {t('settings.database.title')}</h2>
-          <p class="mt-0.5 text-[11px] text-muted-foreground">{t('settings.database.engineFixed', { engine: engine === 'sqlite' ? 'SQLite' : 'PostgreSQL' })}</p>
+          <p class="mt-0.5 text-xs text-muted-foreground">{t('settings.database.engineFixed', { engine: engine === 'sqlite' ? 'SQLite' : 'PostgreSQL' })}</p>
         </div>
         <div class="flex flex-wrap items-center gap-1.5">
           <Badge variant="primary" className="font-mono">{engine === 'sqlite' ? 'SQLite' : 'PostgreSQL'}</Badge>
@@ -220,7 +220,7 @@
           <label class="flex flex-col gap-1">
             <span class="label-text">{t('settings.database.sqlitePath')}</span>
             <Input bind:value={sqlitePath} invalid={Boolean(fieldErrors.sqlitePath || fieldErrors.sqlitePath)} placeholder="/var/lib/mail/mail.db" className="font-mono" aria-label={t('settings.database.sqlitePath')} />
-            {#if fieldErrors.sqlitePath}<p class="field-error">{fieldErrors.sqlitePath}</p>{:else}<span class="text-[10.5px] text-muted-foreground">{t('settings.database.sqlitePathHint')}</span>{/if}
+            {#if fieldErrors.sqlitePath}<p class="field-error">{fieldErrors.sqlitePath}</p>{:else}<span class="text-xs text-muted-foreground">{t('settings.database.sqlitePathHint')}</span>{/if}
           </label>
         </div>
       {:else}
@@ -250,7 +250,7 @@
             <label class="flex flex-col gap-1">
               <span class="label-text">{t('settings.database.password')}</span>
               <Input type="password" autocomplete="new-password" bind:value={password} placeholder={t('settings.database.passwordKeep')} aria-label={t('settings.database.password')} />
-              <span class="text-[10.5px] text-muted-foreground">{t('settings.database.passwordKeep')}</span>
+              <span class="text-xs text-muted-foreground">{t('settings.database.passwordKeep')}</span>
             </label>
             <label class="flex flex-col gap-1">
               <span class="label-text">{t('settings.database.sslMode')}</span>
@@ -263,7 +263,7 @@
                   </select>
                 </div>
               </div>
-              <span class="flex items-center gap-1 text-[10.5px] text-muted-foreground"><Lock class="size-3" aria-hidden="true" /> {t('settings.database.tlsOnly')}</span>
+              <span class="flex items-center gap-1 text-xs text-muted-foreground"><Lock class="size-3" aria-hidden="true" /> {t('settings.database.tlsOnly')}</span>
               {#if fieldErrors.sslMode}<span class="field-error">{fieldErrors.sslMode}</span>{/if}
             </label>
             <label class="flex flex-col gap-1">
@@ -284,7 +284,7 @@
             </span>
             <Textarea rows={4} bind:value={pgCaCert} invalid={Boolean(fieldErrors.caCert)} placeholder="-----BEGIN CERTIFICATE-----&#10;…&#10;-----END CERTIFICATE-----" className="font-mono text-xs" aria-label={t('settings.database.caCert')} />
             {#if fieldErrors.caCert}<p class="field-error">{fieldErrors.caCert}</p>{/if}
-            <span class="text-[10.5px] text-muted-foreground">{t('settings.database.caCert')} · {t('settings.database.tlsOnly')}</span>
+            <span class="text-xs text-muted-foreground">{t('settings.database.caCert')} · {t('settings.database.tlsOnly')}</span>
           </label>
         </div>
       {/if}
@@ -295,14 +295,14 @@
             <Checkbox checked={approvePrivate} onCheckedChange={(v) => { approvePrivate = v; }} ariaLabel={t('settings.database.approvePrivate')} />
             <span>
               <span class="block font-medium">{t('settings.database.approvePrivate')}</span>
-              <span class="mt-0.5 block text-[11px] text-warning-fg">{t('settings.database.approvePrivateHint')}</span>
+              <span class="mt-0.5 block text-xs text-warning-fg">{t('settings.database.approvePrivateHint')}</span>
             </span>
           </label>
         </div>
       {/if}
 
       <div class="mt-3 flex flex-wrap items-center gap-2 border-t border-border pt-3">
-        {#if isPostgres}<p class="mr-auto flex items-start gap-1.5 text-[11px] text-muted-foreground"><Info class="mt-0.5 size-3.5 shrink-0" aria-hidden="true" /><span>{t('settings.database.privateRequired')}</span></p>{/if}
+        {#if isPostgres}<p class="mr-auto flex items-start gap-1.5 text-xs text-muted-foreground"><Info class="mt-0.5 size-3.5 shrink-0" aria-hidden="true" /><span>{t('settings.database.privateRequired')}</span></p>{/if}
         <Button variant="outline" loading={testing} disabled={applying} onclick={testDatabase}>
           {#if !testing}<Play class="size-3.5" aria-hidden="true" />{/if}
           {testing ? t('settings.database.testing') : t('settings.database.test')}
@@ -330,7 +330,7 @@
                 {#if c.ok}<CheckCircle2 class="mt-0.5 size-4 shrink-0 text-success-fg" aria-hidden="true" />{:else}<CircleAlert class="mt-0.5 size-4 shrink-0 text-destructive" aria-hidden="true" />{/if}
                 <div class="min-w-0 flex-1">
                   <p class="font-medium">{c.name === 'connectivity' ? t('settings.database.checkConnectivity') : c.name === 'permissions' ? t('settings.database.checkPermissions') : c.name === 'schema' ? t('settings.database.checkSchema') : c.name === 'tls' ? t('settings.database.checkTls') : c.name}</p>
-                  <p class="mt-0.5 break-words text-[11px] text-muted-foreground">{c.message}</p>
+                  <p class="mt-0.5 break-words text-xs text-muted-foreground">{c.message}</p>
                 </div>
               </li>
             {/each}

@@ -86,7 +86,7 @@
     <div class="flex flex-wrap items-start justify-between gap-2">
       <div>
         <h2 class="text-sm font-semibold">{t('settings.affectedMailboxes')}</h2>
-        <p class="mt-0.5 text-[11px] text-muted-foreground">{t('settings.background.intervalPreviewHint')}</p>
+        <p class="mt-0.5 text-xs text-muted-foreground">{t('settings.background.intervalPreviewHint')}</p>
       </div>
       <Badge variant="outline">{t('settings.affectedMailboxesHint', { count: mailboxes.length })}</Badge>
     </div>
@@ -95,7 +95,7 @@
     {:else}
       <div class="mt-2 flex flex-wrap gap-1.5">
         {#each mailboxes as m (m.id)}
-          <span class="inline-flex max-w-full items-center gap-1 rounded-full border border-border bg-muted/40 px-2 py-0.5 text-[11px]">
+          <span class="inline-flex max-w-full items-center gap-1 rounded-full border border-border bg-muted/40 px-2 py-0.5 text-xs">
             <Globe class="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
             <span class="truncate">{m.name}</span>
             {#if m.id === mailboxId}<span class="text-muted-foreground">· {t('settings.mailboxScope', { mailbox: m.name })}</span>{/if}
@@ -122,7 +122,7 @@
     <div class="flex flex-wrap items-start justify-between gap-2">
       <div>
         <h2 class="flex items-center gap-1.5 text-sm font-semibold"><Database class="size-4" aria-hidden="true" /> {t('settings.cache.statsTitle')}</h2>
-        <p class="mt-0.5 text-[11px] text-muted-foreground">{t('settings.cache.retentionNote')}</p>
+        <p class="mt-0.5 text-xs text-muted-foreground">{t('settings.cache.retentionNote')}</p>
       </div>
       <Button variant="ghost" size="sm" onclick={loadStatus}><RefreshCw class="size-3.5" aria-hidden="true" /> {t('common.refresh')}</Button>
     </div>
@@ -134,16 +134,16 @@
       </div>
     {:else if cache}
       <dl class="mt-3 grid grid-cols-2 gap-2 text-xs sm:grid-cols-4">
-        <div class="rounded-md border border-border bg-muted/25 p-2.5"><dt class="text-[11px] text-muted-foreground">{t('settings.cache.messages')}</dt><dd class="mt-0.5 text-base font-semibold tabular-nums">{formatNumber(cache.messages)}</dd></div>
-        <div class="rounded-md border border-border bg-muted/25 p-2.5"><dt class="text-[11px] text-muted-foreground">{t('settings.cache.messageBytes')}</dt><dd class="mt-0.5 text-base font-semibold tabular-nums">{formatBytes(cache.messageBytes)}</dd></div>
-        <div class="rounded-md border border-border bg-muted/25 p-2.5"><dt class="text-[11px] text-muted-foreground">{t('settings.cache.drafts')}</dt><dd class="mt-0.5 text-base font-semibold tabular-nums">{formatNumber(cache.drafts)}</dd></div>
-        <div class="rounded-md border border-border bg-muted/25 p-2.5"><dt class="text-[11px] text-muted-foreground">{t('settings.cache.uploads')}</dt><dd class="mt-0.5 text-base font-semibold tabular-nums">{formatNumber(cache.uploads)} · {formatBytes(cache.uploadBytes)}</dd></div>
+        <div class="rounded-md border border-border bg-muted/25 p-2.5"><dt class="text-xs text-muted-foreground">{t('settings.cache.messages')}</dt><dd class="mt-0.5 text-base font-semibold tabular-nums">{formatNumber(cache.messages)}</dd></div>
+        <div class="rounded-md border border-border bg-muted/25 p-2.5"><dt class="text-xs text-muted-foreground">{t('settings.cache.messageBytes')}</dt><dd class="mt-0.5 text-base font-semibold tabular-nums">{formatBytes(cache.messageBytes)}</dd></div>
+        <div class="rounded-md border border-border bg-muted/25 p-2.5"><dt class="text-xs text-muted-foreground">{t('settings.cache.drafts')}</dt><dd class="mt-0.5 text-base font-semibold tabular-nums">{formatNumber(cache.drafts)}</dd></div>
+        <div class="rounded-md border border-border bg-muted/25 p-2.5"><dt class="text-xs text-muted-foreground">{t('settings.cache.uploads')}</dt><dd class="mt-0.5 text-base font-semibold tabular-nums">{formatNumber(cache.uploads)} · {formatBytes(cache.uploadBytes)}</dd></div>
       </dl>
-      <p class="mt-2 text-[11px] text-muted-foreground">{t('settings.cache.working', { target: targetLabel, pending: cache.pendingJobs || 0, failed: cache.failedJobs || 0 })}</p>
+      <p class="mt-2 text-xs text-muted-foreground">{t('settings.cache.working', { target: targetLabel, pending: cache.pendingJobs || 0, failed: cache.failedJobs || 0 })}</p>
     {/if}
 
     <div class="mt-3 flex flex-wrap items-center gap-2 border-t border-border pt-3">
-      <span class="text-[11px] text-muted-foreground">{t('settings.cache.clearHint', { target: targetLabel })}</span>
+      <span class="text-xs text-muted-foreground">{t('settings.cache.clearHint', { target: targetLabel })}</span>
       <div class="ml-auto flex flex-wrap gap-2">
         <Button variant="outline" size="sm" loading={working === 'clear'} disabled={Boolean(working)} onclick={() => { confirmClear = true; }}>
           <Trash2 class="size-3.5" aria-hidden="true" /> {t('settings.cache.clearButton')}

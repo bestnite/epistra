@@ -54,7 +54,7 @@ func TestSetupValidateAcceptsOwnBootstrapListener(t *testing.T) {
 	out := &bytes.Buffer{}
 	rt := mustRuntime(t, ctx, dir, out)
 	defer rt.Close()
-	if err := rt.StartHTTP(ctx, testHTTPHandler(), "127.0.0.1:0"); err != nil {
+	if err := rt.StartHTTP(ctx, testHTTPHandler(), "0.0.0.0:0"); err != nil {
 		t.Fatalf("StartHTTP: %v", err)
 	}
 	cur, ok := rt.Listener().Current()
@@ -78,13 +78,21 @@ func TestSetupValidateAcceptsOwnBootstrapListener(t *testing.T) {
 		t.Fatalf("SetSetupPassword: %v", err)
 	}
 	dataDir := filepath.Join(t.TempDir(), "data")
-	val, err := rt.SetupValidate(ctx, sess.ID, SetupValidateRequest{
-		Listener:         cur,
-		PublicBaseURL:    "http://localhost:" + strconv.Itoa(cur.Port),
-		DataDir:          dataDir,
-		Database:         bootstrap.DBConfig{Engine: "sqlite", SQLitePath: filepath.Join(dataDir, "mail.db")},
-		DatabasePassword: "",
-	})
+	req := SetupValidateRequest{
+		Listener:      bootstrap.ListenerConfig{Host: "127.0.0.1", Port: cur.Port},
+		PublicBaseURL: "http://localhost:" + strconv.Itoa(cur.Port),
+		DataDir:       dataDir,
+		Database:      bootstrap.DBConfig{Engine: "sqlite", SQLitePath: filepath.Join(dataDir, "mail.db")},
+	}
+	val, err := rt.SetupValidate(ctx, sess.ID, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if val.OK || len(val.Checks) == 0 || val.Checks[0].Message != "listener_bind_failed" {
+		t.Fatalf("unexpected checks: %+v", val.Checks)
+	}
+	req.Listener = cur
+	val, err = rt.SetupValidate(ctx, sess.ID, req)
 	if err != nil {
 		t.Fatalf("SetupValidate: %v", err)
 	}
@@ -99,6 +107,12 @@ func TestSetupValidateAcceptsOwnBootstrapListener(t *testing.T) {
 	}
 	if !found || !val.OK {
 		t.Fatalf("validation = %+v, want listener_bind ok and overall ok", val)
+	}
+	if _, err := rt.LocalAuth().SetSetupMasterKey(ctx, sess.ID, "generate", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.SetupActivate(ctx, sess.ID); err != nil || !rt.Ready() {
+		t.Fatalf("activation with own listener: %v", err)
 	}
 }
 

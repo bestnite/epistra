@@ -415,7 +415,7 @@
 <div class="flex flex-col gap-4">
   <div class="banner">
     <Info class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-    <div class="flex flex-col gap-0.5 text-[11px]">
+    <div class="flex flex-col gap-0.5 text-xs">
       <span>{t('settings.routing.intro')}</span>
       <span>{t('settings.routing.fromReaderNote')}</span>
     </div>
@@ -424,7 +424,7 @@
   <div class="flex flex-wrap items-center justify-between gap-2">
     <div>
       <h2 class="text-sm font-semibold">{t('settings.routing.title')}</h2>
-      <p class="mt-0.5 text-[11px] text-muted-foreground">{t('settings.routing.previewIntro')}</p>
+      <p class="mt-0.5 text-xs text-muted-foreground">{t('settings.routing.previewIntro')}</p>
     </div>
     <div class="flex flex-wrap gap-1.5">
       <Button variant="ghost" size="sm" loading={loading} onclick={loadAll}>{t('common.refresh')}</Button>
@@ -450,7 +450,7 @@
         <li class={cn('panel flex flex-col gap-2 p-3', !r.enabled && 'opacity-70')}>
           <div class="flex flex-wrap items-start gap-2">
             <div class="flex flex-col items-center gap-0.5">
-              <span class="flex size-6 items-center justify-center rounded-full bg-muted text-[11px] font-semibold tabular-nums" aria-label={t('settings.routing.position', { position: i + 1 })}>{i + 1}</span>
+              <span class="flex size-6 items-center justify-center rounded-full bg-muted text-xs font-semibold tabular-nums" aria-label={t('settings.routing.position', { position: i + 1 })}>{i + 1}</span>
             </div>
             <div class="min-w-0 flex-1">
               <div class="flex flex-wrap items-center gap-1.5">
@@ -466,18 +466,18 @@
               {:else}
                 <div class="mt-1.5 flex flex-wrap gap-1">
                   {#each matchers as m, mi (mi)}
-                    <span class="max-w-full truncate rounded-full border border-border bg-muted/40 px-2 py-0.5 text-[11px]">{m}</span>
+                    <span class="max-w-full truncate rounded-full border border-border bg-muted/40 px-2 py-0.5 text-xs">{m}</span>
                   {/each}
                 </div>
               {/if}
               {#if r.action === 'notify'}
-                <p class="mt-1.5 text-[11px] text-muted-foreground">{t('settings.routing.destinations')}: <span class="text-foreground">{destNames(r.destinationIds)}</span></p>
+                <p class="mt-1.5 text-xs text-muted-foreground">{t('settings.routing.destinations')}: <span class="text-foreground">{destNames(r.destinationIds)}</span></p>
               {/if}
             </div>
             <div class="flex flex-wrap items-center gap-1">
               <div class="flex items-center gap-1.5">
                 <Switch checked={r.enabled} disabled={busyId === r.id} ariaLabel={t('settings.routing.enabled')} onCheckedChange={(v) => toggleEnabled(r, v)} />
-                <span class="text-[11px] text-muted-foreground">{r.enabled ? t('settings.routing.enabled') : t('settings.routing.disabled')}</span>
+                <span class="text-xs text-muted-foreground">{r.enabled ? t('settings.routing.enabled') : t('settings.routing.disabled')}</span>
               </div>
               <IconButton label={t('settings.routing.moveUp')} size="sm" disabled={i === 0 || orderBusy} onclick={() => moveRule(i, -1)}><ArrowUp class="size-3.5" aria-hidden="true" /></IconButton>
               <IconButton label={t('settings.routing.moveDown')} size="sm" disabled={i === rules.length - 1 || orderBusy} onclick={() => moveRule(i, 1)}><ArrowDown class="size-3.5" aria-hidden="true" /></IconButton>
@@ -488,7 +488,7 @@
         </li>
       {/each}
     </ol>
-    <p class="text-[11px] text-muted-foreground">{t('settings.routing.enableRequiresPreview')} · {t('settings.routing.summaryNotify', { count: rules.filter((r) => r.action === 'notify').length })} · {t('settings.routing.summaryMute', { count: rules.filter((r) => r.action === 'mute').length })}</p>
+    <p class="text-xs text-muted-foreground">{t('settings.routing.enableRequiresPreview')} · {t('settings.routing.summaryNotify', { count: rules.filter((r) => r.action === 'notify').length })} · {t('settings.routing.summaryMute', { count: rules.filter((r) => r.action === 'mute').length })}</p>
   {/if}
 </div>
 
@@ -534,7 +534,7 @@
 
     <div class="rounded-lg border border-border p-3">
       <h3 class="text-xs font-semibold">{t('settings.routing.matcherRequired')}</h3>
-      <p class="mt-0.5 text-[11px] text-muted-foreground">{t('settings.routing.enableRequiresPreview')}</p>
+      <p class="mt-0.5 text-xs text-muted-foreground">{t('settings.routing.enableRequiresPreview')}</p>
 
       {#snippet chipEditor(field: ListField, label: string, hint: string, placeholder: string)}
         <div class="flex flex-col gap-1">
@@ -548,7 +548,7 @@
             {/each}
             <input
               id={`rule-${field}`}
-              class="min-w-[8rem] flex-1 bg-transparent px-1 py-0.5 text-[13px] outline-none placeholder:text-muted-foreground"
+              class="min-w-[8rem] flex-1 bg-transparent px-1 py-0.5 text-sm outline-none placeholder:text-muted-foreground"
               value={chipDrafts[field]}
               {placeholder}
               aria-label={label}
@@ -557,7 +557,7 @@
               onblur={() => addChip(field)}
             />
           </div>
-          <span class="text-[10.5px] text-muted-foreground">{hint}</span>
+          <span class="text-xs text-muted-foreground">{hint}</span>
         </div>
       {/snippet}
 
@@ -573,7 +573,7 @@
     {#if form.action === 'notify'}
       <div class="rounded-lg border border-border p-3">
         <h3 class="text-xs font-semibold">{t('settings.routing.destinations')}</h3>
-        <p class="mt-0.5 text-[11px] text-muted-foreground">{t('settings.routing.destinationsHint')}</p>
+        <p class="mt-0.5 text-xs text-muted-foreground">{t('settings.routing.destinationsHint')}</p>
         {#if destinations.length === 0}
           <p class="mt-2 rounded-md border border-dashed border-border p-3 text-center text-xs text-muted-foreground">{t('settings.notifications.noDestinations')}</p>
         {:else}
@@ -582,7 +582,7 @@
               <label class={cn('flex items-center gap-2 rounded-md border px-2.5 py-1.5 text-xs', form.destinationIds.includes(d.id) ? 'border-primary/50 bg-accent' : 'border-border')}>
                 <Checkbox checked={form.destinationIds.includes(d.id)} ariaLabel={d.name} onCheckedChange={(v) => toggleDestination(d.id, v)} />
                 <span class="font-medium">{d.name}</span>
-                <span class="text-[10.5px] text-muted-foreground">{d.kind}</span>
+                <span class="text-xs text-muted-foreground">{d.kind}</span>
               </label>
             {/each}
           </div>
@@ -645,14 +645,14 @@
             {decisionLabel(decision, Boolean(preview.decidingRule))}
           </Badge>
         </div>
-        <p class="mt-1.5 text-[11px] text-muted-foreground">{t('settings.routing.decidingRule')}: <span class="text-foreground">{preview.decidingRule ? ruleDescription(preview.decidingRule) : t('settings.routing.decidingRuleNone')}</span></p>
+        <p class="mt-1.5 text-xs text-muted-foreground">{t('settings.routing.decidingRule')}: <span class="text-foreground">{preview.decidingRule ? ruleDescription(preview.decidingRule) : t('settings.routing.decidingRuleNone')}</span></p>
         {#if preview.wouldBeOverriddenBy}
-          <div class="mt-2 flex items-start gap-1.5 rounded-md border border-warning-border bg-warning-bg p-2 text-[11px] text-warning-fg" role="status">
+          <div class="mt-2 flex items-start gap-1.5 rounded-md border border-warning-border bg-warning-bg p-2 text-xs text-warning-fg" role="status">
             <TriangleAlert class="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
             <span>{t('settings.routing.higherPriority')}: <strong>{ruleDescription(preview.wouldBeOverriddenBy)}</strong></span>
           </div>
         {:else}
-          <p class="mt-1 text-[11px] text-muted-foreground">{t('settings.routing.higherPriorityNone')}</p>
+          <p class="mt-1 text-xs text-muted-foreground">{t('settings.routing.higherPriorityNone')}</p>
         {/if}
       </div>
 
@@ -660,11 +660,11 @@
         <section class="rounded-lg border border-border p-3">
           <h3 class="flex items-center gap-1.5 text-xs font-semibold"><CheckCircle2 class="size-3.5 text-success-fg" aria-hidden="true" /> {t('settings.routing.selectedDestinations')}</h3>
           {#if preview.selectedDestinations.length === 0}
-            <p class="mt-2 text-[11px] text-muted-foreground">{t('settings.routing.noSelected')}</p>
+            <p class="mt-2 text-xs text-muted-foreground">{t('settings.routing.noSelected')}</p>
           {:else}
             <ul class="mt-2 flex flex-col gap-2">
               {#each preview.selectedDestinations as dest (dest.id)}
-                <li class="rounded-md border border-border bg-muted/20 p-2 text-[11px]">
+                <li class="rounded-md border border-border bg-muted/20 p-2 text-xs">
                   <p class="font-semibold">{dest.name} <span class="font-normal text-muted-foreground">· {dest.privacyMax ? featureKey(dest.privacyMax) : ''}</span></p>
                   {#if dest.allowedFields?.length}<p class="mt-0.5 text-muted-foreground">{t('settings.routing.payloadFields')}: {dest.allowedFields.join(', ')}</p>{/if}
                   {#if dest.title}<p class="mt-1 font-medium">{t('settings.routing.payloadTitle')}: {dest.title}</p>{/if}
@@ -677,11 +677,11 @@
         <section class="rounded-lg border border-border p-3">
           <h3 class="flex items-center gap-1.5 text-xs font-semibold"><ShieldAlert class="size-3.5 text-muted-foreground" aria-hidden="true" /> {t('settings.routing.skippedTargets')}</h3>
           {#if preview.skippedTargets.length === 0}
-            <p class="mt-2 text-[11px] text-muted-foreground">{t('settings.routing.noSkipped')}</p>
+            <p class="mt-2 text-xs text-muted-foreground">{t('settings.routing.noSkipped')}</p>
           {:else}
             <ul class="mt-2 flex flex-col gap-1.5">
               {#each preview.skippedTargets as sk (sk.id + sk.reason)}
-                <li class="flex items-start justify-between gap-2 rounded-md border border-border p-2 text-[11px]">
+                <li class="flex items-start justify-between gap-2 rounded-md border border-border p-2 text-xs">
                   <span class="font-medium">{sk.name}</span>
                   <span class="text-right text-muted-foreground">{skipReasonLabel(sk.reason)}</span>
                 </li>
@@ -694,9 +694,9 @@
       {#if preview.payloadPreview}
         <section class="rounded-lg border border-border p-3">
           <h3 class="text-xs font-semibold">{t('settings.routing.payloadPreview')}</h3>
-          <p class="mt-0.5 text-[10.5px] text-muted-foreground">{t('settings.routing.payloadRedacted')}</p>
-          {#if preview.payloadPreview.fields?.length}<p class="mt-1.5 text-[11px] text-muted-foreground">{t('settings.routing.payloadFields')}: {preview.payloadPreview.fields.join(', ')}</p>{/if}
-          <pre class="scroll-area mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-all rounded-md border border-border bg-muted/30 p-2 font-mono text-[10.5px]">{JSON.stringify(preview.payloadPreview.payload ?? preview.payloadPreview, null, 2)}</pre>
+          <p class="mt-0.5 text-xs text-muted-foreground">{t('settings.routing.payloadRedacted')}</p>
+          {#if preview.payloadPreview.fields?.length}<p class="mt-1.5 text-xs text-muted-foreground">{t('settings.routing.payloadFields')}: {preview.payloadPreview.fields.join(', ')}</p>{/if}
+          <pre class="scroll-area mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-all rounded-md border border-border bg-muted/30 p-2 font-mono text-xs">{JSON.stringify(preview.payloadPreview.payload ?? preview.payloadPreview, null, 2)}</pre>
         </section>
       {/if}
     {:else if !previewing}

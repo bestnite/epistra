@@ -282,17 +282,17 @@
       <div class="settings-row" id={`setting-${def.key}`} data-setting-key={def.key}>
         <div class="min-w-0 flex-1">
           <div class="flex flex-wrap items-center gap-1.5">
-            <label class="text-[13px] font-medium" for={`field-${def.key}`}>{settingLabel(def.key, def.labelKey)}</label>
-            <span class={cn('badge text-[10px]', source === 'mailbox' ? 'badge-primary' : overridden ? 'badge-secondary' : 'badge-outline')}>
+            <label class="text-sm font-medium" for={`field-${def.key}`}>{settingLabel(def.key, def.labelKey)}</label>
+            <span class={cn('badge text-xs', source === 'mailbox' ? 'badge-primary' : overridden ? 'badge-secondary' : 'badge-outline')}>
               {sourceLabel(source)}
             </span>
-            {#if ro}<span class="badge badge-outline text-[10px]">{t('settings.globalOnly')}</span>{/if}
-            {#if def.activation === 'reload'}<span class="badge badge-warning text-[10px]">{t('settings.requiresReload')}</span>{/if}
+            {#if ro}<span class="badge badge-outline text-xs">{t('settings.globalOnly')}</span>{/if}
+            {#if def.activation === 'reload'}<span class="badge badge-warning text-xs">{t('settings.requiresReload')}</span>{/if}
           </div>
           {#if settingDescription(def.key, def.descriptionKey)}
             <p class="mt-0.5 text-xs leading-relaxed text-muted-foreground">{settingDescription(def.key, def.descriptionKey)}</p>
           {/if}
-          <p class="mt-0.5 text-[10.5px] text-muted-foreground/90">
+          <p class="mt-0.5 text-xs text-muted-foreground/90">
             {t('settings.defaultValue')}: <span class="font-mono">{def.kind === 'bool' ? (def.default ? t('settings.valueOn') : t('settings.valueOff')) : String(def.default ?? '—')}</span>
             {#if overridden && !ro}
               · <button type="button" class="underline underline-offset-2 hover:text-foreground" disabled={resetting} onclick={() => resetOne(def.key)}>{isMailboxScope ? t('settings.resetOverride') : t('settings.resetOverride')}</button>
@@ -332,7 +332,7 @@
                     setEdit(def.key, raw === '' ? '' : Number(raw));
                   }}
                 />
-                {#if def.unit}<span class="shrink-0 text-[11px] text-muted-foreground">{settingUnit(def.unit)}</span>{/if}
+                {#if def.unit}<span class="shrink-0 text-xs text-muted-foreground">{settingUnit(def.unit)}</span>{/if}
               </div>
             {:else if def.enum && def.enum.length > 0 || def.key === 'compose.defaultMailboxId'}
               <Select
@@ -381,7 +381,7 @@
     </Button>
   </div>
   {#if pendingCount > 0}
-    <p class="text-right text-[11px] text-warning-fg">{t('settings.unsavedNotice', { count: pendingCount })}</p>
+    <p class="text-right text-xs text-warning-fg">{t('settings.unsavedNotice', { count: pendingCount })}</p>
   {/if}
 </div>
 

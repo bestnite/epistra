@@ -550,7 +550,7 @@
   {:else if loading && !providers && mailboxes.length === 0}
     <div class="flex flex-col gap-3"><Skeleton className="h-36 w-full" /><Skeleton className="h-36 w-full" /><Skeleton className="h-28 w-full" /></div>
   {:else}
-    <p class="text-[11px] text-muted-foreground">{t('settings.connections.intro')}</p>
+    <p class="text-xs text-muted-foreground">{t('settings.connections.intro')}</p>
 
     <!-- OAuth providers -->
     <section>
@@ -573,12 +573,12 @@
             <div>
               <span class="label-text">{t('settings.connections.callbackUrl')}</span>
               <div class="mt-1 flex items-center gap-1.5">
-                <code class="min-w-0 flex-1 break-all rounded-md border border-border bg-muted/25 px-2 py-1.5 font-mono text-[10.5px]">{callback || '—'}</code>
+                <code class="min-w-0 flex-1 break-all rounded-md border border-border bg-muted/25 px-2 py-1.5 font-mono text-xs">{callback || '—'}</code>
                 <IconButton label={t('settings.connections.copyCallback')} size="sm" disabled={!callback} onclick={() => copyCallback(p.id)}>
                   {#if copiedCallback === p.id}<Check class="size-3.5 text-success-fg" aria-hidden="true" />{:else}<Copy class="size-3.5" aria-hidden="true" />{/if}
                 </IconButton>
               </div>
-              <p class="mt-1 text-[10.5px] text-muted-foreground">{t('settings.connections.callbackHint')}</p>
+              <p class="mt-1 text-xs text-muted-foreground">{t('settings.connections.callbackHint')}</p>
             </div>
             {#if ed.error}<div class="banner banner-destructive" role="alert"><CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span>{ed.error}</span></div>{/if}
             <div class="grid gap-2 sm:grid-cols-2">
@@ -592,11 +592,11 @@
               </label>
             </div>
             <div class="flex flex-wrap items-center justify-end gap-1.5">
-              {#if p.info?.hasSecret}<span class="mr-auto text-[10.5px] text-muted-foreground">{t('settings.connections.secretConfigured')} · {t('settings.connections.secretReplace')} / {t('settings.connections.clientSecret')}</span>{/if}
+              {#if p.info?.hasSecret}<span class="mr-auto text-xs text-muted-foreground">{t('settings.connections.secretConfigured')} · {t('settings.connections.secretReplace')} / {t('settings.connections.clientSecret')}</span>{/if}
               <Button variant="outline" size="sm" loading={ed.saving} onclick={() => saveProvider(p.id)}>{t('settings.connections.saveProvider')}</Button>
               <Button variant="primary" size="sm" disabled={!p.configured} onclick={() => authorize(p.id)}><Link2 class="size-3.5" aria-hidden="true" /> {p.id === 'gmail' ? t('settings.connections.connectGmail') : t('settings.connections.connectGraph')}</Button>
             </div>
-            {#if !p.configured}<p class="text-[10.5px] text-muted-foreground">{t('settings.connections.oauthNotConfiguredHint')}</p>{/if}
+            {#if !p.configured}<p class="text-xs text-muted-foreground">{t('settings.connections.oauthNotConfiguredHint')}</p>{/if}
           </div>
         {/each}
       </div>
@@ -607,7 +607,7 @@
       <div class="flex flex-wrap items-start justify-between gap-2">
         <div>
           <h2 class="flex items-center gap-1.5 text-sm font-semibold"><Mail class="size-4" aria-hidden="true" /> {t('settings.connections.mailboxesTitle')}</h2>
-          <p class="mt-0.5 text-[11px] text-muted-foreground">{t('settings.connections.intro')}</p>
+          <p class="mt-0.5 text-xs text-muted-foreground">{t('settings.connections.intro')}</p>
         </div>
         <div class="flex flex-wrap gap-1.5">
           <Button variant="ghost" size="sm" loading={loading} onclick={loadAll}><RefreshCw class="size-3.5" aria-hidden="true" /> {t('common.refresh')}</Button>
@@ -629,22 +629,22 @@
               <div class="flex flex-wrap items-start gap-2">
                 <div class="min-w-0 flex-1">
                   <div class="flex flex-wrap items-center gap-1.5">
-                    <h3 class="truncate text-[13px] font-semibold">{m.name}</h3>
+                    <h3 class="truncate text-sm font-semibold">{m.name}</h3>
                     <Badge variant="outline">{providerName(m.provider)}</Badge>
                     <Badge variant={m.state === 'active' ? 'success' : m.state === 'error' ? 'destructive' : 'warning'}>{mailboxStateLabel(m.state)}</Badge>
                     {#if m.initialSync || !m.lastSuccessAt}<Badge variant="outline">{t('settings.connections.initialSyncStarting')}</Badge>{:else}<Badge variant="outline">{t('settings.connections.initialSyncDone')}</Badge>{/if}
                     {#if m.possibleGap}<Badge variant="warning">{t('settings.connections.gap')}</Badge>{/if}
                     {#if !m.hasCredential}<Badge variant="destructive">{t('settings.connections.passwordRequired')}</Badge>{/if}
                   </div>
-                  <p class="mt-0.5 break-all text-[11px] text-muted-foreground">{m.email} · {m.displayName || m.name}</p>
-                  <dl class="mt-1.5 grid grid-cols-2 gap-x-3 gap-y-0.5 text-[10.5px] text-muted-foreground sm:grid-cols-3">
+                  <p class="mt-0.5 break-all text-xs text-muted-foreground">{m.email} · {m.displayName || m.name}</p>
+                  <dl class="mt-1.5 grid grid-cols-2 gap-x-3 gap-y-0.5 text-xs text-muted-foreground sm:grid-cols-3">
                     <div class="flex gap-1"><dt>{t('settings.connections.lastSuccess', { time: fmt(m.lastSuccessAt) })}</dt></div>
                     <div class="flex gap-1"><dt>{t('settings.connections.nextCheck', { time: fmt(m.nextRunAt) })}</dt></div>
                     <div class="flex gap-1"><dt>{t('settings.maintenance.state')}:</dt><dd class="text-foreground/80">{m.initialSync ? t('settings.connections.initialSyncStarting') : mailboxStateLabel(m.state)}</dd></div>
                   </dl>
-                  {#if m.lastError}<p class="mt-1 flex items-start gap-1 text-[11px] text-destructive"><CircleAlert class="mt-0.5 size-3.5 shrink-0" aria-hidden="true" /><span>{errorCategory(m.lastError)} · <span class="break-all">{m.lastError}</span></span></p>{/if}
-                  {#if m.possibleGap}<p class="mt-1 flex items-start gap-1 text-[11px] text-warning-fg"><TriangleAlert class="mt-0.5 size-3.5 shrink-0" aria-hidden="true" /><span>{m.gapNote || t('settings.connections.gap')}</span></p>{/if}
-                  {#if actionErrors[m.id]}<p class="mt-1 text-[11px] text-destructive" role="alert">{actionErrors[m.id]}</p>{/if}
+                  {#if m.lastError}<p class="mt-1 flex items-start gap-1 text-xs text-destructive"><CircleAlert class="mt-0.5 size-3.5 shrink-0" aria-hidden="true" /><span>{errorCategory(m.lastError)} · <span class="break-all">{m.lastError}</span></span></p>{/if}
+                  {#if m.possibleGap}<p class="mt-1 flex items-start gap-1 text-xs text-warning-fg"><TriangleAlert class="mt-0.5 size-3.5 shrink-0" aria-hidden="true" /><span>{m.gapNote || t('settings.connections.gap')}</span></p>{/if}
+                  {#if actionErrors[m.id]}<p class="mt-1 text-xs text-destructive" role="alert">{actionErrors[m.id]}</p>{/if}
                 </div>
                 <div class="flex flex-wrap items-center gap-1">
                   {#if m.state === 'paused'}
@@ -706,15 +706,15 @@
     {#if blockedError}<div class="banner banner-destructive" role="alert"><CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span>{blockedError}</span></div>{/if}
     <div class="banner banner-warning"><ShieldAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span>{t('settings.connections.removeBlockedBody')}</span></div>
     <dl class="grid grid-cols-2 gap-2 text-xs">
-      <div class="rounded-md border border-border bg-muted/25 p-2.5"><dt class="text-[11px] text-muted-foreground">{t('settings.connections.draftCountLabel')}</dt><dd class="mt-0.5 text-lg font-semibold tabular-nums">{blockedInfo.draftCount}</dd></div>
-      <div class="rounded-md border border-border bg-muted/25 p-2.5"><dt class="text-[11px] text-muted-foreground">{t('settings.connections.unresolvedAttemptsLabel')}</dt><dd class="mt-0.5 text-lg font-semibold tabular-nums">{blockedInfo.unresolvedAttempts}</dd></div>
+      <div class="rounded-md border border-border bg-muted/25 p-2.5"><dt class="text-xs text-muted-foreground">{t('settings.connections.draftCountLabel')}</dt><dd class="mt-0.5 text-lg font-semibold tabular-nums">{blockedInfo.draftCount}</dd></div>
+      <div class="rounded-md border border-border bg-muted/25 p-2.5"><dt class="text-xs text-muted-foreground">{t('settings.connections.unresolvedAttemptsLabel')}</dt><dd class="mt-0.5 text-lg font-semibold tabular-nums">{blockedInfo.unresolvedAttempts}</dd></div>
     </dl>
-    {#if blockedInfo.detail}<p class="break-words text-[11px] text-muted-foreground">{blockedInfo.detail}</p>{/if}
+    {#if blockedInfo.detail}<p class="break-words text-xs text-muted-foreground">{blockedInfo.detail}</p>{/if}
     {#if blockedInfo.draftCount > 0}
-      <p class="flex items-start gap-1.5 text-[11px] text-muted-foreground"><Info class="mt-0.5 size-3.5 shrink-0" aria-hidden="true" /><span>{t('settings.connections.resolveDrafts')}</span></p>
+      <p class="flex items-start gap-1.5 text-xs text-muted-foreground"><Info class="mt-0.5 size-3.5 shrink-0" aria-hidden="true" /><span>{t('settings.connections.resolveDrafts')}</span></p>
     {/if}
     {#if blockedInfo.unresolvedAttempts > 0}
-      <p class="flex items-start gap-1.5 text-[11px] text-warning-fg"><TriangleAlert class="mt-0.5 size-3.5 shrink-0" aria-hidden="true" /><span>{t('settings.connections.resolveAttempts')}</span></p>
+      <p class="flex items-start gap-1.5 text-xs text-warning-fg"><TriangleAlert class="mt-0.5 size-3.5 shrink-0" aria-hidden="true" /><span>{t('settings.connections.resolveAttempts')}</span></p>
     {/if}
     <div class="flex flex-wrap justify-end gap-2">
       <Button variant="ghost" disabled={blockedBusy} onclick={() => { blockedOpen = false; blockedTarget = null; }}>{t('common.cancel')}</Button>
@@ -780,8 +780,8 @@
       </div>
       <div class="mt-2 flex flex-wrap items-center gap-2">
         <Button variant="outline" size="sm" loading={imapTest === 'busy'} onclick={() => testSide('imap')}><Play class="size-3.5" aria-hidden="true" /> {t('settings.connections.testIncoming')}</Button>
-        {#if imapTest === 'ok'}<span class="flex items-center gap-1 text-[11px] text-success-fg"><CheckCircle2 class="size-3.5" aria-hidden="true" /> {t('settings.connections.testSummaryIncomingOk')}</span>
-        {:else if imapTest === 'fail'}<span class="flex items-center gap-1 text-[11px] text-destructive" role="alert"><CircleAlert class="size-3.5" aria-hidden="true" /> {imapTestError || t('settings.connections.testFailed', { reason: t('common.error') })}</span>{/if}
+        {#if imapTest === 'ok'}<span class="flex items-center gap-1 text-xs text-success-fg"><CheckCircle2 class="size-3.5" aria-hidden="true" /> {t('settings.connections.testSummaryIncomingOk')}</span>
+        {:else if imapTest === 'fail'}<span class="flex items-center gap-1 text-xs text-destructive" role="alert"><CircleAlert class="size-3.5" aria-hidden="true" /> {imapTestError || t('settings.connections.testFailed', { reason: t('common.error') })}</span>{/if}
       </div>
     </fieldset>
 
@@ -790,7 +790,7 @@
       <legend class="flex items-center gap-1.5 px-1 text-xs font-semibold"><Send class="size-3.5" aria-hidden="true" /> {t('settings.connections.outgoingTitle')}</legend>
       <label class="mb-3 flex items-start gap-2 text-xs">
         <Switch checked={form.reuseImapCredentials} ariaLabel={t('settings.connections.reuseCredentials')} onCheckedChange={(v) => { form.reuseImapCredentials = v; }} />
-        <span><span class="block font-medium">{t('settings.connections.reuseCredentials')}</span><span class="mt-0.5 block text-[10.5px] text-muted-foreground">{t('settings.connections.reuseCredentialsHint')}</span></span>
+        <span><span class="block font-medium">{t('settings.connections.reuseCredentials')}</span><span class="mt-0.5 block text-xs text-muted-foreground">{t('settings.connections.reuseCredentialsHint')}</span></span>
       </label>
       <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <label class="flex flex-col gap-1 lg:col-span-2">
@@ -822,8 +822,8 @@
       </div>
       <div class="mt-2 flex flex-wrap items-center gap-2">
         <Button variant="outline" size="sm" loading={smtpTest === 'busy'} onclick={() => testSide('smtp')}><Play class="size-3.5" aria-hidden="true" /> {t('settings.connections.testOutgoing')}</Button>
-        {#if smtpTest === 'ok'}<span class="flex items-center gap-1 text-[11px] text-success-fg"><CheckCircle2 class="size-3.5" aria-hidden="true" /> {t('settings.connections.testSummaryOutgoingOk')}</span>
-        {:else if smtpTest === 'fail'}<span class="flex items-center gap-1 text-[11px] text-destructive" role="alert"><CircleAlert class="size-3.5" aria-hidden="true" /> {smtpTestError || t('settings.connections.testFailed', { reason: t('common.error') })}</span>{/if}
+        {#if smtpTest === 'ok'}<span class="flex items-center gap-1 text-xs text-success-fg"><CheckCircle2 class="size-3.5" aria-hidden="true" /> {t('settings.connections.testSummaryOutgoingOk')}</span>
+        {:else if smtpTest === 'fail'}<span class="flex items-center gap-1 text-xs text-destructive" role="alert"><CircleAlert class="size-3.5" aria-hidden="true" /> {smtpTestError || t('settings.connections.testFailed', { reason: t('common.error') })}</span>{/if}
       </div>
     </fieldset>
 
@@ -857,9 +857,9 @@
       {#if showMapping}
         <div class="border-t border-border p-3">
           {#if folderCandidates.length === 0}
-            <p class="text-[11px] text-muted-foreground">{t('settings.connections.folderMappingHint')}</p>
+            <p class="text-xs text-muted-foreground">{t('settings.connections.folderMappingHint')}</p>
           {:else}
-            <p class="mb-2 text-[11px] text-muted-foreground">{t('settings.connections.folderMappingHint')}</p>
+            <p class="mb-2 text-xs text-muted-foreground">{t('settings.connections.folderMappingHint')}</p>
             <div class="grid gap-2 sm:grid-cols-2">
               {#each MAPPABLE_ROLES as role (role)}
                 <label class="grid grid-cols-[6.5rem_1fr] items-center gap-2">
@@ -878,7 +878,7 @@
       {/if}
     </div>
 
-    <p class="text-[10.5px] text-muted-foreground">{t('settings.connections.manualFolderMapping')} · {t('settings.connections.tlsMode')}: {t('settings.connections.tlsImplicit')} / {t('settings.connections.tlsStarttls')}</p>
+    <p class="text-xs text-muted-foreground">{t('settings.connections.manualFolderMapping')} · {t('settings.connections.tlsMode')}: {t('settings.connections.tlsImplicit')} / {t('settings.connections.tlsStarttls')}</p>
 
     <div class="flex flex-wrap justify-end gap-2 border-t border-border pt-3">
       <Button variant="ghost" type="button" disabled={creating} onclick={() => { addOpen = false; }}>{t('common.cancel')}</Button>

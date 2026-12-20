@@ -244,13 +244,13 @@
         <ArrowLeft class="size-4" aria-hidden="true" />
       </IconButton>
       <div class="min-w-0 flex-1">
-        <h1 class="truncate text-[15px] font-semibold leading-tight tracking-tight">{t('settings.title')}</h1>
-        <p class="truncate text-[11px] text-muted-foreground">
+        <h1 class="truncate text-base font-semibold leading-tight tracking-tight">{t('settings.title')}</h1>
+        <p class="truncate text-xs text-muted-foreground">
           {selectedMailbox ? t('settings.mailboxScope', { mailbox: `${selectedMailbox.name} · ${selectedMailbox.email}` }) : t('settings.subtitle')}
         </p>
       </div>
       <div class="flex flex-wrap items-center gap-1.5">
-        <span class="hidden text-[11px] text-muted-foreground sm:inline">{t('settings.scopeSelector')}</span>
+        <span class="hidden text-xs text-muted-foreground sm:inline">{t('settings.scopeSelector')}</span>
         <div class="w-[12rem] max-w-[52vw] sm:w-[15rem]">
           <Select value={selectedMailboxId} options={scopeOptions} ariaLabel={t('settings.scopeSelector')} onValueChange={requestScope} />
         </div>
@@ -276,12 +276,12 @@
           <Icon class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
           <span class="min-w-0">
             <span class={cn('block truncate text-xs font-medium', section === s.key && 'text-foreground')}>{t(`settings.section.${s.key}`)}</span>
-            <span class="mt-0.5 block text-[10.5px] leading-snug text-muted-foreground">{t(`settings.section.${s.key}.desc`)}</span>
+            <span class="mt-0.5 block text-xs leading-snug text-muted-foreground">{t(`settings.section.${s.key}.desc`)}</span>
           </span>
         </button>
       {/each}
       <div class="mt-auto px-2 pt-3">
-        <p class="rounded-md border border-border bg-background/60 p-2 text-[10.5px] leading-relaxed text-muted-foreground">
+        <p class="rounded-md border border-border bg-background/60 p-2 text-xs leading-relaxed text-muted-foreground">
           <Globe class="mb-1 inline size-3" aria-hidden="true" /> {t('settings.scopeInheritHint')}
         </p>
       </div>

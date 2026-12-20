@@ -1,6 +1,6 @@
 <script lang="ts">
   import { api, ApiError, type SetupStatus, type SetupValidateResult, type SetupMasterKeyResult } from '$lib/api';
-  import { t, localizeError, localizeApiErrorWithCode } from '$lib/i18n/index.svelte';
+  import { t, hasKey, localizeError, localizeApiErrorWithCode } from '$lib/i18n/index.svelte';
   import { app } from '$lib/state.svelte';
   import { router } from '$lib/router.svelte';
   import { cn, copyText, isEmail } from '$lib/utils';
@@ -45,12 +45,14 @@
   let host = $state('127.0.0.1');
   let port = $state(8080);
   let publicBaseUrl = $state('http://localhost:8080');
-  let dataDir = $state('./data');
+  let dataDir = $state('/data');
   let serverError = $state('');
 
   // Step 3
   let engine = $state<'sqlite' | 'postgres'>('sqlite');
-  let sqlitePath = $state('');
+  let customSQLitePath = $state<string>();
+  const defaultSQLitePath = $derived(`${dataDir.trim().replace(/\/+$/, '')}/mail.db`);
+  const sqlitePath = $derived(customSQLitePath ?? defaultSQLitePath);
   let pgHost = $state('');
   let pgPort = $state(5432);
   let pgDatabase = $state('');
@@ -126,8 +128,7 @@
       host = s.listener?.host || host;
       port = s.listener?.port || port;
       publicBaseUrl = s.publicBaseUrl || `http://localhost:${port}`;
-      dataDir = s.dataDir || dataDir;
-      sqlitePath = sqlitePath || `${dataDir.replace(/\/$/, '')}/mail.db`;
+      if (s.dataDir?.startsWith('/')) dataDir = s.dataDir;
       if (s.setupDisabled || (!s.needsSetup && s.hasMasterKey)) {
         return;
       }
@@ -159,11 +160,14 @@
     }
   }
 
-  function errOf(err: unknown, field: string): string {
-    if (err instanceof ApiError) {
-      return err.fieldError(field) || err.fieldErrors()[field] || '';
-    }
-    return '';
+  function setupMessage(code: string, fallback: string): string {
+    const key = `setup.error.${code}`;
+    return hasKey(key) ? t(key) : fallback;
+  }
+
+  function pathError(value: string, field: string): string {
+    if (!value.trim().startsWith('/')) return t('setup.absolutePath');
+    return fieldErrors[field] ? t('setup.cleanPath') : '';
   }
 
   async function submitUnlock() {
@@ -222,12 +226,14 @@
 
   function submitServer() {
     serverError = '';
+    fieldErrors = {};
+    if (!dataDir.trim().startsWith('/')) return;
     if (!listenerValid) {
       serverError = t('setup.validateFailed');
       return;
     }
-    sqlitePath = sqlitePath || `${dataDir.replace(/\/$/, '')}/mail.db`;
     validation = null;
+    dbError = '';
     step = 3;
   }
 
@@ -242,9 +248,10 @@
       return;
     }
     if (!dbFieldsValid) {
-      dbError = engine === 'sqlite' ? 'sqlitePath' : 'database';
+      dbError = t('setup.validateFailed');
       return;
     }
+    if (engine === 'sqlite' && !sqlitePath.trim().startsWith('/')) return;
     dbBusy = true;
     try {
       const database =
@@ -278,6 +285,10 @@
     } catch (err) {
       if (err instanceof ApiError) {
         fieldErrors = err.fieldErrors();
+        if (fieldErrors.dataDir || fieldErrors['listener.host'] || fieldErrors['listener.port'] || fieldErrors.publicBaseUrl) {
+          step = 2;
+          return;
+        }
         dbError = err.fieldErrors()['database'] || localizeApiErrorWithCode(err);
       } else {
         dbError = localizeError(err);
@@ -329,7 +340,9 @@
       app.session.needsSetup = false;
       app.session.setupDisabled = true;
     } catch (err) {
-      activateError = err instanceof ApiError ? (err.fieldError('listener') || localizeApiErrorWithCode(err)) : localizeError(err);
+      activateError = err instanceof ApiError
+        ? setupMessage(err.code(), err.status === 409 ? t('setup.error.setup_conflict') : localizeApiErrorWithCode(err))
+        : localizeError(err);
     } finally {
       activateBusy = false;
     }
@@ -404,7 +417,7 @@
           <li class="flex items-center">
             <div
               class={cn(
-                'flex items-center gap-1.5 rounded-md border px-2 py-1.5 text-[11.5px] font-medium',
+                'flex items-center gap-1.5 rounded-md border px-2 py-1.5 text-sm font-medium',
                 i === step ? 'border-primary bg-primary text-primary-foreground' : stepDone(i) ? 'border-success-border bg-success-bg text-success-fg' : 'border-border bg-card text-muted-foreground'
               )}
               aria-current={i === step ? 'step' : undefined}
@@ -478,8 +491,8 @@
             <FormField label={t('setup.publicBaseUrl')} id="setup-url" required hint={t('setup.publicBaseUrlHint')} className="sm:col-span-2" error={fieldErrors.publicBaseUrl || (!isValidBaseUrl(publicBaseUrl) ? t('setup.publicBaseUrlHint') : '')}>
               <Input id="setup-url" bind:value={publicBaseUrl} placeholder="https://mail.example.com" invalid={!isValidBaseUrl(publicBaseUrl)} />
             </FormField>
-            <FormField label={t('setup.dataDir')} id="setup-datadir" required hint={t('setup.dataDirHint')} className="sm:col-span-2" error={fieldErrors.dataDir || ''}>
-              <Input id="setup-datadir" className="font-mono" bind:value={dataDir} invalid={!dataDir.trim()} />
+            <FormField label={t('setup.dataDir')} id="setup-datadir" required hint={t('setup.dataDirHint')} className="sm:col-span-2" error={pathError(dataDir, 'dataDir')}>
+              <Input id="setup-datadir" className="font-mono" bind:value={dataDir} oninput={() => delete fieldErrors.dataDir} invalid={!!pathError(dataDir, 'dataDir')} />
             </FormField>
             <div class="flex items-center gap-2 sm:col-span-2">
               <Button variant="outline" type="button" onclick={goPrev}><ArrowLeft class="size-4" aria-hidden="true" /> {t('common.previous')}</Button>
@@ -492,7 +505,7 @@
             <p class="mt-1 text-xs text-muted-foreground">{t('setup.databaseHint')}</p>
           </div>
           {#if dbError}<div class="banner banner-destructive" role="alert">{dbError}</div>{/if}
-          <div class="grid max-w-3xl gap-3 sm:grid-cols-2" role="radiogroup" aria-label={t('setup.databaseTitle')}>
+          <div class="grid max-w-3xl gap-3 sm:grid-cols-2" role="radiogroup" aria-label={t('setup.databaseTitle')} inert={dbBusy}>
             <button type="button" role="radio" aria-checked={engine === 'sqlite'} onclick={() => { engine = 'sqlite'; validation = null; }}
               class={cn('flex items-start gap-2.5 rounded-lg border p-3 text-left transition-colors', engine === 'sqlite' ? 'border-primary bg-accent' : 'border-border hover:bg-muted/60')}>
               <Database class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
@@ -505,10 +518,11 @@
             </button>
           </div>
 
-          <form class="grid max-w-3xl gap-4 sm:grid-cols-2" onsubmit={(e) => { e.preventDefault(); testDatabase(); }} oninput={() => { if (validation) validation = null; }}>
+          <form class="grid max-w-3xl gap-4 sm:grid-cols-2" inert={dbBusy} onsubmit={(e) => { e.preventDefault(); testDatabase(); }} oninput={() => { if (validation) validation = null; }}>
             {#if engine === 'sqlite'}
-              <FormField label={t('setup.sqlitePath')} id="setup-sqlite" required className="sm:col-span-2" error={fieldErrors['database.sqlitePath'] || fieldErrors.sqlitePath || ''}>
-                <Input id="setup-sqlite" className="font-mono" bind:value={sqlitePath} invalid={!sqlitePath.trim()} />
+              <FormField label={t('setup.sqlitePath')} id="setup-sqlite" required className="sm:col-span-2" error={pathError(sqlitePath, 'database.sqlitePath')}>
+                <Input id="setup-sqlite" className="font-mono" bind:value={() => sqlitePath, (v: string) => customSQLitePath = v === defaultSQLitePath ? undefined : v}
+                  oninput={() => delete fieldErrors['database.sqlitePath']} invalid={!!pathError(sqlitePath, 'database.sqlitePath')} />
               </FormField>
             {:else}
               <FormField label={t('setup.pgHost')} id="setup-pghost" required error={fieldErrors['database.postgres.host'] || ''}>
@@ -527,7 +541,7 @@
                 <Input id="setup-pgpass" type="password" bind:value={pgPassword} autocomplete="new-password" />
               </FormField>
               <FormField label={t('setup.pgSslMode')} id="setup-pgssl" required>
-                <Select bind:value={pgSslMode} options={[{ value: 'verify-full', label: t('option.verify-full') }, { value: 'verify-ca', label: t('option.verify-ca') }]} />
+                <Select bind:value={pgSslMode} onValueChange={() => validation = null} options={[{ value: 'verify-full', label: t('option.verify-full') }, { value: 'verify-ca', label: t('option.verify-ca') }]} />
               </FormField>
               <FormField label={t('setup.pgCaCert')} id="setup-pgca" className="sm:col-span-2" error={fieldErrors['database.postgres.caCert'] || ''}>
                 <Textarea id="setup-pgca" className="font-mono text-xs" rows={3} bind:value={pgCaCert} placeholder="-----BEGIN CERTIFICATE-----" />
@@ -539,7 +553,7 @@
                 <Input id="setup-pgpool" type="number" bind:value={pgPoolSize} min={1} max={64} />
               </FormField>
               <label class="flex items-start gap-2.5 rounded-md border border-border bg-muted/40 p-2.5 text-xs leading-relaxed sm:col-span-2">
-                <Checkbox bind:checked={approvePrivate} ariaLabel={t('setup.approvePrivate')} />
+                <Checkbox bind:checked={approvePrivate} onCheckedChange={() => validation = null} ariaLabel={t('setup.approvePrivate')} />
                 <span>{t('setup.approvePrivate')}</span>
               </label>
             {/if}
@@ -564,13 +578,15 @@
                     {:else}
                       <CircleAlert class="mt-0.5 size-3.5 shrink-0 text-destructive" aria-hidden="true" />
                     {/if}
-                    <span class="min-w-0 flex-1"><span class="font-medium">{check.name}</span> <span class="text-muted-foreground">— {check.message}</span></span>
+                    <span class="min-w-0 flex-1"><span class="font-medium">{hasKey(`setup.check.${check.name}`) ? t(`setup.check.${check.name}`) : check.name}</span>
+                      {#if check.message}<span class="text-muted-foreground"> — {setupMessage(check.message, check.message)}</span>{/if}
+                    </span>
                     <Badge variant={check.ok ? 'success' : 'destructive'}>{check.ok ? t('setup.checkPass') : t('setup.checkFail')}</Badge>
                   </li>
                 {/each}
               </ul>
               {#if validation.ok && validation.callbacks}
-                <div class="mt-3 grid gap-1 border-t border-current/15 pt-2 text-[11px] text-muted-foreground">
+                <div class="mt-3 grid min-w-0 gap-1 border-t border-current/15 pt-2 text-xs text-muted-foreground">
                   {#if validation.callbacks.gmail}<div class="truncate">Gmail: <span class="font-mono text-foreground">{validation.callbacks.gmail}</span></div>{/if}
                   {#if validation.callbacks.graph}<div class="truncate">Graph: <span class="font-mono text-foreground">{validation.callbacks.graph}</span></div>{/if}
                 </div>
@@ -610,17 +626,17 @@
                 <p class="text-xs font-semibold text-warning-fg">{t('setup.recoveryTitle')}</p>
                 <p class="mt-1 text-xs text-warning-fg/90">{t('setup.recoveryHint')} {t('setup.recoveryShownOnce')}</p>
                 <div class="mt-2 flex items-center gap-2">
-                  <code class="min-w-0 flex-1 select-all overflow-x-auto rounded-md border border-warning-border bg-background px-2.5 py-2 font-mono text-[12px] text-foreground">{keyResult.recoveryCredential}</code>
+                  <code class="min-w-0 flex-1 select-all break-all rounded-md border border-warning-border bg-background px-2.5 py-2 font-mono text-sm text-foreground">{keyResult.recoveryCredential}</code>
                   <Button variant="outline" onclick={copyCredential}><Copy class="size-3.5" aria-hidden="true" /> {copied ? t('common.copied') : t('setup.copyCredential')}</Button>
                 </div>
               </div>
-              <label class="flex items-start gap-2.5 text-[13px]">
+              <label class="flex items-start gap-2.5 text-sm">
                 <Checkbox bind:checked={savedConfirm} ariaLabel={t('setup.recoverySaved')} />
                 <span>{t('setup.recoverySaved')}</span>
               </label>
               <div class="flex items-center gap-2">
                 <Button variant="outline" type="button" onclick={() => { keyResult = null; savedConfirm = false; }}>{t('common.back')}</Button>
-                <Button variant="primary" disabled={!savedConfirm} onclick={() => { if (savedConfirm) step = 5; }}>{t('common.next')} <ArrowRight class="size-4" aria-hidden="true" /></Button>
+                <Button variant="primary" disabled={!savedConfirm} onclick={() => { if (savedConfirm) { activateError = ''; step = 5; } }}>{t('common.next')} <ArrowRight class="size-4" aria-hidden="true" /></Button>
               </div>
             </div>
           {/if}
@@ -630,7 +646,7 @@
             <p class="mt-1 text-xs text-muted-foreground">{t('setup.activateHint')}</p>
           </div>
           {#if activateError}<div class="banner banner-destructive" role="alert">{activateError}</div>{/if}
-          <dl class="grid max-w-2xl gap-2 text-xs sm:grid-cols-[10rem_1fr]">
+          <dl class="grid max-w-2xl gap-2 text-sm [overflow-wrap:anywhere] sm:grid-cols-[10rem_1fr]">
             <dt class="text-muted-foreground">{t('setup.summaryServer')}</dt>
             <dd class="font-mono">{host}:{port} · {publicBaseUrl} · {dataDir}</dd>
             <dt class="text-muted-foreground">{t('setup.summaryDatabase')}</dt>
@@ -642,6 +658,9 @@
           </dl>
           <div class="flex flex-wrap items-center gap-2">
             <Button variant="outline" onclick={goPrev} disabled={activateBusy}><ArrowLeft class="size-4" aria-hidden="true" /> {t('common.previous')}</Button>
+            {#if activateError}
+              <Button variant="outline" onclick={() => { validation = null; step = 2; }}>{t('setup.recheck')}</Button>
+            {/if}
             <Button variant="primary" loading={activateBusy} disabled={!validation?.ok || !keyResult || !savedConfirm} onclick={activate}>
               <ShieldCheck class="size-4" aria-hidden="true" /> {activateBusy ? t('setup.activating') : t('setup.activate')}
             </Button>

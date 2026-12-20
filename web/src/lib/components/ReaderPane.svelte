@@ -1423,7 +1423,7 @@
     const csp = "default-src 'none'; img-src data: blob:; style-src 'unsafe-inline'; font-src 'none'; media-src 'none'; frame-src 'none'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
     return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${csp}"><meta name="referrer" content="no-referrer"><meta name="viewport" content="width=device-width, initial-scale=1"><style>
 html,body{margin:0;padding:0;background:transparent;}
-body{font-family:ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,"Noto Sans SC",sans-serif;font-size:14px;line-height:1.6;color:${fg};overflow-wrap:anywhere;word-break:break-word;padding:2px 2px 10px;}
+body{font-family:ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,"Noto Sans SC",sans-serif;font-size:${app.densityPref === 'compact' ? '87.5%' : '100%'};line-height:1.6;color:${fg};overflow-wrap:anywhere;word-break:break-word;padding:2px 2px 10px;}
 p{margin:0 0 .75em;}
 a[data-mail-link-id]{color:${link};text-decoration:underline;text-underline-offset:2px;cursor:pointer;}
 a[data-mail-link-id]:focus-visible{outline:2px solid ${link};outline-offset:2px;}
@@ -1437,7 +1437,7 @@ img{max-width:100%;height:auto;}
 img[data-mail-image-id]{display:inline-block;min-width:96px;min-height:36px;box-sizing:border-box;border:1px dashed ${border};border-radius:4px;background:${box};color:${muted};font-size:12px;line-height:1.4;padding:6px 8px;vertical-align:middle;}
 img[data-mail-image-id][src]{min-width:0;min-height:0;border:0;background:transparent;padding:0;}
 img[data-load-failed="true"]{border-style:dashed;border-color:#b45309;}
-pre{white-space:pre-wrap;background:${box};padding:8px;border-radius:6px;font-family:ui-monospace,monospace;font-size:12.5px;}
+pre{white-space:pre-wrap;background:${box};padding:8px;border-radius:6px;font-family:ui-monospace,monospace;font-size:.875em;}
 h1,h2,h3{line-height:1.25;margin:.8em 0 .4em;}
 h1{font-size:1.35em;}h2{font-size:1.2em;}h3{font-size:1.05em;}
 hr{border:0;border-top:1px solid ${border};margin:1em 0;}
@@ -1645,19 +1645,19 @@ hr{border:0;border-top:1px solid ${border};margin:1em 0;}
             <ArrowLeft class="size-4" aria-hidden="true" /> <span class="hidden sm:inline">{t('reader.back')}</span>
           </Button>
         {/if}
-        <div class="flex size-7 shrink-0 items-center justify-center rounded-full bg-muted text-[11px] font-semibold text-muted-foreground" aria-hidden="true">
+        <div class="flex size-7 shrink-0 items-center justify-center rounded-full bg-muted text-xs font-semibold text-muted-foreground" aria-hidden="true">
           {(detail.message.fromName || detail.message.fromAddress || '?').slice(0, 1).toUpperCase()}
         </div>
         <div class="min-w-0 flex-1">
           <div class="flex min-w-0 flex-wrap items-baseline gap-x-2">
-            <span class="truncate text-[13px] font-semibold">{detail.message.fromName || detail.message.fromAddress}</span>
+            <span class="truncate text-sm font-semibold">{detail.message.fromName || detail.message.fromAddress}</span>
             <span class="truncate text-xs text-muted-foreground">&lt;{detail.message.fromAddress}&gt;</span>
           </div>
         </div>
         <Badge variant="outline" className="max-w-[15rem] shrink-0 truncate" title={mailboxLabel}>
           <Mail class="size-3 shrink-0" aria-hidden="true" /> <span class="truncate">{t('reader.sourceMailbox', { mailbox: detail.message.mailboxName || detail.message.mailboxEmail || '' })}</span>
         </Badge>
-        <span class="shrink-0 text-[11px] tabular-nums text-muted-foreground">{displayDate}</span>
+        <span class="shrink-0 text-xs tabular-nums text-muted-foreground">{displayDate}</span>
         <DropdownMenu items={moreItems} triggerLabel={t('reader.moreActions')} triggerTitle={t('reader.moreActions')} triggerClass="icon-btn icon-btn-sm">
           {#snippet trigger()}<MoreHorizontal class="size-4" aria-hidden="true" />{/snippet}
         </DropdownMenu>
@@ -1665,7 +1665,7 @@ hr{border:0;border-top:1px solid ${border};margin:1em 0;}
 
       <!-- Narrow-screen receiving mailbox line, before external actions -->
       {#if mailboxLabel}
-        <div class="px-3 pb-1 text-[11px] text-muted-foreground md:hidden">
+        <div class="px-3 pb-1 text-xs text-muted-foreground md:hidden">
           {t('reader.mailboxBeforeActions', { mailbox: detail.message.mailboxName || '', email: detail.message.mailboxEmail || '' })}
         </div>
       {/if}
@@ -1702,8 +1702,8 @@ hr{border:0;border-top:1px solid ${border};margin:1em 0;}
 
       <!-- Subject -->
       <div class="px-3 pb-2">
-        <h2 class="text-[15px] font-semibold leading-snug tracking-tight">{detail.message.subject || t('list.noSubject')}</h2>
-        <div class="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
+        <h2 class="text-base font-semibold leading-snug tracking-tight">{detail.message.subject || t('list.noSubject')}</h2>
+        <div class="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
           <span class="inline-flex min-w-0 items-center gap-1"><span class="shrink-0 text-foreground/70">{t('reader.to')}:</span><span class="truncate">{(detail.message.to || []).map((a) => a.name ? `${a.name} <${a.email}>` : a.email).join(', ') || '—'}</span></span>
           {#if detail.message.cc?.length}
             <span class="inline-flex min-w-0 items-center gap-1"><span class="shrink-0 text-foreground/70">{t('reader.cc')}:</span><span class="truncate">{detail.message.cc.map((a) => a.email).join(', ')}</span></span>
@@ -1804,7 +1804,7 @@ hr{border:0;border-top:1px solid ${border};margin:1em 0;}
               <ImageOff class="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
               <div class="min-w-0 flex-1">
                 <p class="text-xs font-semibold">{t('remote.blockedTitle')} <span class="font-normal text-muted-foreground">· {t('remote.blockedSites', { sites: remoteBlockedSites.length, resources: remoteBlockedSites.reduce((n, s) => n + s.count, 0) })}</span></p>
-                <p class="mt-0.5 text-[11px] leading-relaxed text-muted-foreground">{t('remote.noticeWarning')}</p>
+                <p class="mt-0.5 text-xs leading-relaxed text-muted-foreground">{t('remote.noticeWarning')}</p>
               </div>
               <div class="flex flex-wrap items-center gap-1.5">
                 {#if eligibleSites.length > 0}
@@ -1832,7 +1832,7 @@ hr{border:0;border-top:1px solid ${border};margin:1em 0;}
                           <Badge variant={site.eligible ? 'outline' : 'warning'}>{site.eligible ? t('remote.siteEligible') : t('remote.siteIneligible')}</Badge>
                         </div>
                         {#if site.reasons?.length}
-                          <p class="mt-1 break-words text-[11px] leading-snug text-muted-foreground">
+                          <p class="mt-1 break-words text-xs leading-snug text-muted-foreground">
                             {t('remote.siteReason', { reason: site.reasons.map(reasonText).join(' · ') })}
                           </p>
                         {/if}
@@ -1858,13 +1858,13 @@ hr{border:0;border-top:1px solid ${border};margin:1em 0;}
               </ul>
             {/if}
             {#if detail.viewer.remote.authEvidence}
-              <p class="mt-1.5 text-[11px] text-muted-foreground">{t('remote.siteReason', { reason: reasonText(detail.viewer.remote.authEvidence) })}</p>
+              <p class="mt-1.5 text-xs text-muted-foreground">{t('remote.siteReason', { reason: reasonText(detail.viewer.remote.authEvidence) })}</p>
             {/if}
           </div>
         {/if}
 
         {#if contentMode === 'text'}
-          <pre class="mail-prose whitespace-pre-wrap break-words font-sans text-[13px] leading-relaxed">{detail.viewer.plainText || ''}</pre>
+          <pre class="mail-prose whitespace-pre-wrap break-words font-sans leading-relaxed">{detail.viewer.plainText || ''}</pre>
         {:else if frameDoc}
           <iframe
             bind:this={frame}
@@ -1893,7 +1893,7 @@ hr{border:0;border-top:1px solid ${border};margin:1em 0;}
                   >
                     <Paperclip class="size-3.5 shrink-0" aria-hidden="true" />
                     <span class="truncate">{att.filename}</span>
-                    <span class="shrink-0 text-[10px] text-muted-foreground">{formatBytes(att.size)}</span>
+                    <span class="shrink-0 text-xs text-muted-foreground">{formatBytes(att.size)}</span>
                     {#if attachmentBusy === att.partId}
                       <LoaderCircle class="size-3.5 animate-spin" aria-hidden="true" />
                     {:else}
@@ -1911,7 +1911,7 @@ hr{border:0;border-top:1px solid ${border};margin:1em 0;}
     <!-- Link destination hover/focus status bar -->
     {#if hoveredLink}
       <div class="pointer-events-none absolute inset-x-0 bottom-0 z-10 px-2 pb-2">
-        <div class="mx-auto flex max-w-2xl flex-wrap items-center gap-x-2 gap-y-1 rounded-md border border-border bg-popover/95 px-2.5 py-1.5 text-[11px] text-popover-foreground shadow-[var(--shadow-pop)] backdrop-blur">
+        <div class="mx-auto flex max-w-2xl flex-wrap items-center gap-x-2 gap-y-1 rounded-md border border-border bg-popover/95 px-2.5 py-1.5 text-xs text-popover-foreground shadow-[var(--shadow-pop)] backdrop-blur">
           <Link2 class="size-3.5 shrink-0" aria-hidden="true" />
           <span class="min-w-0 truncate">{t('link.destinationHost', { host: hoveredLink.displayHost || hoveredLink.actualHost })}</span>
           {#if hoveredLink.hostMismatch}<Badge variant="warning">{t('link.mismatchBadge')}</Badge>{/if}
@@ -1971,7 +1971,7 @@ hr{border:0;border-top:1px solid ${border};margin:1em 0;}
 
 <!-- Inspect headers -->
 <Dialog bind:open={headersOpen} title={t('reader.headerInspectTitle')} description={t('reader.headerInspectNote')} size="lg">
-  <pre class="max-h-[55vh] overflow-auto whitespace-pre-wrap break-all rounded-md border border-border bg-muted/50 p-3 font-mono text-[11.5px] leading-relaxed">{inspectText || t('reader.messageIdUnavailable')}</pre>
+  <pre class="max-h-[55vh] overflow-auto whitespace-pre-wrap break-all rounded-md border border-border bg-muted/50 p-3 font-mono text-xs leading-relaxed">{inspectText || t('reader.messageIdUnavailable')}</pre>
   <div class="mt-3 flex flex-wrap justify-end gap-2">
     <Button variant="outline" onclick={() => copyLabeled(inspectText, t('reader.inspectHeaders'))}><Copy class="size-3.5" aria-hidden="true" /> {t('reader.headerCopyAll')}</Button>
     <Button variant="secondary" onclick={() => { headersOpen = false; }}>{t('common.close')}</Button>
@@ -2073,7 +2073,7 @@ hr{border:0;border-top:1px solid ${border};margin:1em 0;}
           <p class="mt-1 leading-relaxed">
             {unsubOutcome.status === 'accepted' ? t('unsub.oneClickAcceptedBody') : unsubOutcome.status === 'rejected' ? t('unsub.oneClickRejectedBody') : unsubOutcome.status === 'unknown' ? t('unsub.oneClickUnknownBody') : ''}
           </p>
-          {#if unsubOutcome.httpStatus}<p class="mt-1 text-[11px] text-muted-foreground">HTTP {unsubOutcome.httpStatus}</p>{/if}
+          {#if unsubOutcome.httpStatus}<p class="mt-1 text-xs text-muted-foreground">HTTP {unsubOutcome.httpStatus}</p>{/if}
         </div>
       {:else if latestAttempt}
         <div class="rounded-md border border-border bg-muted/35 p-2.5 text-xs" role="status">
@@ -2097,20 +2097,20 @@ hr{border:0;border-top:1px solid ${border};margin:1em 0;}
               <li class="rounded-md border border-border bg-background p-2.5">
                 <div class="flex flex-wrap items-start gap-2">
                   <div class="min-w-0 flex-1">
-                    <p class="flex flex-wrap items-center gap-1.5 text-[13px] font-medium">
+                    <p class="flex flex-wrap items-center gap-1.5 text-sm font-medium">
                       <span>{methodLabel(opt.method)}</span>
                       <Badge variant={blocked ? 'warning' : 'success'}>{blocked ? t('unsub.ineligible') : t('unsub.eligible')}</Badge>
                     </p>
                     {#if opt.host || opt.address}
-                      <p class="mt-0.5 break-all font-mono text-[11px] text-muted-foreground">{opt.host || opt.address}</p>
+                      <p class="mt-0.5 break-all font-mono text-xs text-muted-foreground">{opt.host || opt.address}</p>
                     {/if}
-                    {#if blocked}<p class="mt-1 text-[11px] text-muted-foreground">{t('unsub.methodUnavailableReason', { reason: blocked })}</p>{/if}
+                    {#if blocked}<p class="mt-1 text-xs text-muted-foreground">{t('unsub.methodUnavailableReason', { reason: blocked })}</p>{/if}
                     {#if opt.method === 'one_click'}
-                      <p class="mt-1 text-[11px] leading-relaxed text-muted-foreground">{t('unsub.oneClickWarning')}</p>
+                      <p class="mt-1 text-xs leading-relaxed text-muted-foreground">{t('unsub.oneClickWarning')}</p>
                     {:else if opt.method === 'https'}
-                      <p class="mt-1 text-[11px] leading-relaxed text-muted-foreground">{t('unsub.openPageHint', { host: opt.host || '…' })}</p>
+                      <p class="mt-1 text-xs leading-relaxed text-muted-foreground">{t('unsub.openPageHint', { host: opt.host || '…' })}</p>
                     {:else if opt.method === 'mailto'}
-                      <p class="mt-1 text-[11px] leading-relaxed text-muted-foreground">{t('unsub.prepareEmailHint')}</p>
+                      <p class="mt-1 text-xs leading-relaxed text-muted-foreground">{t('unsub.prepareEmailHint')}</p>
                     {/if}
                   </div>
                   <div class="flex shrink-0 items-center gap-1.5">
@@ -2137,7 +2137,7 @@ hr{border:0;border-top:1px solid ${border};margin:1em 0;}
               </li>
             {/each}
           </ul>
-          <p class="mt-1.5 text-[11px] text-muted-foreground">{t('unsub.advertisedOrder')} {t('unsub.listTokenNote')}</p>
+          <p class="mt-1.5 text-xs text-muted-foreground">{t('unsub.advertisedOrder')} {t('unsub.listTokenNote')}</p>
         {/if}
       </div>
 
@@ -2145,21 +2145,21 @@ hr{border:0;border-top:1px solid ${border};margin:1em 0;}
         <div class="rounded-md border border-primary/40 bg-accent p-3" role="group" aria-label={t('unsub.oneClickSubmit')}>
           <p class="text-xs font-semibold">{t('unsub.oneClickSubmit')}</p>
           <p class="mt-1 text-xs">{t('unsub.oneClickTarget', { host: unsubPrepared.targetHost })}</p>
-          {#if unsubPrepared.warning}<p class="mt-1 text-[11px] text-muted-foreground">{unsubPrepared.warning}</p>{/if}
-          <p class="mt-1 text-[11px] text-muted-foreground">{t('unsub.oneClickWarning')}</p>
+          {#if unsubPrepared.warning}<p class="mt-1 text-xs text-muted-foreground">{unsubPrepared.warning}</p>{/if}
+          <p class="mt-1 text-xs text-muted-foreground">{t('unsub.oneClickWarning')}</p>
           <div class="mt-2 flex flex-wrap items-center gap-2">
             <Button variant="primary" size="sm" loading={unsubConfirming} disabled={unsubConfirming} onclick={confirmOneClick}>
               {unsubConfirming ? t('unsub.oneClickSubmitting') : t('unsub.oneClickSubmit')}
             </Button>
             <Button variant="ghost" size="sm" disabled={unsubConfirming} onclick={() => { unsubPrepared = null; }}>{t('common.cancel')}</Button>
-            {#if unsubPrepared.expiresAt}<span class="text-[11px] text-muted-foreground">{formatDate(unsubPrepared.expiresAt, eff.dateFormat, eff.timeZone)}</span>{/if}
+            {#if unsubPrepared.expiresAt}<span class="text-xs text-muted-foreground">{formatDate(unsubPrepared.expiresAt, eff.dateFormat, eff.timeZone)}</span>{/if}
           </div>
         </div>
       {:else if unsubPrepared?.kind === 'open'}
         <div class="rounded-md border border-border bg-muted/40 p-3">
           <p class="text-xs font-semibold">{t('unsub.openPage')}</p>
           <p class="mt-1 text-xs">{t('unsub.openPageHint', { host: unsubPrepared.host })}</p>
-          {#if unsubPrepared.warning}<p class="mt-1 text-[11px] text-warning-fg">{unsubPrepared.warning}</p>{/if}
+          {#if unsubPrepared.warning}<p class="mt-1 text-xs text-warning-fg">{unsubPrepared.warning}</p>{/if}
           <div class="mt-2 flex flex-wrap items-center gap-2">
             <Button variant="primary" size="sm" onclick={openPreparedPage}><ExternalLink class="size-3.5" aria-hidden="true" /> {t('unsub.openExternalNow', { host: unsubPrepared.host })}</Button>
             <Button variant="outline" size="sm" onclick={() => copyLabeled(unsubPrepared?.kind === 'open' ? unsubPrepared.url : '', t('unsub.copyLink'))}><Copy class="size-3.5" aria-hidden="true" /> {t('unsub.copyLink')}</Button>
@@ -2177,7 +2177,7 @@ hr{border:0;border-top:1px solid ${border};margin:1em 0;}
             <Archive class="size-3.5" aria-hidden="true" /> {t('unsub.altJunk')}
           </Button>
         </div>
-        <p class="mt-1 text-[11px] text-muted-foreground">{t('mute.intro')}</p>
+        <p class="mt-1 text-xs text-muted-foreground">{t('mute.intro')}</p>
       </div>
 
       <div class="border-t border-border pt-2.5">
@@ -2189,7 +2189,7 @@ hr{border:0;border-top:1px solid ${border};margin:1em 0;}
         {:else}
           <ul class="flex flex-col gap-1">
             {#each [...unsubAttempts].sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || '')) as att (att.id)}
-              <li class="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-md border border-border px-2 py-1.5 text-[11.5px]">
+              <li class="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-md border border-border px-2 py-1.5 text-xs">
                 <Badge variant={att.status === 'accepted' ? 'success' : att.status === 'rejected' ? 'destructive' : 'warning'}>{attemptStatusText(att.status)}</Badge>
                 <span class="font-mono text-muted-foreground">{att.targetHost}</span>
                 <span class="text-muted-foreground">{t('unsub.attemptAt', { time: formatDate(att.createdAt, eff.dateFormat, eff.timeZone), method: methodLabel(att.method), host: att.targetHost })}</span>
@@ -2212,8 +2212,8 @@ hr{border:0;border-top:1px solid ${border};margin:1em 0;}
     <div class="flex flex-col gap-3">
       <div class="flex flex-col gap-2 rounded-md border border-border bg-muted/35 p-2.5 text-xs">
         <p class="font-medium">{relatedMode === 'list' ? t('related.byList') : t('related.bySender')}</p>
-        <p class="break-all font-mono text-[11px] text-muted-foreground">{relatedMode === 'list' ? listId : fromAddress}</p>
-        {#if relatedMode === 'list'}<p class="text-[11px] text-muted-foreground">{t('related.filterLocal')}</p>{/if}
+        <p class="break-all font-mono text-xs text-muted-foreground">{relatedMode === 'list' ? listId : fromAddress}</p>
+        {#if relatedMode === 'list'}<p class="text-xs text-muted-foreground">{t('related.filterLocal')}</p>{/if}
         <label class="flex items-center gap-2">
           <Checkbox bind:checked={relatedWiden} ariaLabel={t('related.scopeWiden')} onCheckedChange={() => { void runRelated(); }} />
           <span>{t('related.scopeWiden')}</span>
@@ -2279,7 +2279,7 @@ hr{border:0;border-top:1px solid ${border};margin:1em 0;}
                 <Checkbox checked={Boolean(relatedSelected[item.msg.id])} ariaLabel={item.msg.subject || t('list.noSubject')} onCheckedChange={(v) => toggleRelated(item.msg.id, v)} className="mt-0.5" />
                 <button type="button" class="min-w-0 flex-1 text-left" onclick={() => openRelatedMessage(item.msg.id)}>
                   <p class="truncate font-medium">{item.msg.subject || t('list.noSubject')}</p>
-                  <p class="mt-0.5 truncate text-[11px] text-muted-foreground">{item.msg.fromName || item.msg.fromAddress} · {item.msg.mailboxName} · {formatDate(item.msg.receivedAt, eff.dateFormat, eff.timeZone)}</p>
+                  <p class="mt-0.5 truncate text-xs text-muted-foreground">{item.msg.fromName || item.msg.fromAddress} · {item.msg.mailboxName} · {formatDate(item.msg.receivedAt, eff.dateFormat, eff.timeZone)}</p>
                 </button>
               </li>
             {/each}
@@ -2344,7 +2344,7 @@ hr{border:0;border-top:1px solid ${border};margin:1em 0;}
             </div>
           {/if}
           {#if mutePreview.wouldBeOverriddenBy}
-            <p class="text-[11px] text-muted-foreground">{t('mute.intro')}</p>
+            <p class="text-xs text-muted-foreground">{t('mute.intro')}</p>
           {/if}
         </div>
       {:else if !muteError}
@@ -2387,7 +2387,7 @@ hr{border:0;border-top:1px solid ${border};margin:1em 0;}
           </Button>
         </div>
         {#if !receipt?.canSend && receipt?.suppressedReason}
-          <p class="text-[11px] text-muted-foreground">{t('receipt.suppressed', { reason: receipt.suppressedReason })}</p>
+          <p class="text-xs text-muted-foreground">{t('receipt.suppressed', { reason: receipt.suppressedReason })}</p>
         {/if}
       {:else}
         <div class="flex justify-end">

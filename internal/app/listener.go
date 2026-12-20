@@ -127,24 +127,6 @@ func (r *Runtime) StartHTTP(ctx context.Context, handler http.Handler, listenOve
 	return nil
 }
 
-// listenerOwnsAddress reports whether this runtime's active HTTP manager
-// already owns the requested bind address, so a setup bind probe can succeed
-// without fighting the process's own bootstrap listener.
-func (r *Runtime) listenerOwnsAddress(cfg bootstrap.ListenerConfig) bool {
-	m := r.Listener()
-	if m == nil {
-		return false
-	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	for _, e := range []*listenerEntry{m.current, m.pending} {
-		if e != nil && listenerCovers(e.cfg, cfg) {
-			return true
-		}
-	}
-	return false
-}
-
 func isWildcardHost(host string) bool {
 	h := strings.TrimSpace(host)
 	return h == "" || h == "0.0.0.0" || h == "::"
@@ -159,19 +141,6 @@ func hostEqualStrict(a, b string) bool {
 		return ipA.Equal(ipB)
 	}
 	return strings.EqualFold(strings.TrimSuffix(a, "."), strings.TrimSuffix(b, "."))
-}
-
-func listenerCovers(owned, requested bootstrap.ListenerConfig) bool {
-	if owned.Port != requested.Port {
-		return false
-	}
-	if isWildcardHost(requested.Host) {
-		return isWildcardHost(owned.Host)
-	}
-	if isWildcardHost(owned.Host) {
-		return true
-	}
-	return hostEqualStrict(owned.Host, requested.Host)
 }
 
 func sameListenerConfig(a, b bootstrap.ListenerConfig) bool {

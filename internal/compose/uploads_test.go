@@ -340,6 +340,7 @@ func TestCleanupOrphansKeepsReferences(t *testing.T) {
 	})
 	uPending := uploadBytes(t, env, "mb1", []byte("pending"), "p.txt", "text/plain", false)
 	uUnknown := uploadBytes(t, env, "mb1", []byte("unknown"), "u.txt", "text/plain", false)
+	uPartial := uploadBytes(t, env, "mb1", []byte("partial"), "partial.txt", "text/plain", false)
 	pAttempt := &domain.SendAttempt{
 		ID: "att_pending", MailboxID: "mb1", DraftID: d.ID, DraftVersion: d.Version,
 		IdempotencyKey: "k-pending", Status: AttemptPending, FrozenUploadIDs: []string{uPending.ID},
@@ -350,10 +351,18 @@ func TestCleanupOrphansKeepsReferences(t *testing.T) {
 		IdempotencyKey: "k-unknown", Status: AttemptUnknown, FrozenUploadIDs: []string{uUnknown.ID},
 		CreatedAt: env.now, UpdatedAt: env.now,
 	}
+	partialAttempt := &domain.SendAttempt{
+		ID: "att_partial", MailboxID: "mb1", DraftID: "", DraftVersion: 0,
+		IdempotencyKey: "k-partial", Status: AttemptPartial, FrozenUploadIDs: []string{uPartial.ID},
+		CreatedAt: env.now, UpdatedAt: env.now,
+	}
 	if err := env.store.Attempts().CreateAttempt(ctx, pAttempt); err != nil {
 		t.Fatal(err)
 	}
 	if err := env.store.Attempts().CreateAttempt(ctx, uAttempt); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.store.Attempts().CreateAttempt(ctx, partialAttempt); err != nil {
 		t.Fatal(err)
 	}
 	uOld := uploadBytes(t, env, "mb1", []byte("old"), "old.txt", "text/plain", false)
@@ -369,7 +378,7 @@ func TestCleanupOrphansKeepsReferences(t *testing.T) {
 	if removed != 1 {
 		t.Fatalf("removed = %d, want 1", removed)
 	}
-	kept := []*domain.Upload{uDraft, uSigList, uSigHTML, uPending, uUnknown, uNew}
+	kept := []*domain.Upload{uDraft, uSigList, uSigHTML, uPending, uUnknown, uPartial, uNew}
 	for _, u := range kept {
 		if _, err := env.svc.UploadInfo(ctx, u.ID); err != nil {
 			t.Errorf("referenced/fresh upload %s was purged: %v", u.ID, err)
@@ -415,7 +424,47 @@ func TestCleanupOrphansKeepsReferences(t *testing.T) {
 			t.Errorf("unreferenced upload %s not cleaned: %v", u.ID, err)
 		}
 	}
-	if _, err := env.svc.UploadInfo(ctx, uUnknown.ID); err != nil {
-		t.Errorf("unknown attempt upload %s was purged: %v", uUnknown.ID, err)
+	for _, u := range []*domain.Upload{uUnknown, uPartial} {
+		if _, err := env.svc.UploadInfo(ctx, u.ID); err != nil {
+			t.Errorf("unresolved attempt upload %s was purged: %v", u.ID, err)
+		}
+	}
+}
+
+func TestCleanupOrphansKeepsUploadBoundToEditableDraft(t *testing.T) {
+	env := newTestEnv(t)
+	env.addMailbox(t, "mb1", "me@example.org", "Me", domain.ProviderGmail)
+	ctx := context.Background()
+
+	d, err := env.svc.CreateDraft(ctx, DraftInput{MailboxID: "mb1", BodyText: "editing"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, err := env.svc.UploadFile(ctx, UploadInput{
+		Reader:    bytes.NewReader([]byte("draft-bound")),
+		Filename:  "bound.txt",
+		MailboxID: "mb1",
+		DraftID:   d.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	u.CreatedAt = env.now.Add(-48 * time.Hour)
+	if err := env.store.Uploads().UpdateUpload(ctx, u); err != nil {
+		t.Fatal(err)
+	}
+
+	removed, err := env.svc.CleanupOrphans(ctx, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if removed != 0 {
+		t.Fatalf("removed = %d, want 0", removed)
+	}
+	if _, err := env.svc.UploadInfo(ctx, u.ID); err != nil {
+		t.Fatalf("draft-bound upload was purged: %v", err)
+	}
+	if !env.files.Exists(u.StorageKey) {
+		t.Fatal("draft-bound file removed")
 	}
 }

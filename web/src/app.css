@@ -12,7 +12,7 @@
   --control-h: 2rem;
   --control-h-sm: 1.75rem;
   --row-py: 0.5rem;
-  --app-font-size: 13px;
+  --app-font-size: 100%;
 
   --background: oklch(0.995 0 0);
   --foreground: oklch(0.16 0 0);
@@ -52,6 +52,13 @@
   --success-bg: oklch(0.96 0.035 150);
   --success-border: oklch(0.84 0.08 150);
   --success-fg: oklch(0.34 0.09 150);
+}
+
+:root.density-compact {
+  --control-h: 1.75rem;
+  --control-h-sm: 1.5rem;
+  --row-py: 0.3125rem;
+  --app-font-size: 87.5%;
 }
 
 .dark {
@@ -145,12 +152,6 @@
   html {
     font-size: var(--app-font-size);
   }
-  html.density-compact {
-    --control-h: 1.75rem;
-    --control-h-sm: 1.5rem;
-    --row-py: 0.3125rem;
-    --app-font-size: 12.5px;
-  }
   body {
     background: var(--background);
     color: var(--foreground);
@@ -220,7 +221,7 @@
     color: var(--muted-foreground);
   }
   .label-text {
-    font-size: 0.8125rem;
+    font-size: 0.875rem;
     font-weight: 550;
     color: var(--foreground);
   }
@@ -244,7 +245,7 @@
     border: 1px solid var(--border);
     border-radius: 4px;
     background: var(--muted);
-    font-size: 0.6875rem;
+    font-size: 0.75rem;
     font-family: ui-monospace, monospace;
     color: var(--muted-foreground);
   }
@@ -257,7 +258,7 @@
     padding: 0 0.6875rem;
     border-radius: calc(var(--radius) - 2px);
     border: 1px solid transparent;
-    font-size: 0.8125rem;
+    font-size: 0.875rem;
     font-weight: 550;
     line-height: 1;
     white-space: nowrap;
@@ -310,7 +311,7 @@
   .btn-sm {
     height: var(--control-h-sm);
     padding: 0 0.5rem;
-    font-size: 0.75rem;
+    font-size: 0.8125rem;
   }
   .icon-btn {
     display: inline-flex;
@@ -350,7 +351,7 @@
     border-radius: calc(var(--radius) - 2px);
     background: var(--background);
     color: var(--foreground);
-    font-size: 0.8125rem;
+    font-size: 0.875rem;
     transition: border-color 120ms ease;
   }
   .input::placeholder {
@@ -381,7 +382,7 @@
     border-radius: calc(var(--radius) - 2px);
     background: var(--background);
     color: var(--foreground);
-    font-size: 0.8125rem;
+    font-size: 0.875rem;
     line-height: 1.5;
     resize: vertical;
   }
@@ -401,7 +402,7 @@
     border: 1px solid var(--input);
     border-radius: calc(var(--radius) - 2px);
     background: var(--background);
-    font-size: 0.8125rem;
+    font-size: 0.875rem;
     text-align: left;
     cursor: pointer;
   }
@@ -435,7 +436,7 @@
     min-height: 1.875rem;
     padding: 0.25rem 0.5rem;
     border-radius: 4px;
-    font-size: 0.8125rem;
+    font-size: 0.875rem;
     cursor: pointer;
     outline: none;
     user-select: none;
@@ -467,7 +468,7 @@
     min-height: 1.875rem;
     padding: 0.3125rem 0.5rem;
     border-radius: 4px;
-    font-size: 0.8125rem;
+    font-size: 0.875rem;
     text-align: left;
     cursor: pointer;
     outline: none;
@@ -494,7 +495,7 @@
     padding: 0 0.4rem;
     border: 1px solid var(--border);
     border-radius: 999px;
-    font-size: 0.6875rem;
+    font-size: 0.75rem;
     font-weight: 550;
     line-height: 1;
     white-space: nowrap;
@@ -585,7 +586,7 @@
     border-radius: 5px;
     background: var(--primary);
     color: var(--primary-foreground);
-    font-size: 0.71875rem;
+    font-size: 0.75rem;
     line-height: 1.35;
     box-shadow: var(--shadow-pop);
   }
@@ -647,10 +648,14 @@
 
 /* Touch-friendly controls on phones / coarse pointers. */
 @media (max-width: 767px), (pointer: coarse) {
-  :root {
+  :root,
+  :root.density-compact {
     --control-h: 2.5rem;
     --control-h-sm: 2.25rem;
-    --app-font-size: 14px;
+  }
+  .input,
+  .textarea {
+    font-size: max(1rem, 16px);
   }
   .btn,
   .icon-btn,
@@ -679,7 +684,7 @@
 
 /* Rich text / mail rendering shared typography. */
 .mail-prose {
-  font-size: 0.875rem;
+  font-size: 1rem;
   line-height: 1.6;
   overflow-wrap: anywhere;
   color: var(--foreground);
@@ -768,7 +773,7 @@
   min-height: 16rem;
   padding: 0.875rem 1rem;
   outline: none;
-  font-size: 0.875rem;
+  font-size: 1rem;
   line-height: 1.6;
 }
 .rich-editor .ProseMirror p {

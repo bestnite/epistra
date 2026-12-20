@@ -3,11 +3,11 @@
   import DOMPurify from 'dompurify';
   import {
     api, ApiError,
-    type ConvertPreview, type Draft, type MailboxView, type SendAttempt, type SignatureValue, type Upload
+    type ConvertPreview, type Draft, type DraftMoveResult, type MailboxView, type SendAttempt, type SignatureValue, type Upload
   } from '$lib/api';
   import { t, localizeError, localizeApiErrorWithCode, lostFeatureLabel } from '$lib/i18n/index.svelte';
   import { app } from '$lib/state.svelte';
-  import { router } from '$lib/router.svelte';
+  import { router, type RouteState } from '$lib/router.svelte';
   import { cn, formatBytes, isEmail, uuid } from '$lib/utils';
   import RichEditor from '$lib/components/RichEditor.svelte';
   import EmailChips from '$lib/components/EmailChips.svelte';
@@ -120,7 +120,8 @@
     nextId: '',
     newHtml: '',
     newText: '',
-    busy: false
+    busy: false,
+    error: ''
   });
 
   let senderSwitching = $state(false);
@@ -131,6 +132,7 @@
 
   let leaveOpen = $state(false);
   let leaveBusy = $state(false);
+  let pendingPopHref = '';
 
   let sending = $state(false);
   let sendError = $state<{ title: string; body?: string } | null>(null);
@@ -162,6 +164,7 @@
   const mailboxOptions = $derived(mailboxes.map((m) => ({ value: m.id, label: `${m.name} · ${m.email}` })));
   const sendBlockReason = $derived.by(() => {
     if (sending) return t('compose.sending');
+    if (senderSwitching) return t('compose.senderSwitching');
     if (!mailboxId || !draft) return t('compose.sendBlockedMailbox');
     if (uploadsBlocking) return uploadsBlockReason || t('compose.sendBlockedUploads');
     if (toInvalid + ccInvalid + bccInvalid > 0) return t('compose.invalidRecipient', { value: firstInvalid || '…' });
@@ -179,15 +182,19 @@
     const onMq = (e: MediaQueryListEvent) => { isNarrow = e.matches; };
     mediaQuery.addEventListener('change', onMq);
     window.addEventListener('beforeunload', onBeforeUnload);
+    const releasePopGuard = router.setPopStateGuard(onBeforePopState);
     void init();
     return () => {
       mediaQuery?.removeEventListener('change', onMq);
       window.removeEventListener('beforeunload', onBeforeUnload);
+      releasePopGuard();
+      pendingPopHref = '';
     };
   });
 
   onDestroy(() => {
     clearAutosave();
+    pendingPopHref = '';
     for (const c of uploadControllers.values()) c.abort();
     uploadControllers.clear();
     for (const u of ownedBlobUrls) {
@@ -197,10 +204,22 @@
   });
 
   function onBeforeUnload(e: BeforeUnloadEvent) {
-    if (dirty || saving || sending) {
+    if (dirty || saving || sending || senderSwitching) {
       e.preventDefault();
       e.returnValue = '';
     }
+  }
+
+  function onBeforePopState(_from: RouteState, to: RouteState): boolean {
+    if (!initialized || !draft || !ready) return true;
+    // A sender switch that is already writing to the server must finish before
+    // the page can be left; no extra dialog is needed while it is in flight.
+    if (senderSwitching) return false;
+    if (!dirty && !saving) return true;
+    if (leaveOpen) return false;
+    pendingPopHref = to.href;
+    leaveOpen = true;
+    return false;
   }
 
   function snapshotValue(): string {
@@ -259,10 +278,10 @@
 
   function scheduleAutosave() {
     clearAutosave();
-    if (autosaveDelay <= 0 || conflict.open) return;
+    if (senderSwitching || autosaveDelay <= 0 || conflict.open) return;
     autosaveTimer = setTimeout(() => {
       autosaveTimer = null;
-      if (dirty && ready && draft && !saving && !conflict.open) void saveDraft({ manual: false });
+      if (dirty && ready && draft && !saving && !senderSwitching && !conflict.open) void saveDraft({ manual: false });
     }, autosaveDelay * 1000);
   }
 
@@ -379,6 +398,11 @@
     loading = true;
     loadError = '';
     ready = false;
+    leaveOpen = false;
+    leaveBusy = false;
+    pendingPopHref = '';
+    senderSwitching = false;
+    senderError = '';
     clearAutosave();
     abortAllPending();
     revokeAllBlobs();
@@ -696,11 +720,90 @@
     return { exists, untouched };
   }
 
+  function remapUploadIdAttributes(html: string, mapping: Record<string, string>): string {
+    if (!html || Object.keys(mapping).length === 0) return html;
+    return html.replace(
+      /(data-upload-id\s*=\s*)(["'])([^"']+)\2/g,
+      (match: string, prefix: string, quote: string, id: string) => {
+        const next = mapping[id];
+        return next ? `${prefix}${quote}${next}${quote}` : match;
+      }
+    );
+  }
+
+  async function applyDraftMove(nextId: string, result: DraftMoveResult) {
+    const base = draft;
+    if (!base) throw new Error('draft');
+    const moved = unwrapDraft(result);
+    if (!moved) throw new Error('draft');
+    const mapping = result.uploadIdMap || {};
+    const movedUploads = result.uploads || [];
+    if (Object.keys(mapping).length > 0) {
+      bodyHtml = remapUploadIdAttributes(bodyHtml, mapping);
+      inlineUploadIds = inlineUploadIds.map((id) => mapping[id] || id);
+      attachmentIds = attachmentIds.map((id) => mapping[id] || id);
+      const nextImageUrls: Record<string, string> = {};
+      for (const [id, url] of Object.entries(imageUrls)) nextImageUrls[mapping[id] || id] = url;
+      imageUrls = nextImageUrls;
+      const nextInlineAlts: Record<string, string> = {};
+      for (const [id, alt] of Object.entries(inlineAlts)) nextInlineAlts[mapping[id] || id] = alt;
+      inlineAlts = nextInlineAlts;
+      const nextUploads = new Map<string, Upload>();
+      for (const up of uploads) {
+        if (!mapping[up.id]) nextUploads.set(up.id, up);
+      }
+      for (const up of uploads) {
+        const newId = mapping[up.id];
+        if (newId) nextUploads.set(newId, { ...up, id: newId, mailboxId: nextId, draftId: moved.id });
+      }
+      for (const up of movedUploads) nextUploads.set(up.id, up);
+      uploads = [...nextUploads.values()];
+    } else if (movedUploads.length > 0) {
+      const nextUploads = new Map(uploads.map((up) => [up.id, up]));
+      for (const up of movedUploads) nextUploads.set(up.id, up);
+      uploads = [...nextUploads.values()];
+    }
+    draft = normalizedDraft({ ...base, ...moved, mailboxId: nextId });
+    version = typeof moved.version === 'number' ? moved.version : version + 1;
+    mailboxId = nextId;
+    signatureSenderId = nextId;
+  }
+
+  async function migrateDraftMailbox(nextId: string) {
+    if (!draft) throw new Error('draft');
+    if (nextId === mailboxId) return;
+    const draftId = draft.id;
+    const expectedVersion = version;
+    clearAutosave();
+    let result: DraftMoveResult;
+    try {
+      result = await api.drafts.move(draftId, { expectedVersion, mailboxId: nextId });
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409) {
+        const code = `${err.title} ${err.detail}`.toLowerCase();
+        if (!code.includes('in_progress') && !code.includes('in progress')) {
+          conflict.open = true;
+          conflict.error = '';
+          conflict.busy = '';
+          conflict.serverVersion = conflictVersionFrom(err.body);
+        }
+      }
+      throw err;
+    }
+    if (!draft || draft.id !== draftId) throw new Error('draft');
+    await applyDraftMove(nextId, result);
+  }
+
   async function handleSenderChange(nextId: string) {
     if (!nextId || nextId === mailboxId || senderSwitching) return;
     senderError = '';
     if (!draft) {
       await createNewDraft(nextId);
+      return;
+    }
+    if (sending) return;
+    if (pending.length > 0) {
+      senderError = t('compose.senderSwitchPending');
       return;
     }
     senderSwitching = true;
@@ -716,34 +819,23 @@
       const newSig = await fetchSignature(nextId);
       const det = signatureDetection();
       if (!det.exists) {
-        mailboxId = nextId;
-        signatureSenderId = nextId;
-        signatureOriginal = newSig.html || '';
-        signatureOriginalText = newSig.text || '';
-        if (mode === 'rich' && newSig.html && !draft.inReplyTo && !bodyHtml.trim() && richEditor) {
-          const b = richEditor.insertSignature(newSig.html, false);
-          signatureBaseline = b ?? null;
-          signatureAuto = Boolean(b);
-        } else if (mode === 'plain' && newSig.text && !draft.inReplyTo && !bodyText.trim()) {
-          bodyText = newSig.text;
-          signatureAuto = true;
-          signatureOriginalText = newSig.text;
-        }
+        await switchSender(nextId, 'none', newSig);
         return;
       }
       if (det.untouched) {
-        await replaceSignatureWith(newSig, nextId);
+        await switchSender(nextId, 'replace', newSig);
         return;
       }
-      sigAsk = { open: true, nextId, newHtml: newSig.html || '', newText: newSig.text || '', busy: false };
+      sigAsk = { open: true, nextId, newHtml: newSig.html || '', newText: newSig.text || '', busy: false, error: '' };
     } catch (err) {
       senderError = localizeError(err);
     } finally {
       senderSwitching = false;
+      if (dirty && ready && draft && !saving && !conflict.open) scheduleAutosave();
     }
   }
 
-  async function replaceSignatureWith(sig: SignatureValue, nextId: string) {
+  async function applyNewSignature(sig: SignatureValue) {
     if (mode === 'rich') {
       if (sig.html) {
         const st = richSignatureState();
@@ -773,36 +865,92 @@
       signatureOriginalText = sig.text;
     }
     signatureOriginal = sig.html || '';
-    mailboxId = nextId;
-    signatureSenderId = nextId;
     senderError = '';
   }
 
-  async function confirmSigReplace() {
-    if (sigAsk.busy) return;
-    sigAsk.busy = true;
-    try {
-      await replaceSignatureWith({ html: sigAsk.newHtml, text: sigAsk.newText, inlineUploadIds: [] }, sigAsk.nextId);
-      sigAsk.open = false;
-    } finally {
-      sigAsk.busy = false;
+  async function switchSender(nextId: string, action: 'none' | 'replace' | 'keep', sig?: SignatureValue) {
+    if (!draft) throw new Error('draft');
+    if (nextId !== mailboxId) {
+      await migrateDraftMailbox(nextId);
+    }
+    if (action === 'replace' && sig) {
+      await applyNewSignature(sig);
+    } else if (action === 'none') {
+      signatureBaseline = null;
+      signatureAuto = false;
+      signatureOriginal = sig?.html || '';
+      signatureOriginalText = sig?.text || '';
+      if (sig && mode === 'rich' && sig.html && !draft.inReplyTo && !bodyHtml.trim() && richEditor) {
+        const b = richEditor.insertSignature(sig.html, false);
+        signatureBaseline = b ?? null;
+        signatureAuto = Boolean(b);
+      } else if (sig && mode === 'plain' && sig.text && !draft.inReplyTo && !bodyText.trim()) {
+        bodyText = sig.text;
+        signatureAuto = true;
+        signatureOriginalText = sig.text;
+      }
+    } else if (action === 'keep') {
+      signatureAuto = false;
+      signatureBaseline = null;
+    }
+    await tick();
+    clearAutosave();
+    lastSnapshot = snapshotValue();
+    dirty = true;
+    const saved = await saveDraft({ manual: true, force: true });
+    if (!saved && !saveError && !conflict.open) {
+      senderError = t('error.generic');
     }
   }
 
-  function keepCurrentSignature() {
-    mailboxId = sigAsk.nextId;
-    signatureSenderId = sigAsk.nextId;
-    signatureAuto = false;
-    signatureBaseline = null;
-    sigAsk.open = false;
+  async function confirmSigReplace() {
+    if (sigAsk.busy || senderSwitching) return;
+    sigAsk.busy = true;
+    sigAsk.error = '';
+    senderSwitching = true;
+    try {
+      await switchSender(sigAsk.nextId, 'replace', {
+        html: sigAsk.newHtml,
+        text: sigAsk.newText,
+        inlineUploadIds: []
+      });
+      sigAsk.open = false;
+    } catch (err) {
+      sigAsk.error = localizeError(err);
+      senderError = sigAsk.error;
+    } finally {
+      sigAsk.busy = false;
+      senderSwitching = false;
+      if (dirty && ready && draft && !saving && !conflict.open) scheduleAutosave();
+    }
+  }
+
+  async function keepCurrentSignature() {
+    if (sigAsk.busy || senderSwitching) return;
+    sigAsk.busy = true;
+    sigAsk.error = '';
+    senderSwitching = true;
+    try {
+      await switchSender(sigAsk.nextId, 'keep');
+      sigAsk.open = false;
+    } catch (err) {
+      sigAsk.error = localizeError(err);
+      senderError = sigAsk.error;
+    } finally {
+      sigAsk.busy = false;
+      senderSwitching = false;
+      if (dirty && ready && draft && !saving && !conflict.open) scheduleAutosave();
+    }
   }
 
   function cancelSigChange() {
+    if (sigAsk.busy) return;
+    sigAsk.error = '';
     sigAsk.open = false;
   }
 
   async function insertSignatureNow() {
-    if (!mailboxId || !ready) return;
+    if (!mailboxId || !ready || senderSwitching) return;
     const sig = await fetchSignature(mailboxId);
     const empty = !sig.html && !sig.text;
     if (empty) {
@@ -949,7 +1097,7 @@
   }
 
   async function startUpload(file: File, kind: 'inline' | 'attachment', opts: { key?: string; pos?: number; previewUrl?: string; alt?: string } = {}) {
-    if (!draft || !mailboxId) return;
+    if (!draft || !mailboxId || senderSwitching) return;
     const key = opts.key || `up-${++uploadSeq}`;
     let previewUrl = opts.previewUrl || '';
     if (kind === 'inline' && !previewUrl) {
@@ -1046,6 +1194,7 @@
   }
 
   async function removeInline(uploadId: string) {
+    if (senderSwitching) return;
     inlineUploadIds = inlineUploadIds.filter((id) => id !== uploadId);
     delete inlineAlts[uploadId];
     delete imageUrls[uploadId];
@@ -1055,6 +1204,7 @@
   }
 
   async function removeAttachment(uploadId: string) {
+    if (senderSwitching) return;
     attachmentIds = attachmentIds.filter((id) => id !== uploadId);
     const ok = await saveDraft({ force: true });
     if (ok) api.uploads.remove(uploadId).catch(() => {});
@@ -1276,6 +1426,8 @@
 
   // ---------------- Navigation / discard ----------------
   function navigateBack() {
+    pendingPopHref = '';
+    leaveOpen = false;
     clearAutosave();
     if (mailboxId) router.navigate(`/?mailboxId=${encodeURIComponent(mailboxId)}&folderRole=inbox`);
     else router.navigate('/');
@@ -1287,6 +1439,7 @@
       navigateBack();
       return;
     }
+    pendingPopHref = '';
     if (dirty) {
       leaveOpen = true;
       return;
@@ -1294,22 +1447,56 @@
     navigateBack();
   }
 
+  async function waitForSaveIdle() {
+    while (saving) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+  }
+
   async function saveAndLeave() {
     if (leaveBusy) return;
     leaveBusy = true;
-    const ok = await saveDraft({ manual: true });
-    leaveBusy = false;
-    if (ok) {
-      leaveOpen = false;
-      navigateBack();
-    } else if (conflict.open || saveError) {
-      leaveOpen = false;
+    try {
+      if (saving) await waitForSaveIdle();
+      const ok = await saveDraft({ manual: true });
+      if (ok) {
+        leaveOpen = false;
+        const target = pendingPopHref;
+        pendingPopHref = '';
+        if (target) {
+          clearAutosave();
+          router.navigate(target, { replace: true });
+        } else {
+          navigateBack();
+        }
+      } else if (conflict.open || saveError) {
+        leaveOpen = false;
+        pendingPopHref = '';
+      }
+    } finally {
+      leaveBusy = false;
     }
   }
 
   function leaveWithoutSaving() {
     leaveOpen = false;
-    navigateBack();
+    const target = pendingPopHref;
+    pendingPopHref = '';
+    if (target) {
+      clearAutosave();
+      router.navigate(target, { replace: true });
+    } else {
+      navigateBack();
+    }
+  }
+
+  function stayOnPage() {
+    leaveOpen = false;
+    pendingPopHref = '';
+  }
+
+  function onLeaveOpenChange(open: boolean) {
+    if (!open && !leaveBusy) pendingPopHref = '';
   }
 
   async function confirmDiscard() {
@@ -1330,8 +1517,8 @@
   }
 
   const moreItems = $derived.by<MenuItem[]>(() => [
-    { label: t('compose.saveNow'), icon: Save, disabled: !draft || saving || !dirty, onSelect: () => { void saveDraft({ manual: true }); } },
-    { label: t('compose.discard'), icon: Trash2, destructive: true, separatorBefore: true, disabled: !draft || sending, onSelect: () => { discardOpen = true; } }
+    { label: t('compose.saveNow'), icon: Save, disabled: !draft || saving || senderSwitching || !dirty, onSelect: () => { void saveDraft({ manual: true }); } },
+    { label: t('compose.discard'), icon: Trash2, destructive: true, separatorBefore: true, disabled: !draft || sending || senderSwitching, onSelect: () => { discardOpen = true; } }
   ]);
 
   function onConvertOpenChange(open: boolean) {
@@ -1362,7 +1549,7 @@
           {draft?.inReplyTo ? t('compose.titleReply') : draft ? t('compose.titleDraft') : t('compose.titleNew')}
         </h1>
         {#if fromLine}
-          <p class="truncate text-[11px] text-muted-foreground">{t('compose.fromAddress', { address: fromLine })}</p>
+          <p class="truncate text-xs text-muted-foreground">{t('compose.fromAddress', { address: fromLine })}</p>
         {/if}
       </div>
 
@@ -1392,7 +1579,7 @@
         </div>
 
         <!-- Save status -->
-        <div class="flex items-center gap-1.5 text-[11px] text-muted-foreground" aria-live="polite">
+        <div class="flex items-center gap-1.5 text-xs text-muted-foreground" aria-live="polite">
           {#if saving}
             <LoaderCircle class="size-3.5 animate-spin" aria-hidden="true" /><span>{t('compose.draftSaving')}</span>
           {:else if dirty}
@@ -1402,7 +1589,7 @@
           {/if}
         </div>
 
-        <Button variant="outline" size="sm" disabled={!draft || saving || !dirty} loading={saving} onclick={() => saveDraft({ manual: true })}>
+        <Button variant="outline" size="sm" disabled={!draft || saving || senderSwitching || !dirty} loading={saving} onclick={() => saveDraft({ manual: true })}>
           {#if !saving}<Save class="size-3.5" aria-hidden="true" />{/if}
           {t('compose.saveNow')}
         </Button>
@@ -1471,11 +1658,11 @@
                     />
                   </div>
                   {#if selectedMailbox}
-                    <Badge variant="outline" className="max-w-full shrink-0 whitespace-normal py-1 text-left font-mono text-[10.5px]">{t('compose.fromAddress', { address: fromLine })}</Badge>
+                    <Badge variant="outline" className="max-w-full shrink-0 whitespace-normal py-1 text-left font-mono text-xs">{t('compose.fromAddress', { address: fromLine })}</Badge>
                   {/if}
                 </div>
                 {#if selectedMailbox?.displayName}
-                  <p class="text-[11px] text-muted-foreground">{t('compose.fromName', { name: selectedMailbox.displayName })}</p>
+                  <p class="text-xs text-muted-foreground">{t('compose.fromName', { name: selectedMailbox.displayName })}</p>
                 {/if}
               </div>
             </div>
@@ -1538,7 +1725,7 @@
                 <div class="banner rounded-none border-0 border-b border-border bg-muted/40"><Info class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span>{t('compose.modePlainNotice')}</span></div>
                 <Textarea
                   id="compose-plain-body"
-                  className="min-h-[18rem] resize-y rounded-none border-0 bg-transparent px-4 py-3 text-[13px] focus-visible:outline-offset-[-2px]"
+                  className="min-h-[18rem] resize-y rounded-none border-0 bg-transparent px-4 py-3 text-base focus-visible:outline-offset-[-2px]"
                   rows={14}
                   bind:value={bodyText}
                   placeholder={t('compose.plainPlaceholder')}
@@ -1563,7 +1750,7 @@
                     <div class="min-w-0 flex-1">
                       <p class="truncate font-medium">{item.file.name}</p>
                       {#if item.status === 'uploading'}
-                        <p class="text-[11px] text-muted-foreground">{t('compose.upload.uploading', { percent: item.progress })}</p>
+                        <p class="text-xs text-muted-foreground">{t('compose.upload.uploading', { percent: item.progress })}</p>
                         <div class="mt-1 h-1 overflow-hidden rounded-full bg-muted" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow={item.progress} aria-label={t('compose.upload.uploading', { percent: item.progress })}>
                           <div class="h-full rounded-full bg-primary transition-all" style={`width:${item.progress}%`}></div>
                         </div>
@@ -1573,7 +1760,7 @@
                     </div>
                     {#if item.kind === 'inline'}
                       <label class="flex min-w-[10rem] flex-1 flex-col gap-0.5">
-                        <span class="text-[10.5px] text-muted-foreground">{t('compose.upload.altLabel')}</span>
+                        <span class="text-xs text-muted-foreground">{t('compose.upload.altLabel')}</span>
                         <Input value={item.alt} placeholder={t('compose.upload.altPlaceholder')} aria-label={t('compose.upload.altLabel')} oninput={(e) => updatePending(item.key, { alt: (e.currentTarget as HTMLInputElement).value })} />
                       </label>
                     {/if}
@@ -1606,13 +1793,13 @@
                       {/if}
                       <div class="min-w-0 flex-1">
                         <p class="truncate font-medium">{up?.filename || id}</p>
-                        <p class="text-[11px] text-muted-foreground">{up ? t('compose.upload.size', { size: formatBytes(up.size) }) : t('common.loading')}</p>
+                        <p class="text-xs text-muted-foreground">{up ? t('compose.upload.size', { size: formatBytes(up.size) }) : t('common.loading')}</p>
                       </div>
                       <label class="flex min-w-[11rem] flex-1 flex-col gap-0.5">
-                        <span class="text-[10.5px] text-muted-foreground">{t('compose.upload.altLabel')}</span>
+                        <span class="text-xs text-muted-foreground">{t('compose.upload.altLabel')}</span>
                         <Input value={inlineAlts[id] || ''} placeholder={t('compose.upload.altPlaceholder')} aria-label={t('compose.upload.altLabel')} oninput={(e) => updateAlt(id, (e.currentTarget as HTMLInputElement).value)} />
                       </label>
-                      <IconButton label={t('compose.upload.removeInline', { name: up?.filename || id })} size="sm" disabled={saving || sending} onclick={() => removeInline(id)}>
+                      <IconButton label={t('compose.upload.removeInline', { name: up?.filename || id })} size="sm" disabled={saving || sending || senderSwitching} onclick={() => removeInline(id)}>
                         <Trash2 class="size-3.5" aria-hidden="true" />
                       </IconButton>
                     </li>
@@ -1626,11 +1813,11 @@
             <div class="flex flex-wrap items-center justify-between gap-2">
               <h2 class="flex items-center gap-1.5 text-xs font-semibold"><Paperclip class="size-3.5" aria-hidden="true" /> {t('compose.upload.attachmentsHeading')} {#if attachmentIds.length > 0}<span class="font-normal text-muted-foreground">· {attachmentIds.length}</span>{/if}</h2>
               <div class="flex flex-wrap items-center gap-1.5">
-                <Button variant="outline" size="sm" disabled={saving || sending || !draft} onclick={() => attachmentInput?.click()}><Paperclip class="size-3.5" aria-hidden="true" /> {t('compose.upload.addAttachment')}</Button>
+                <Button variant="outline" size="sm" disabled={saving || sending || senderSwitching || !draft} onclick={() => attachmentInput?.click()}><Paperclip class="size-3.5" aria-hidden="true" /> {t('compose.upload.addAttachment')}</Button>
                 {#if mode === 'rich'}
-                  <Button variant="outline" size="sm" disabled={saving || sending || !draft} onclick={() => inlineInput?.click()}><ImagePlus class="size-3.5" aria-hidden="true" /> {t('compose.upload.addInline')}</Button>
+                  <Button variant="outline" size="sm" disabled={saving || sending || senderSwitching || !draft} onclick={() => inlineInput?.click()}><ImagePlus class="size-3.5" aria-hidden="true" /> {t('compose.upload.addInline')}</Button>
                 {/if}
-                <Button variant="outline" size="sm" disabled={!draft || !ready} onclick={insertSignatureNow}><Pencil class="size-3.5" aria-hidden="true" /> {t('compose.signature.insert')}</Button>
+                <Button variant="outline" size="sm" disabled={!draft || !ready || senderSwitching} onclick={insertSignatureNow}><Pencil class="size-3.5" aria-hidden="true" /> {t('compose.signature.insert')}</Button>
               </div>
               <input bind:this={attachmentInput} type="file" multiple class="hidden" onchange={handleAttachmentPick} aria-hidden="true" tabindex="-1" />
               <input bind:this={inlineInput} type="file" accept="image/png,image/jpeg,image/gif,image/webp" class="hidden" onchange={handleInlineInputPick} aria-hidden="true" tabindex="-1" />
@@ -1644,8 +1831,8 @@
                   <li class="flex items-center gap-2 rounded-md border border-border px-2.5 py-1.5 text-xs">
                     <Paperclip class="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
                     <span class="min-w-0 flex-1 truncate font-medium">{up?.filename || id}</span>
-                    {#if up}<span class="shrink-0 text-[11px] text-muted-foreground">{formatBytes(up.size)}</span>{/if}
-                    <IconButton label={t('compose.upload.removeAttachment', { name: up?.filename || id })} size="sm" disabled={saving || sending} onclick={() => removeAttachment(id)}>
+                    {#if up}<span class="shrink-0 text-xs text-muted-foreground">{formatBytes(up.size)}</span>{/if}
+                    <IconButton label={t('compose.upload.removeAttachment', { name: up?.filename || id })} size="sm" disabled={saving || sending || senderSwitching} onclick={() => removeAttachment(id)}>
                       <Trash2 class="size-3.5" aria-hidden="true" />
                     </IconButton>
                   </li>
@@ -1661,7 +1848,7 @@
     {#if draft && !loading}
       <div class="shrink-0 border-t border-border bg-background">
         <div class="mx-auto flex w-full max-w-5xl flex-col gap-1.5 px-3 py-2 md:flex-row md:items-center md:justify-between md:px-4">
-          <div class="min-w-0 text-[11px] leading-snug text-muted-foreground">
+          <div class="min-w-0 text-xs leading-snug text-muted-foreground">
             {#if sendError}
               <p class="flex items-start gap-1.5 text-destructive" role="alert" title={sendError.title}>
                 <CircleAlert class="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
@@ -1717,13 +1904,13 @@
         {#if convInline.length > 0}
           <div>
             <p class="text-xs font-semibold">{t('compose.convert.inlineTitle')}</p>
-            <p class="mt-0.5 text-[11px] text-muted-foreground">{t('compose.convert.inlineHint')}</p>
+            <p class="mt-0.5 text-xs text-muted-foreground">{t('compose.convert.inlineHint')}</p>
             <ul class="mt-1.5 flex flex-col gap-1.5">
               {#each convInline as img (img.uploadId)}
                 <li class="flex items-center gap-2 rounded-md border border-border p-2 text-xs">
                   <ImageIcon class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
                   <span class="min-w-0 flex-1 truncate font-medium">{img.filename}</span>
-                  <span class="shrink-0 text-[11px] text-muted-foreground">{formatBytes(img.size)}</span>
+                  <span class="shrink-0 text-xs text-muted-foreground">{formatBytes(img.size)}</span>
                   <label class="flex shrink-0 items-center gap-1.5">
                     <Checkbox checked={convert.keep[img.uploadId] !== false && img.available !== false} disabled={img.available === false} ariaLabel={t('compose.convert.keepAsAttachment')} onCheckedChange={(v) => toggleKeep(img.uploadId, v)} />
                     <span>{t('compose.convert.keepAsAttachment')}</span>
@@ -1774,20 +1961,21 @@
 <!-- Signature sender change dialog -->
 <Dialog bind:open={sigAsk.open} title={t('compose.signature.changeSenderTitle')} description={t('compose.signature.changeSenderBody')} size="md">
   <div class="flex flex-col gap-3">
+    {#if sigAsk.error}<div class="banner banner-destructive" role="alert">{sigAsk.error}</div>{/if}
     <div class="banner"><Info class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span>{t('compose.signature.editedNote')}</span></div>
     <div class="flex flex-wrap justify-end gap-2">
-      <Button variant="ghost" onclick={cancelSigChange}>{t('common.cancel')}</Button>
-      <Button variant="outline" onclick={keepCurrentSignature}>{t('compose.signature.keep')}</Button>
+      <Button variant="ghost" disabled={sigAsk.busy} onclick={cancelSigChange}>{t('common.cancel')}</Button>
+      <Button variant="outline" disabled={sigAsk.busy} onclick={keepCurrentSignature}>{t('compose.signature.keep')}</Button>
       <Button variant="primary" loading={sigAsk.busy} onclick={confirmSigReplace}>{t('compose.signature.replace')}</Button>
     </div>
   </div>
 </Dialog>
 
 <!-- Leave unsaved dialog -->
-<Dialog bind:open={leaveOpen} title={t('compose.leaveTitle')} description={t('compose.leaveBody')} size="md">
+<Dialog bind:open={leaveOpen} title={t('compose.leaveTitle')} description={t('compose.leaveBody')} size="md" onOpenChange={onLeaveOpenChange}>
   <div class="flex flex-wrap justify-end gap-2">
-    <Button variant="ghost" onclick={() => { leaveOpen = false; }}>{t('common.stay')}</Button>
-    <Button variant="destructive" onclick={leaveWithoutSaving}>{t('compose.leaveDiscard')}</Button>
+    <Button variant="ghost" disabled={leaveBusy} onclick={stayOnPage}>{t('compose.leaveStay')}</Button>
+    <Button variant="destructive" disabled={leaveBusy} onclick={leaveWithoutSaving}>{t('compose.leaveDiscard')}</Button>
     <Button variant="primary" loading={leaveBusy} onclick={saveAndLeave}>{t('compose.leaveSave')}</Button>
   </div>
 </Dialog>
@@ -1839,7 +2027,7 @@
         <div class="banner"><Info class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span>{t('compose.sendRetryConfirmBody')}</span></div>
       {/if}
       {#if attempt.id}
-        <p class="break-all font-mono text-[10.5px] text-muted-foreground">{attempt.id} · v{attempt.draftVersion}</p>
+        <p class="break-all font-mono text-xs text-muted-foreground">{attempt.id} · v{attempt.draftVersion}</p>
       {/if}
       <div class="flex flex-wrap justify-end gap-2">
         <Button variant="outline" disabled={sendRetrying} onclick={navigateBack}>{t('compose.sendBackToInbox')}</Button>

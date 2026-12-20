@@ -40,7 +40,7 @@
       >
         {item.label}
         {#if item.badge !== undefined}
-          <span class="rounded-full bg-background/80 px-1.5 text-[10px] tabular-nums text-muted-foreground">{item.badge}</span>
+          <span class="rounded-full bg-background/80 px-1.5 text-xs tabular-nums text-muted-foreground">{item.badge}</span>
         {/if}
       </Tabs.Trigger>
     {/each}

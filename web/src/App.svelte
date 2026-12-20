@@ -108,9 +108,7 @@
     </div>
   {:else if openLoop}
     <UnavailablePage />
-  {:else if app.session.needsSetup}
-    <SetupPage />
-  {:else if isSetupPage}
+  {:else if app.session.needsSetup || isSetupPage}
     <SetupPage />
   {:else if isLoginPage}
     <LoginPage />

@@ -45,7 +45,7 @@
         <div class="flex items-start gap-2.5">
           <span class="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-full bg-muted"><ShieldCheck class="size-4 text-muted-foreground" aria-hidden="true" /></span>
           <div class="min-w-0">
-            <Dialog.Title class="text-[15px] font-semibold leading-5 tracking-tight">{t('auth.reauthTitle')}</Dialog.Title>
+            <Dialog.Title class="text-base font-semibold leading-5 tracking-tight">{t('auth.reauthTitle')}</Dialog.Title>
             <Dialog.Description class="mt-1 text-xs leading-relaxed text-muted-foreground">{t('auth.reauthBody')}</Dialog.Description>
           </div>
         </div>
@@ -71,7 +71,7 @@
               oninput={(e) => { app.reauth.password = e.currentTarget.value; }}
             />
           </label>
-          <p class="text-[11px] text-muted-foreground">{t('auth.reauthBody')}</p>
+          <p class="text-xs text-muted-foreground">{t('auth.reauthBody')}</p>
         </div>
         <div class="dialog-footer">
           <Button type="button" variant="outline" disabled={app.reauth.pending} onclick={() => app.cancelReauth()}>{t('auth.reauthCancel')}</Button>

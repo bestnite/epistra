@@ -220,10 +220,10 @@
     <div class="flex flex-wrap items-start justify-between gap-2">
       <div>
         <h2 class="flex items-center gap-1.5 text-sm font-semibold"><Server class="size-4" aria-hidden="true" /> {t('settings.maintenance.statusTitle')}</h2>
-        <p class="mt-0.5 text-[11px] text-muted-foreground">{t('settings.maintenance.title')} {#if lastRefresh}· {t('settings.maintenance.autoRefresh')} {fmt(lastRefresh)}{/if}</p>
+        <p class="mt-0.5 text-xs text-muted-foreground">{t('settings.maintenance.title')} {#if lastRefresh}· {t('settings.maintenance.autoRefresh')} {fmt(lastRefresh)}{/if}</p>
       </div>
       <div class="flex flex-wrap items-center gap-2">
-        <label class="flex items-center gap-1.5 text-[11px] text-muted-foreground"><Checkbox checked={autoRefresh} onCheckedChange={(v) => { autoRefresh = v; }} ariaLabel={t('settings.maintenance.autoRefresh')} /><span>{t('settings.maintenance.autoRefresh')}</span></label>
+        <label class="flex items-center gap-1.5 text-xs text-muted-foreground"><Checkbox checked={autoRefresh} onCheckedChange={(v) => { autoRefresh = v; }} ariaLabel={t('settings.maintenance.autoRefresh')} /><span>{t('settings.maintenance.autoRefresh')}</span></label>
         <Button variant="ghost" size="sm" loading={loading} onclick={() => refreshAll()}><RefreshCw class="size-3.5" aria-hidden="true" /> {t('settings.maintenance.refresh')}</Button>
       </div>
     </div>
@@ -233,32 +233,32 @@
     {:else if status}
       <dl class="mt-3 grid gap-2 text-xs sm:grid-cols-2 lg:grid-cols-4">
         <div class="rounded-md border border-border bg-muted/25 p-2.5">
-          <dt class="text-[11px] text-muted-foreground">{t('settings.maintenance.version')}</dt>
+          <dt class="text-xs text-muted-foreground">{t('settings.maintenance.version')}</dt>
           <dd class="mt-0.5 font-mono text-sm font-semibold">{status.version || '—'}</dd>
         </div>
         <div class="rounded-md border border-border bg-muted/25 p-2.5">
-          <dt class="text-[11px] text-muted-foreground">{t('settings.maintenance.databaseLabel')}</dt>
+          <dt class="text-xs text-muted-foreground">{t('settings.maintenance.databaseLabel')}</dt>
           <dd class="mt-0.5 flex flex-wrap items-center gap-1.5 font-semibold">
             <Badge variant={status.database?.healthy ? 'success' : 'destructive'}>{t(status.database?.healthy ? 'settings.maintenance.databaseHealthy' : 'settings.maintenance.databaseUnhealthy', { engine: status.database?.engine || '—' })}</Badge>
           </dd>
-          {#if status.database?.message}<dd class="mt-1 break-words text-[10.5px] text-muted-foreground">{status.database.message}</dd>{/if}
+          {#if status.database?.message}<dd class="mt-1 break-words text-xs text-muted-foreground">{status.database.message}</dd>{/if}
         </div>
         <div class="rounded-md border border-border bg-muted/25 p-2.5">
-          <dt class="text-[11px] text-muted-foreground">{t('settings.maintenance.workers')}</dt>
+          <dt class="text-xs text-muted-foreground">{t('settings.maintenance.workers')}</dt>
           <dd class="mt-0.5 flex items-center gap-1.5 font-semibold">
             <Badge variant={workersPaused ? 'warning' : 'success'}>{workersPaused ? t('settings.maintenance.workersPaused') : t('settings.maintenance.workersRunning')}</Badge>
           </dd>
         </div>
         <div class="rounded-md border border-border bg-muted/25 p-2.5">
-          <dt class="text-[11px] text-muted-foreground">{t('settings.maintenance.setupComplete')}</dt>
+          <dt class="text-xs text-muted-foreground">{t('settings.maintenance.setupComplete')}</dt>
           <dd class="mt-0.5 flex items-center gap-1.5 font-semibold">
             <Badge variant={status.setupComplete ? 'success' : 'warning'}>{status.setupComplete ? t('common.yes') : t('common.no')}</Badge>
-            {#if status.startedAt}<span class="text-[10.5px] font-normal text-muted-foreground">{fmt(status.startedAt)}</span>{/if}
+            {#if status.startedAt}<span class="text-xs font-normal text-muted-foreground">{fmt(status.startedAt)}</span>{/if}
           </dd>
         </div>
       </dl>
       <div class="mt-3 flex flex-wrap items-center gap-2 border-t border-border pt-3">
-        <p class="mr-auto text-[11px] text-muted-foreground">{t('sidebar.workersPausedNote')}</p>
+        <p class="mr-auto text-xs text-muted-foreground">{t('sidebar.workersPausedNote')}</p>
         {#if workersPaused}
           <Button variant="primary" size="sm" loading={workersBusy} onclick={resumeWorkers}><Play class="size-3.5" aria-hidden="true" /> {t('settings.maintenance.resumeWorkers')}</Button>
         {:else}
@@ -273,7 +273,7 @@
     <div class="flex flex-wrap items-start justify-between gap-2">
       <div>
         <h2 class="flex items-center gap-1.5 text-sm font-semibold"><ListChecks class="size-4" aria-hidden="true" /> {t('settings.maintenance.syncTitle')}</h2>
-        <p class="mt-0.5 text-[11px] text-muted-foreground">{t('sidebar.recentListNote')}</p>
+        <p class="mt-0.5 text-xs text-muted-foreground">{t('sidebar.recentListNote')}</p>
       </div>
     </div>
     {#if !status || mailboxList().length === 0}
@@ -281,7 +281,7 @@
     {:else}
       <div class="mt-3 overflow-x-auto rounded-lg border border-border">
         <table class="w-full min-w-[44rem] border-collapse text-left text-xs">
-          <thead class="bg-muted/35 text-[10.5px] uppercase tracking-wide text-muted-foreground">
+          <thead class="bg-muted/35 text-xs uppercase tracking-wide text-muted-foreground">
             <tr>
               <th class="px-2.5 py-2 font-semibold">{t('settings.maintenance.mailbox')}</th>
               <th class="px-2.5 py-2 font-semibold">{t('settings.maintenance.state')}</th>
@@ -294,12 +294,12 @@
           <tbody>
             {#each mailboxList() as m (m.id)}
               <tr class="border-t border-border align-top">
-                <td class="px-2.5 py-2"><p class="font-medium">{m.name}</p><p class="text-[10.5px] text-muted-foreground">{m.email} · {m.provider}</p></td>
+                <td class="px-2.5 py-2"><p class="font-medium">{m.name}</p><p class="text-xs text-muted-foreground">{m.email} · {m.provider}</p></td>
                 <td class="px-2.5 py-2"><Badge variant={m.state === 'active' ? 'success' : m.state === 'error' ? 'destructive' : 'warning'}>{mailboxStateLabel(m.state)}</Badge></td>
                 <td class="px-2.5 py-2 tabular-nums text-muted-foreground">{fmt(m.lastSuccessAt)}</td>
                 <td class="px-2.5 py-2 tabular-nums text-muted-foreground">{fmt(m.nextRunAt)}</td>
                 <td class="px-2.5 py-2 text-muted-foreground">{#if m.lastError}<span class="text-destructive">{errorCategory(m.lastError)}</span>{:else}—{/if}</td>
-                <td class="px-2.5 py-2">{#if m.possibleGap}<Badge variant="warning">{t('settings.maintenance.gapYesLabel')}</Badge>{#if m.gapNote}<p class="mt-1 text-[10.5px] text-warning-fg">{m.gapNote}</p>{/if}{:else}<span class="text-muted-foreground">{t('settings.maintenance.gapNo')}</span>{/if}</td>
+                <td class="px-2.5 py-2">{#if m.possibleGap}<Badge variant="warning">{t('settings.maintenance.gapYesLabel')}</Badge>{#if m.gapNote}<p class="mt-1 text-xs text-warning-fg">{m.gapNote}</p>{/if}{:else}<span class="text-muted-foreground">{t('settings.maintenance.gapNo')}</span>{/if}</td>
               </tr>
             {/each}
           </tbody>
@@ -313,16 +313,16 @@
     <div class="flex flex-wrap items-start justify-between gap-2">
       <div>
         <h2 class="flex items-center gap-1.5 text-sm font-semibold"><HardDrive class="size-4" aria-hidden="true" /> {t('settings.maintenance.cacheTitle')}</h2>
-        <p class="mt-0.5 text-[11px] text-muted-foreground">{t('settings.cache.retentionNote')}</p>
+        <p class="mt-0.5 text-xs text-muted-foreground">{t('settings.cache.retentionNote')}</p>
       </div>
     </div>
     {#if cache}
       <dl class="mt-3 grid grid-cols-2 gap-2 text-xs sm:grid-cols-3 lg:grid-cols-5">
-        <div class="rounded-md border border-border bg-muted/25 p-2.5"><dt class="text-[11px] text-muted-foreground">{t('settings.maintenance.cacheMessagesLabel')}</dt><dd class="mt-0.5 text-base font-semibold tabular-nums">{cache.messages}</dd><dd class="text-[10.5px] text-muted-foreground">{formatBytes(cache.messageBytes)}</dd></div>
-        <div class="rounded-md border border-border bg-muted/25 p-2.5"><dt class="text-[11px] text-muted-foreground">{t('settings.maintenance.cacheDraftsLabel')}</dt><dd class="mt-0.5 text-base font-semibold tabular-nums">{cache.drafts}</dd></div>
-        <div class="rounded-md border border-border bg-muted/25 p-2.5"><dt class="text-[11px] text-muted-foreground">{t('settings.maintenance.cacheUploadsLabel')}</dt><dd class="mt-0.5 text-base font-semibold tabular-nums">{cache.uploads}</dd><dd class="text-[10.5px] text-muted-foreground">{formatBytes(cache.uploadBytes)}</dd></div>
-        <div class="rounded-md border border-border bg-muted/25 p-2.5"><dt class="text-[11px] text-muted-foreground">{t('settings.maintenance.cacheJobsLabel')}</dt><dd class="mt-0.5 text-base font-semibold tabular-nums">{cache.pendingJobs}</dd>{#if cache.failedJobs}<dd class="text-[10.5px] text-destructive">{t('settings.maintenance.cacheJobsFailed', { failed: cache.failedJobs })}</dd>{/if}</div>
-        <div class="rounded-md border border-border bg-muted/25 p-2.5"><dt class="text-[11px] text-muted-foreground">{t('settings.maintenance.cacheUnresolvedLabel')}</dt><dd class="mt-0.5 text-base font-semibold tabular-nums">{cache.unresolvedAttempts ?? 0}</dd></div>
+        <div class="rounded-md border border-border bg-muted/25 p-2.5"><dt class="text-xs text-muted-foreground">{t('settings.maintenance.cacheMessagesLabel')}</dt><dd class="mt-0.5 text-base font-semibold tabular-nums">{cache.messages}</dd><dd class="text-xs text-muted-foreground">{formatBytes(cache.messageBytes)}</dd></div>
+        <div class="rounded-md border border-border bg-muted/25 p-2.5"><dt class="text-xs text-muted-foreground">{t('settings.maintenance.cacheDraftsLabel')}</dt><dd class="mt-0.5 text-base font-semibold tabular-nums">{cache.drafts}</dd></div>
+        <div class="rounded-md border border-border bg-muted/25 p-2.5"><dt class="text-xs text-muted-foreground">{t('settings.maintenance.cacheUploadsLabel')}</dt><dd class="mt-0.5 text-base font-semibold tabular-nums">{cache.uploads}</dd><dd class="text-xs text-muted-foreground">{formatBytes(cache.uploadBytes)}</dd></div>
+        <div class="rounded-md border border-border bg-muted/25 p-2.5"><dt class="text-xs text-muted-foreground">{t('settings.maintenance.cacheJobsLabel')}</dt><dd class="mt-0.5 text-base font-semibold tabular-nums">{cache.pendingJobs}</dd>{#if cache.failedJobs}<dd class="text-xs text-destructive">{t('settings.maintenance.cacheJobsFailed', { failed: cache.failedJobs })}</dd>{/if}</div>
+        <div class="rounded-md border border-border bg-muted/25 p-2.5"><dt class="text-xs text-muted-foreground">{t('settings.maintenance.cacheUnresolvedLabel')}</dt><dd class="mt-0.5 text-base font-semibold tabular-nums">{cache.unresolvedAttempts ?? 0}</dd></div>
       </dl>
     {:else}
       <p class="mt-3 text-xs text-muted-foreground">{t('common.loading')}</p>
@@ -344,7 +344,7 @@
     <div class="flex flex-wrap items-start justify-between gap-2">
       <div>
         <h2 class="flex items-center gap-1.5 text-sm font-semibold"><BellRing class="size-4" aria-hidden="true" /> {t('settings.maintenance.failedJobsTitle')}</h2>
-        <p class="mt-0.5 text-[11px] text-muted-foreground">{t('settings.maintenance.jobsTitle')} · {t('settings.maintenance.replayNote')}</p>
+        <p class="mt-0.5 text-xs text-muted-foreground">{t('settings.maintenance.jobsTitle')} · {t('settings.maintenance.replayNote')}</p>
       </div>
       <Button variant="ghost" size="sm" loading={jobsLoading} onclick={() => loadJobs()}><RefreshCw class="size-3.5" aria-hidden="true" /> {t('common.refresh')}</Button>
     </div>
@@ -365,13 +365,13 @@
                   <span class="font-semibold">{j.destinationName || j.destinationId}</span>
                   {#if j.mailboxName || j.mailboxId}<span class="text-muted-foreground">· {j.mailboxName || j.mailboxId}</span>{/if}
                 </div>
-                <p class="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-[10.5px] text-muted-foreground">
+                <p class="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-muted-foreground">
                   <span>{t('settings.maintenance.jobAttempts', { attempts: j.attempts, max: j.maxAttempts })}</span>
                   {#if j.nextAttemptAt}<span>{t('settings.maintenance.jobNextAttempt', { time: fmt(j.nextAttemptAt) })}</span>{/if}
                   {#if j.createdAt}<span>{t('settings.maintenance.lastAttempt')}: {fmt(j.createdAt)}</span>{/if}
                   {#if j.lastHttpStatus}<span>HTTP {j.lastHttpStatus}</span>{/if}
                 </p>
-                {#if j.lastError}<p class="mt-1 break-words rounded border border-destructive/30 bg-destructive/5 px-2 py-1 text-[11px] text-destructive">{t('settings.maintenance.jobError', { error: j.lastError })}</p>{/if}
+                {#if j.lastError}<p class="mt-1 break-words rounded border border-destructive/30 bg-destructive/5 px-2 py-1 text-xs text-destructive">{t('settings.maintenance.jobError', { error: j.lastError })}</p>{/if}
               </div>
               <Button variant="outline" size="sm" loading={replayingId === j.id} disabled={Boolean(replayingId)} onclick={() => { replayTarget = j; replayOpen = true; }}>
                 <Play class="size-3.5" aria-hidden="true" /> {replayingId === j.id ? t('settings.maintenance.replaying') : t('settings.maintenance.replayJob')}

@@ -34,7 +34,7 @@
         {/if}
       </span>
       <div class="min-w-0 flex-1">
-        <p class="text-[13px] font-medium leading-snug">{toast.title}</p>
+        <p class="text-sm font-medium leading-snug">{toast.title}</p>
         {#if toast.description}
           <p class="mt-0.5 text-xs leading-relaxed text-muted-foreground">{toast.description}</p>
         {/if}

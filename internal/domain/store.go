@@ -242,3 +242,19 @@ type ReceiptRepo interface {
 type StatsRepo interface {
 	CacheStats(ctx context.Context) (CacheStats, error)
 }
+
+// HistoryRetentionRepo is an optional store capability used by the background
+// maintenance worker. It removes terminal action history older than cutoff
+// while preserving unresolved or replayable records. It is separate from the
+// required Store contract so minimal test doubles need not implement cleanup.
+type HistoryRetentionRepo interface {
+	// DeleteFinishedAttemptsBefore removes accepted and rejected attempts only.
+	// Pending, unknown and partial attempts remain actionable.
+	DeleteFinishedAttemptsBefore(ctx context.Context, cutoff time.Time) (int64, error)
+	// DeleteFinishedNotificationJobsBefore removes sent and canceled jobs only.
+	// Pending/sending jobs are still in flight and failed jobs remain replayable.
+	DeleteFinishedNotificationJobsBefore(ctx context.Context, cutoff time.Time) (int64, error)
+	// DeleteFinishedUnsubscribeAttemptsBefore removes accepted and rejected
+	// attempts only. Pending and unknown outcomes remain recoverable history.
+	DeleteFinishedUnsubscribeAttemptsBefore(ctx context.Context, cutoff time.Time) (int64, error)
+}

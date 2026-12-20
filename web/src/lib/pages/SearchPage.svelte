@@ -44,9 +44,14 @@
 
   let localResults = $state<MessageRow[]>([]);
   let localTotal = $state<number | undefined>(undefined);
+  let localNextCursor = $state<{ beforeTime: string; beforeId: string } | null>(null);
   let localLoading = $state(false);
+  let localLoadingMore = $state(false);
+  let localMoreError = $state('');
   let localLoaded = $state(false);
   let localError = $state('');
+  type LocalSearchQuery = Parameters<typeof api.search.local>[0];
+  let lastLocalQuery = $state<LocalSearchQuery | null>(null);
 
   let providerGroups = $state<ProviderSearchGroup[]>([]);
   let providerLoading = $state(false);
@@ -147,6 +152,10 @@
 
   function maybeRun(qs: URLSearchParams) {
     if (qs.get('ran') !== '1') {
+      if (lastRunRequestKey) {
+        localSeq += 1;
+        resetLocalState();
+      }
       lastRunRequestKey = '';
       activeKey = '';
       return;
@@ -237,6 +246,18 @@
     router.navigate(`/search?${qs}`);
   }
 
+  function resetLocalState() {
+    localResults = [];
+    localTotal = undefined;
+    localNextCursor = null;
+    localLoading = false;
+    localLoadingMore = false;
+    localMoreError = '';
+    localLoaded = false;
+    localError = '';
+    lastLocalQuery = null;
+  }
+
   function clearFilters() {
     localSeq += 1;
     providerSeq += 1;
@@ -253,12 +274,15 @@
     localFolderId = '';
     selectedMailboxes = new Set(mailboxes.map((m) => m.id));
     selectionTouched = false;
-    localResults = [];
-    localLoaded = false;
-    localError = '';
+    resetLocalState();
     providerGroups = [];
     providerLoaded = false;
     providerError = '';
+    providerLoading = false;
+    providerMoreBusy = '';
+    providerMoreError = {};
+    lastProviderQuery = null;
+    lastProviderMailboxes = [];
     activeKey = '';
     lastRunRequestKey = '';
     router.navigate(`/search?tab=${tab}`, { replace: true });
@@ -266,34 +290,48 @@
 
   function switchTab(next: 'local' | 'providers') {
     if (tab === next) return;
+    localSeq += 1;
+    resetLocalState();
     tab = next;
     activeKey = '';
     lastRunRequestKey = '';
     router.navigate(`/search?tab=${next}`, { replace: true });
   }
 
+  function localQuerySnapshot(): LocalSearchQuery {
+    return {
+      q: q.trim() || undefined,
+      mailboxId: localMailboxId || undefined,
+      folderId: localFolderId || undefined,
+      from: from.trim() || undefined,
+      to: to.trim() || undefined,
+      subject: subject.trim() || undefined,
+      since: dateStart(since),
+      before: dateEnd(before),
+      unread: unreadOnly || undefined,
+      flagged: flaggedOnly || undefined,
+      limit: pageSize
+    };
+  }
+
   async function executeLocal() {
     const token = ++localSeq;
-    localLoading = true;
+    localResults = [];
+    localTotal = undefined;
+    localNextCursor = null;
+    localLoadingMore = false;
+    localMoreError = '';
     localError = '';
     localLoaded = false;
+    localLoading = true;
+    const query = localQuerySnapshot();
+    lastLocalQuery = query;
     try {
-      const res = await api.search.local({
-        q: q.trim() || undefined,
-        mailboxId: localMailboxId || undefined,
-        folderId: localFolderId || undefined,
-        from: from.trim() || undefined,
-        to: to.trim() || undefined,
-        subject: subject.trim() || undefined,
-        since: dateStart(since),
-        before: dateEnd(before),
-        unread: unreadOnly || undefined,
-        flagged: flaggedOnly || undefined,
-        limit: pageSize
-      });
+      const res = await api.search.local(query);
       if (token !== localSeq) return;
       localResults = res.messages || [];
       localTotal = res.total;
+      localNextCursor = res.nextCursor ?? null;
       localLoaded = true;
     } catch (err) {
       if (token !== localSeq) return;
@@ -305,6 +343,29 @@
         restorePending = readScroll(`search:${activeKey}`);
         applyPendingScroll();
       }
+    }
+  }
+
+  async function loadMoreLocal() {
+    if (localLoading || localLoadingMore || !localNextCursor || !lastLocalQuery) return;
+    const token = localSeq;
+    const cursor = localNextCursor;
+    const query = lastLocalQuery;
+    localLoadingMore = true;
+    localMoreError = '';
+    try {
+      const res = await api.search.local({ ...query, cursor });
+      if (token !== localSeq) return;
+      const seen = new Set(localResults.map((m) => m.id));
+      const nextRows = (res.messages || []).filter((m) => !seen.has(m.id));
+      localResults = [...localResults, ...nextRows];
+      localNextCursor = res.nextCursor ?? null;
+      if (res.total !== undefined) localTotal = res.total;
+    } catch (err) {
+      if (token !== localSeq) return;
+      localMoreError = t('search.localError', { reason: localizeError(err) });
+    } finally {
+      if (token === localSeq) localLoadingMore = false;
     }
   }
 
@@ -514,8 +575,8 @@
             <ArrowLeft class="size-4" aria-hidden="true" /> <span class="hidden sm:inline">{t('nav.backToMail')}</span>
           </Button>
           <div class="min-w-0 flex-1">
-            <h1 class="truncate text-[15px] font-semibold leading-tight tracking-tight">{t('search.title')}</h1>
-            <p class="truncate text-[11px] text-muted-foreground">{t('search.subtitle')}</p>
+            <h1 class="truncate text-base font-semibold leading-tight tracking-tight">{t('search.title')}</h1>
+            <p class="truncate text-xs text-muted-foreground">{t('search.subtitle')}</p>
           </div>
           <div class="inline-flex items-center rounded-lg bg-muted p-0.5" role="tablist" aria-label={t('search.filters')}>
             <button
@@ -547,7 +608,7 @@
             {#if tab === 'local'}
               <div>
                 <h2 class="text-sm font-semibold">{t('search.tabLocal')}</h2>
-                <p class="mt-0.5 text-[11px] text-muted-foreground">{t('search.localHint')}</p>
+                <p class="mt-0.5 text-xs text-muted-foreground">{t('search.localHint')}</p>
               </div>
               <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
                 <label class="flex flex-col gap-1 sm:col-span-2 lg:col-span-3">
@@ -595,7 +656,7 @@
             {:else}
               <div>
                 <h2 class="text-sm font-semibold">{t('search.tabProviders')}</h2>
-                <p class="mt-0.5 text-[11px] text-muted-foreground">{t('search.providerIntro')}</p>
+                <p class="mt-0.5 text-xs text-muted-foreground">{t('search.providerIntro')}</p>
               </div>
               <div>
                 <div class="mb-1.5 flex flex-wrap items-center justify-between gap-2">
@@ -615,7 +676,7 @@
                     <label class={cn('flex items-center gap-2 rounded-md border px-2.5 py-1.5 text-xs', selectedMailboxes.has(m.id) ? 'border-primary/50 bg-accent' : 'border-border')}>
                       <Checkbox checked={selectedMailboxes.has(m.id)} ariaLabel={m.name} onCheckedChange={(v) => toggleMailbox(m.id, v)} />
                       <span class="font-medium">{m.name}</span>
-                      <span class="text-[10.5px] text-muted-foreground">{m.email}</span>
+                      <span class="text-xs text-muted-foreground">{m.email}</span>
                     </label>
                   {/each}
                   {#if mailboxes.length === 0 && mailboxesLoaded}<span class="text-xs text-muted-foreground">{t('sidebar.noMailboxes')}</span>{/if}
@@ -652,7 +713,7 @@
                 <label class="flex items-center gap-2 text-xs"><Checkbox bind:checked={unreadOnly} ariaLabel={t('search.unreadOnly')} /><span>{t('search.unreadOnly')}</span></label>
                 <label class="flex items-center gap-2 text-xs"><Checkbox bind:checked={flaggedOnly} ariaLabel={t('search.flaggedOnly')} /><span>{t('search.flaggedOnly')}</span></label>
               </div>
-              <p class="text-[11px] text-muted-foreground">{t('search.providersNote')}</p>
+              <p class="text-xs text-muted-foreground">{t('search.providersNote')}</p>
             {/if}
             <div class="flex flex-wrap items-center gap-2">
               <Button variant="primary" type="submit" loading={tab === 'local' ? localLoading : providerLoading}>
@@ -660,7 +721,7 @@
                 {tab === 'local' ? t('search.run') : t('search.providerRun')}
               </Button>
               <Button variant="ghost" type="button" onclick={clearFilters}><X class="size-3.5" aria-hidden="true" /> {t('search.clear')}</Button>
-              <span class="ml-auto hidden text-[11px] text-muted-foreground sm:inline">{t('search.noQuery')}</span>
+              <span class="ml-auto hidden text-xs text-muted-foreground sm:inline">{t('search.noQuery')}</span>
             </div>
           </form>
 
@@ -679,12 +740,14 @@
             {:else if localLoaded}
               <div class="flex items-center justify-between gap-2">
                 <h2 class="text-sm font-semibold">{t('search.resultsTitle')}</h2>
-                <span class="text-xs text-muted-foreground">{t('search.resultsCount', { count: localTotal ?? localResults.length })}</span>
+                <span class="text-xs text-muted-foreground">
+                  {localTotal !== undefined ? t('search.resultsCount', { count: localTotal }) : t('search.localShownCount', { count: localResults.length })}
+                </span>
               </div>
               {#if localResults.length === 0}
                 <div class="panel flex flex-col items-center gap-2 py-8 text-center">
                   <SearchX class="size-6 text-muted-foreground" aria-hidden="true" />
-                  <p class="text-sm font-medium">{t('search.localEmpty')}</p>
+                  <p class="text-sm font-medium">{localNextCursor ? t('search.localEmptyScanned') : t('search.localEmpty')}</p>
                   <p class="text-xs text-muted-foreground">{t('search.localHint')}</p>
                 </div>
               {:else}
@@ -696,15 +759,25 @@
                         <span class={cn('min-w-0 truncate text-xs', msg.unread && 'font-semibold')}>{msg.fromName || msg.fromAddress}</span>
                         {#if msg.flagged}<Star class="size-3.5 shrink-0 fill-current" role="img" aria-label={t('list.flagged')} />{/if}
                         {#if msg.hasAttachments}<Paperclip class="size-3.5 shrink-0 text-muted-foreground" role="img" aria-label={t('list.hasAttachment')} />{/if}
-                        <span class="ml-auto shrink-0 text-[10.5px] text-muted-foreground">{formatDate(msg.receivedAt, dateFormat, timeZone)}</span>
+                        <span class="ml-auto shrink-0 text-xs text-muted-foreground">{formatDate(msg.receivedAt, dateFormat, timeZone)}</span>
                       </span>
-                      <span class="truncate text-[13px] font-medium">{msg.subject || t('list.noSubject')}</span>
-                      <span class="flex min-w-0 items-center gap-2 text-[11.5px] text-muted-foreground">
+                      <span class="truncate text-sm font-medium">{msg.subject || t('list.noSubject')}</span>
+                      <span class="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
                         <span class="min-w-0 flex-1 truncate">{msg.snippet || ''}</span>
-                        <span class="max-w-[45%] shrink-0 truncate text-[10.5px]">{msg.mailboxName || msg.mailboxEmail}</span>
+                        <span class="max-w-[45%] shrink-0 truncate text-xs">{msg.mailboxName || msg.mailboxEmail}</span>
                       </span>
                     </button>
                   {/each}
+                </div>
+              {/if}
+              {#if localMoreError}
+                <p class="rounded-md border border-destructive/40 bg-destructive/5 px-2 py-1.5 text-xs text-destructive" role="alert">{localMoreError}</p>
+              {/if}
+              {#if localNextCursor}
+                <div class="flex justify-center">
+                  <Button variant="outline" size="sm" loading={localLoadingMore} onclick={loadMoreLocal}>
+                    {localLoadingMore ? t('search.localLoadingMore') : t('search.localLoadMore')}
+                  </Button>
                 </div>
               {/if}
             {:else}
@@ -737,8 +810,8 @@
                 <section class="panel flex flex-col gap-2 p-0" aria-label={g.mailboxName}>
                   <header class="flex flex-wrap items-center gap-2 border-b border-border px-3 py-2">
                     <div class="min-w-0 flex-1">
-                      <h3 class="truncate text-[13px] font-semibold">{g.mailboxName}</h3>
-                      {#if g.status === 'ok'}<p class="text-[11px] text-muted-foreground">{t('search.resultsCount', { count: g.messages.length })}</p>{/if}
+                      <h3 class="truncate text-sm font-semibold">{g.mailboxName}</h3>
+                      {#if g.status === 'ok'}<p class="text-xs text-muted-foreground">{t('search.resultsCount', { count: g.messages.length })}</p>{/if}
                     </div>
                     {#if g.status === 'ok' && g.partial}<Badge variant="warning">{t('search.partial')}</Badge>{/if}
                     <Badge variant={statusBadge.variant}>
@@ -747,21 +820,21 @@
                     </Badge>
                   </header>
                   {#if g.unsupported?.length}
-                    <div class="mx-3 flex flex-wrap items-center gap-1.5 rounded-md border border-warning-border bg-warning-bg px-2 py-1.5 text-[11px] text-warning-fg" role="status">
+                    <div class="mx-3 flex flex-wrap items-center gap-1.5 rounded-md border border-warning-border bg-warning-bg px-2 py-1.5 text-xs text-warning-fg" role="status">
                       <TriangleAlert class="size-3.5 shrink-0" aria-hidden="true" />
                       <span>{t('search.providerFilterUnsupported')}</span>
                       {#each g.unsupported as u (u)}<Badge variant="warning">{t('search.unsupportedChip', { filter: providerFilterLabel(u) })}</Badge>{/each}
                     </div>
                   {/if}
                   {#if g.warning}
-                    <div class="mx-3 flex items-start gap-1.5 rounded-md border border-warning-border bg-warning-bg px-2 py-1.5 text-[11px] text-warning-fg" role="status">
+                    <div class="mx-3 flex items-start gap-1.5 rounded-md border border-warning-border bg-warning-bg px-2 py-1.5 text-xs text-warning-fg" role="status">
                       <Info class="mt-0.5 size-3.5 shrink-0" aria-hidden="true" /><span>{t('search.providerWarning', { warning: g.warning })}</span>
                     </div>
                   {/if}
                   {#if g.status !== 'ok'}
                     <div class="mx-3 mb-3 flex flex-col items-start gap-2 rounded-md border border-warning-border bg-warning-bg p-2.5 text-xs text-warning-fg" role="alert">
                       <p class="flex items-start gap-1.5"><CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span>{g.status === 'timeout' ? t('search.providerTimeout') : t('search.providerFailed')}</span></p>
-                      {#if g.error}<p class="pl-5 font-mono text-[11px] opacity-90">{g.error}</p>{/if}
+                      {#if g.error}<p class="pl-5 font-mono text-xs opacity-90">{g.error}</p>{/if}
                     </div>
                   {:else if g.messages.length === 0}
                     <p class="px-3 pb-3 text-xs text-muted-foreground">{t('search.providerEmpty')}</p>
@@ -773,15 +846,15 @@
                             <span class="shrink-0">{#if msg.unread}<Mail class="size-3.5" aria-hidden="true" /><span class="sr-only">{t('list.unread')}</span>{:else}<MailOpen class="size-3.5 text-muted-foreground" aria-hidden="true" />{/if}</span>
                             <span class={cn('min-w-0 truncate text-xs', msg.unread && 'font-semibold')}>{msg.fromName || msg.fromAddress}</span>
                             {#if msg.flagged}<Star class="size-3.5 shrink-0 fill-current" role="img" aria-label={t('list.flagged')} />{/if}
-                            <span class="ml-auto shrink-0 text-[10.5px] text-muted-foreground">{formatDate(msg.receivedAt, dateFormat, timeZone)}</span>
+                            <span class="ml-auto shrink-0 text-xs text-muted-foreground">{formatDate(msg.receivedAt, dateFormat, timeZone)}</span>
                           </span>
-                          <span class="truncate text-[13px] font-medium">{msg.subject || t('list.noSubject')}</span>
-                          <span class="truncate text-[11.5px] text-muted-foreground">{msg.snippet || ''}</span>
+                          <span class="truncate text-sm font-medium">{msg.subject || t('list.noSubject')}</span>
+                          <span class="truncate text-xs text-muted-foreground">{msg.snippet || ''}</span>
                         </button>
                       {/each}
                     </div>
                     {#if providerMoreError[g.mailboxId]}
-                      <p class="mx-3 mb-2 rounded-md border border-destructive/40 bg-destructive/5 px-2 py-1.5 text-[11px] text-destructive" role="alert">{providerMoreError[g.mailboxId]}</p>
+                      <p class="mx-3 mb-2 rounded-md border border-destructive/40 bg-destructive/5 px-2 py-1.5 text-xs text-destructive" role="alert">{providerMoreError[g.mailboxId]}</p>
                     {/if}
                     {#if g.nextPageToken}
                       <div class="px-3 pb-3">

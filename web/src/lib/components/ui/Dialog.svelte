@@ -41,7 +41,7 @@
     <Dialog.Content class={cn('dialog-content animate-in', widths[size], className)}>
       <div class="dialog-header">
         <div class="min-w-0">
-          <Dialog.Title class="text-[15px] font-semibold leading-5 tracking-tight">{title}</Dialog.Title>
+          <Dialog.Title class="text-base font-semibold leading-5 tracking-tight">{title}</Dialog.Title>
           <Dialog.Description class={description ? 'mt-1 text-xs leading-relaxed text-muted-foreground' : 'sr-only'}>
             {description || title}
           </Dialog.Description>

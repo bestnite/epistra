@@ -174,6 +174,7 @@ func (s *Server) handleSearchLocal(ctx context.Context, in *searchLocalInput) (*
 
 	cursorTime := time.Time{}
 	cursorID := ""
+	cursorApplied := false
 	if raw := strings.TrimSpace(in.Cursor); raw != "" {
 		if len(raw) > 2048 || mailHasControl(raw) {
 			return nil, FieldError("cursor", "cursor is invalid")
@@ -183,6 +184,7 @@ func (s *Server) handleSearchLocal(ctx context.Context, in *searchLocalInput) (*
 			return nil, FieldError("cursor", "cursor is invalid")
 		}
 		cursorTime, cursorID = t, id
+		cursorApplied = true
 	} else if strings.TrimSpace(in.BeforeTime) != "" {
 		t, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(in.BeforeTime))
 		if err != nil {
@@ -193,6 +195,7 @@ func (s *Server) handleSearchLocal(ctx context.Context, in *searchLocalInput) (*
 		if len(cursorID) > mailMaxFieldLen || mailHasControl(cursorID) {
 			return nil, FieldError("beforeId", "beforeId is invalid")
 		}
+		cursorApplied = true
 	}
 
 	fromNeedle, fromParsed := localAddressNeedle(fromRaw, false)
@@ -205,6 +208,8 @@ func (s *Server) handleSearchLocal(ctx context.Context, in *searchLocalInput) (*
 	}
 	matched := make([]domain.MessageMeta, 0, limit)
 	scanTime, scanID := cursorTime, cursorID
+	lastScannedTime := time.Time{}
+	lastScannedID := ""
 	scanned := 0
 	exhausted := false
 	for page := 0; page < mailMaxScanPages && scanned < mailMaxScanRows; page++ {
@@ -245,6 +250,8 @@ func (s *Server) handleSearchLocal(ctx context.Context, in *searchLocalInput) (*
 		last := rows[len(rows)-1]
 		scanTime = last.ReceivedAt
 		scanID = last.ID
+		lastScannedTime = last.ReceivedAt
+		lastScannedID = last.ID
 		if len(rows) < pageLimit {
 			exhausted = true
 			break
@@ -268,9 +275,17 @@ func (s *Server) handleSearchLocal(ctx context.Context, in *searchLocalInput) (*
 	if hasMore && len(matched) > 0 {
 		last := matched[len(matched)-1]
 		out.Body.NextCursor = &messageCursor{BeforeTime: last.ReceivedAt.UTC(), BeforeID: last.ID}
-	} else if exhausted && !hasMore {
-		total := len(outRows)
-		out.Body.Total = &total
+	} else if exhausted {
+		// total is only known when the scan started at the beginning of the
+		// result set. A cursor request has already skipped earlier matches.
+		if !cursorApplied {
+			total := len(outRows)
+			out.Body.Total = &total
+		}
+	} else if lastScannedID != "" {
+		// The scan budget ran out before reaching the end of the result set.
+		// Resume after the last scanned row so no rows are skipped or repeated.
+		out.Body.NextCursor = &messageCursor{BeforeTime: lastScannedTime.UTC(), BeforeID: lastScannedID}
 	}
 	return out, nil
 }

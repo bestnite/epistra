@@ -18,6 +18,8 @@ import (
 
 const setupCodeAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
+var ErrSetupMasterKeyMismatch = fmt.Errorf("%w: a different master key already exists", domain.ErrConflict)
+
 type setupCodeState struct {
 	hash      string
 	expiresAt time.Time
@@ -545,7 +547,7 @@ func (s *Service) ActivateSetup(ctx context.Context, st domain.Store, setupSessi
 	}
 	if keyExists {
 		if len(existingKey) != len(info.MasterKey) || subtle.ConstantTimeCompare(existingKey, info.MasterKey) != 1 {
-			return fmt.Errorf("%w: a different master key already exists", domain.ErrConflict)
+			return ErrSetupMasterKeyMismatch
 		}
 	}
 	wroteMasterKey := false
