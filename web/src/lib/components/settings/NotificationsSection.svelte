@@ -5,6 +5,7 @@
   import { cn } from '$lib/utils';
   import RegistryFields from '$lib/components/settings/RegistryFields.svelte';
   import Button from '$lib/components/ui/Button.svelte';
+  import IconButton from '$lib/components/ui/IconButton.svelte';
   import Input from '$lib/components/ui/Input.svelte';
   import Select from '$lib/components/ui/Select.svelte';
   import Switch from '$lib/components/ui/Switch.svelte';
@@ -357,115 +358,108 @@
     />
   </section>
 
-  <section class="panel">
-    <div class="flex flex-wrap items-start justify-between gap-2">
-      <div>
-        <h2 class="text-sm font-semibold">{t('settings.notifications.destinationsTitle')}</h2>
-        <p class="mt-0.5 text-xs text-muted-foreground">{t('settings.notifications.intro')}</p>
-      </div>
+  <section class="settings-card">
+    <div class="card-head">
+      <h2 class="card-title">{t('settings.notifications.destinationsTitle')}</h2>
       <div class="flex items-center gap-1.5">
-        <Button variant="ghost" size="sm" loading={loading} onclick={() => loadDestinations(false)}><RefreshCw class="size-3.5" aria-hidden="true" /> {t('common.refresh')}</Button>
+        <IconButton label={t('common.refresh')} size="sm" disabled={loading} onclick={() => loadDestinations(false)}>
+          <RefreshCw class={loading ? 'size-3.5 animate-spin' : 'size-3.5'} aria-hidden="true" />
+        </IconButton>
         <Button variant="primary" size="sm" onclick={openCreate}><Plus class="size-3.5" aria-hidden="true" /> {t('settings.notifications.addDestination')}</Button>
       </div>
     </div>
-    <p class="mt-2 text-xs leading-relaxed text-muted-foreground">{t('settings.notifications.testNote')} {t('settings.notifications.freshAuthHint')}</p>
 
     {#if loadError}
-      <div class="banner banner-destructive mt-3" role="alert"><CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span class="flex-1">{loadError}</span><Button variant="outline" size="sm" onclick={() => loadDestinations(false)}>{t('common.retry')}</Button></div>
+      <div class="banner banner-destructive m-4" role="alert">
+        <CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span class="flex-1">{loadError}</span>
+        <Button variant="outline" size="sm" onclick={() => loadDestinations(false)}>{t('common.retry')}</Button>
+      </div>
     {:else if loading && destinations.length === 0}
-      <div class="mt-3 flex items-center gap-2 text-xs text-muted-foreground"><LoaderCircle class="size-3.5 animate-spin" aria-hidden="true" /> {t('common.loading')}</div>
+      <div class="flex items-center gap-2 p-5 text-xs text-muted-foreground"><LoaderCircle class="size-3.5 animate-spin" aria-hidden="true" /> {t('common.loading')}</div>
     {:else if destinations.length === 0}
-      <div class="mt-3 flex flex-col items-center gap-2 rounded-lg border border-dashed border-border py-8 text-center">
-        <Bell class="size-6 text-muted-foreground" aria-hidden="true" />
+      <div class="flex flex-col items-center gap-2 px-5 py-10 text-center">
+        <span class="empty-icon"><Bell class="size-5" aria-hidden="true" /></span>
         <p class="text-sm font-medium">{t('settings.notifications.noDestinations')}</p>
         <Button variant="outline" size="sm" onclick={openCreate}><Plus class="size-3.5" aria-hidden="true" /> {t('settings.notifications.addDestination')}</Button>
       </div>
     {:else}
-      <ul class="mt-3 flex flex-col gap-2">
+      <ul>
         {#each destinations as d (d.id)}
           {@const KIcon = kindIcon(d.kind)}
           {@const tr = testResults[d.id]}
-          <li class="rounded-lg border border-border bg-muted/15 p-3">
-            <div class="flex flex-wrap items-start gap-2">
-              <div class="flex size-8 shrink-0 items-center justify-center rounded-md bg-muted"><KIcon class="size-4 text-muted-foreground" aria-hidden="true" /></div>
-              <div class="min-w-0 flex-1">
-                <div class="flex flex-wrap items-center gap-1.5">
-                  <h3 class="truncate text-sm font-semibold">{d.name}</h3>
-                  <Badge variant="outline">{d.kind === 'ntfy' ? t('settings.notifications.kindNtfy') : t('settings.notifications.kindWebhook')}</Badge>
-                  <Badge variant={d.enabled ? 'success' : 'secondary'}>{d.enabled ? t('settings.notifications.enabledBadge') : t('settings.notifications.disabledBadge')}</Badge>
-                  <Badge variant="outline">{t('settings.notifications.privacyMax')}: {privacyLabel(d.privacyMax)}</Badge>
-                  {#if d.kind === 'ntfy'}<Badge variant="outline">{t('settings.notifications.priority')}: {d.priority ?? 3}</Badge>{/if}
-                </div>
-                <p class="mt-1 break-all text-xs text-muted-foreground">
-                  {#if d.kind === 'ntfy'}
-                    {t('settings.notifications.topic')}: <span class="font-mono">{d.topic || '—'}</span>
-                    {#if d.endpointHost} · {d.endpointHost}{/if}
-                  {:else}
-                    <span class="font-mono">{t('settings.notifications.endpointHost', { host: d.endpointHost || '—' })}</span>
-                  {/if}
-                  {#if d.clickLink} · {t('settings.notifications.clickLink')}{/if}
-                  {#if d.titleFormat} · {t('settings.notifications.titleFormat')}: <span class="font-mono">{d.titleFormat}</span>{/if}
-                </p>
-                <div class="mt-1 flex flex-wrap items-center gap-1.5 text-xs">
-                  {#if d.kind === 'ntfy'}
-                    {#if d.hasToken}<Badge variant="success">{t('settings.notifications.secretConfigured')}</Badge>{:else}<Badge variant="outline">{t('settings.notifications.secretNotConfigured')}</Badge>{/if}
-                  {:else}
-                    {#if d.hasSecret}<Badge variant="success">{t('settings.notifications.secretConfigured')}</Badge>{:else}<Badge variant="outline">{t('settings.notifications.secretNotConfigured')}</Badge>{/if}
-                  {/if}
-                  {#if d.privacyMax && d.privacyMax !== 'generic'}
-                    <span class="text-muted-foreground">{t('settings.notifications.fieldsCount', { fields: optionsForPrivacyMax(d.privacyMax).length, details: optionsForPrivacyMax(d.privacyMax).join(', ') || '—' })}</span>
-                  {/if}
-                </div>
-              </div>
-              <div class="flex flex-wrap items-center gap-1.5">
-                <Button variant="outline" size="sm" loading={testingId === d.id} disabled={Boolean(testingId)} onclick={() => testDestination(d)}>
-                  {#if testingId !== d.id}<Send class="size-3.5" aria-hidden="true" />{/if}
-                  {testingId === d.id ? t('settings.notifications.testing') : t('settings.notifications.test')}
-                </Button>
-                <Button variant="ghost" size="sm" onclick={() => openEdit(d)}><Pencil class="size-3.5" aria-hidden="true" /> {t('common.edit')}</Button>
-                {#if d.hasToken || d.hasSecret}
-                  <Button variant="ghost" size="sm" onclick={() => { revokeTarget = d; revokeOpen = true; }}><KeyRound class="size-3.5" aria-hidden="true" /> {t('settings.notifications.secretRevoke')}</Button>
+          <li class="destination-item">
+            <span class="dest-icon"><KIcon class="size-4" aria-hidden="true" /></span>
+            <div class="dest-copy">
+              <span class="dest-name">{d.name}</span>
+              <span class="dest-meta">
+                {#if d.kind === 'ntfy'}
+                  {d.endpointHost || 'ntfy.sh'} · {d.topic || '—'}
+                {:else}
+                  {d.endpointHost || '—'}
                 {/if}
-                <Button variant="ghost" size="sm" onclick={() => { deleteTarget = d; deleteOpen = true; }} aria-label={t('common.delete')}><Trash2 class="size-3.5" aria-hidden="true" /></Button>
-              </div>
+              </span>
             </div>
-            {#if tr && tr.message}
-              <p class={cn('mt-2 flex items-start gap-1.5 rounded-md border px-2 py-1.5 text-xs', tr.ok ? 'border-success-border bg-success-bg text-success-fg' : 'border-destructive/40 bg-destructive/5 text-destructive')} role={tr.ok ? 'status' : 'alert'}>
+            <div class="dest-actions">
+              {#if d.hasToken || d.hasSecret}
+                <span class="inline-flex text-muted-foreground" title={t('settings.notifications.secretConfigured')} aria-label={t('settings.notifications.secretConfigured')} role="img">
+                  <KeyRound class="size-3.5" aria-hidden="true" />
+                </span>
+              {/if}
+              <span class={cn('badge', d.enabled ? 'badge-success' : 'badge-outline')}>{d.enabled ? t('settings.notifications.enabledBadge') : t('settings.notifications.disabledBadge')}</span>
+              <IconButton
+                label={testingId === d.id ? t('settings.notifications.testing') : t('settings.notifications.test')}
+                size="sm"
+                disabled={Boolean(testingId)}
+                onclick={() => testDestination(d)}
+              >
+                {#if testingId === d.id}<LoaderCircle class="size-3.5 animate-spin" aria-hidden="true" />{:else}<Send class="size-3.5" aria-hidden="true" />{/if}
+              </IconButton>
+              <IconButton label={t('common.edit')} size="sm" onclick={() => openEdit(d)}>
+                <Pencil class="size-3.5" aria-hidden="true" />
+              </IconButton>
+              {#if d.hasToken || d.hasSecret}
+                <IconButton label={t('settings.notifications.secretRevoke')} size="sm" onclick={() => { revokeTarget = d; revokeOpen = true; }}>
+                  <KeyRound class="size-3.5" aria-hidden="true" />
+                </IconButton>
+              {/if}
+              <IconButton label={t('common.delete')} size="sm" onclick={() => { deleteTarget = d; deleteOpen = true; }}>
+                <Trash2 class="size-3.5" aria-hidden="true" />
+              </IconButton>
+            </div>
+          </li>
+          {#if tr && tr.message}
+            <li class="border-t border-border px-5 py-2">
+              <p class={cn('flex items-start gap-1.5 rounded-[var(--radius-sm)] border px-2 py-1.5 text-xs', tr.ok ? 'border-success-border bg-success-bg text-success-fg' : 'border-destructive/40 bg-destructive/5 text-destructive')} role={tr.ok ? 'status' : 'alert'}>
                 {#if tr.ok}<CheckCircle2 class="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />{:else}<CircleAlert class="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />{/if}
                 <span>{tr.message}</span>
               </p>
-            {/if}
-          </li>
+            </li>
+          {/if}
         {/each}
       </ul>
     {/if}
 
-    <!-- Fallback destinations list -->
-    <div class="mt-4 rounded-lg border border-border bg-background p-3">
+    <div class="m-4 rounded-[var(--radius-sm)] border border-border bg-background p-4">
       <div class="flex flex-wrap items-start justify-between gap-2">
         <div>
-          <h3 class="text-xs font-semibold">{t('settings.notifications.fallbackTitle')}</h3>
+          <h3 class="text-sm font-semibold">{t('settings.notifications.fallbackTitle')}</h3>
           <p class="mt-0.5 text-xs text-muted-foreground">{t('settings.notifications.fallbackHint')}</p>
         </div>
-        {#if fallbackHasOverride}
-          <Badge variant="primary">{t('settings.overridden')}</Badge>
-        {/if}
       </div>
       {#if fallbackError}<div class="banner banner-destructive mt-2" role="alert"><CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span>{fallbackError}</span></div>{/if}
       {#if destinations.length === 0}
         <p class="mt-2 text-xs text-muted-foreground">{t('settings.notifications.noDestinations')}</p>
       {:else}
-        <div class="mt-2 flex flex-wrap gap-2">
+        <div class="mt-3 flex flex-wrap gap-2">
           {#each destinations as d (d.id)}
-            <label class={cn('flex items-center gap-2 rounded-md border px-2.5 py-1.5 text-xs', fallbackSelection.includes(d.id) ? 'border-primary/50 bg-accent' : 'border-border')}>
+            <label class={cn('flex items-center gap-2 rounded-[var(--radius-sm)] border px-2.5 py-1.5 text-xs', fallbackSelection.includes(d.id) ? 'border-primary/50 bg-accent' : 'border-border')}>
               <Checkbox checked={fallbackSelection.includes(d.id)} ariaLabel={d.name} onCheckedChange={(v) => toggleFallback(d.id, v)} />
               <span class="font-medium">{d.name}</span>
-              <span class="text-xs text-muted-foreground">{d.kind}</span>
             </label>
           {/each}
         </div>
       {/if}
-      <div class="mt-2 flex flex-wrap justify-end gap-2">
+      <div class="mt-3 flex flex-wrap justify-end gap-2">
         {#if fallbackHasOverride}
           <Button variant="ghost" size="sm" disabled={fallbackSaving} onclick={resetFallback}>{t('settings.resetOverride')}</Button>
         {/if}

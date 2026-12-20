@@ -32,7 +32,7 @@
   aria-label={ariaLabel || (label ? undefined : undefined)}
   onCheckedChange={(v) => onCheckedChange?.(v)}
   class={cn(
-    'peer size-4 shrink-0 rounded-[4px] border border-input bg-background shadow-xs transition-colors data-[state=checked]:border-primary data-[state=checked]:bg-primary data-[state=checked]:text-primary-foreground data-[state=indeterminate]:border-primary data-[state=indeterminate]:bg-primary data-[state=indeterminate]:text-primary-foreground focus-visible:outline-1.5 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-50 flex items-center justify-center',
+    'peer size-4 shrink-0 rounded-[var(--radius-sm)] border border-input bg-background transition-colors data-[state=checked]:border-primary data-[state=checked]:bg-primary data-[state=checked]:text-primary-foreground data-[state=indeterminate]:border-primary data-[state=indeterminate]:bg-primary data-[state=indeterminate]:text-primary-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-50 flex items-center justify-center',
     className
   )}
 >

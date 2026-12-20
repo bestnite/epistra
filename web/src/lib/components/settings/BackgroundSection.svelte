@@ -83,22 +83,16 @@
 <div class="flex flex-col gap-4">
   <!-- Sync interval affected mailboxes preview -->
   <section class="panel">
-    <div class="flex flex-wrap items-start justify-between gap-2">
-      <div>
-        <h2 class="text-sm font-semibold">{t('settings.affectedMailboxes')}</h2>
-        <p class="mt-0.5 text-xs text-muted-foreground">{t('settings.background.intervalPreviewHint')}</p>
-      </div>
-      <Badge variant="outline">{t('settings.affectedMailboxesHint', { count: mailboxes.length })}</Badge>
-    </div>
+    <h2 class="text-sm font-semibold">{t('settings.affectedMailboxes')}</h2>
+    <p class="mt-0.5 text-xs text-muted-foreground">{t('settings.background.intervalPreviewHint')}</p>
     {#if mailboxes.length === 0}
-      <p class="mt-2 text-xs text-muted-foreground">{t('settings.affectedNone')}</p>
+      <p class="mt-3 text-xs text-muted-foreground">{t('settings.affectedNone')}</p>
     {:else}
-      <div class="mt-2 flex flex-wrap gap-1.5">
+      <div class="mt-3 flex flex-wrap gap-1.5">
         {#each mailboxes as m (m.id)}
-          <span class="inline-flex max-w-full items-center gap-1 rounded-full border border-border bg-muted/40 px-2 py-0.5 text-xs">
+          <span class="inline-flex max-w-full items-center gap-1 rounded-full border border-border bg-muted/40 px-2.5 py-1 text-xs">
             <Globe class="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
             <span class="truncate">{m.name}</span>
-            {#if m.id === mailboxId}<span class="text-muted-foreground">· {t('settings.mailboxScope', { mailbox: m.name })}</span>{/if}
           </span>
         {/each}
       </div>

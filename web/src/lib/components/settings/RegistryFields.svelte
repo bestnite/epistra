@@ -2,7 +2,7 @@
   import { ApiError, api, type SettingDefinition, type SettingsResponse } from '$lib/api';
   import {
     t, localizeApiErrorWithCode, localizeError, hasKey, settingLabel, settingDescription, enumLabel,
-    settingUnit, sourceLabel
+    settingUnit
   } from '$lib/i18n/index.svelte';
   import { app } from '$lib/state.svelte';
   import { cn } from '$lib/utils';
@@ -12,7 +12,7 @@
   import Switch from '$lib/components/ui/Switch.svelte';
   import ErrorSummary, { type SummaryError } from '$lib/components/ui/ErrorSummary.svelte';
   import AlertDialog from '$lib/components/ui/AlertDialog.svelte';
-  import { RotateCcw, Save, ChevronDown, ChevronRight, Globe, TriangleAlert } from '@lucide/svelte';
+  import { Save, ChevronDown, ChevronRight, TriangleAlert } from '@lucide/svelte';
 
   let {
     keys,
@@ -29,6 +29,19 @@
     onSaved: (resp: SettingsResponse) => void;
     mailboxes?: { id: string; name: string; email: string }[];
   } = $props();
+
+  const DESCRIPTION_KEYS = new Set([
+    'appearance.layout',
+    'appearance.timeZone',
+    'reading.markReadDelaySeconds',
+    'reading.markReadPolicy',
+    'reader.codeDetection',
+    'notifications.catchUpHours',
+    'notifications.disclosure',
+    'limits.historyRetentionDays',
+    'privacy.remoteDefault',
+    'privacy.receiptPolicy',
+  ]);
 
   let edits = $state<Record<string, unknown>>({});
   let clientErrors = $state<Record<string, string>>({});
@@ -264,97 +277,83 @@
       {#if stale}<Button variant="outline" size="sm" onclick={reloadSettings}>{t('settings.staleReload')}</Button>{/if}
     </div>
   {/if}
-  {#if isMailboxScope}
-    <div class="banner">
-      <Globe class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-      <span>{t('settings.scopeInheritHint')} {t('settings.mailboxOverridesHint')}</span>
-    </div>
-  {/if}
 
-  <div class="panel divide-y divide-border p-0">
+  <div class="settings-card">
     {#each visibleDefs as def (def.key)}
       {@const item = itemFor(def.key)}
       {@const ro = readOnlyDefinition(def)}
-      {@const source = item?.source || 'default'}
       {@const value = displayValue(def.key)}
       {@const overridden = isMailboxScope ? item?.mailbox !== undefined && item?.mailbox !== null : item?.global !== undefined && item?.global !== null}
       {@const error = clientErrors[def.key] || serverFieldErrors[def.key] || ''}
-      <div class="settings-row" id={`setting-${def.key}`} data-setting-key={def.key}>
-        <div class="min-w-0 flex-1">
+      <div class="setting-row" id={`setting-${def.key}`} data-setting-key={def.key}>
+        <div class="setting-copy">
           <div class="flex flex-wrap items-center gap-1.5">
-            <label class="text-sm font-medium" for={`field-${def.key}`}>{settingLabel(def.key, def.labelKey)}</label>
-            <span class={cn('badge text-xs', source === 'mailbox' ? 'badge-primary' : overridden ? 'badge-secondary' : 'badge-outline')}>
-              {sourceLabel(source)}
-            </span>
-            {#if ro}<span class="badge badge-outline text-xs">{t('settings.globalOnly')}</span>{/if}
-            {#if def.activation === 'reload'}<span class="badge badge-warning text-xs">{t('settings.requiresReload')}</span>{/if}
-          </div>
-          {#if settingDescription(def.key, def.descriptionKey)}
-            <p class="mt-0.5 text-xs leading-relaxed text-muted-foreground">{settingDescription(def.key, def.descriptionKey)}</p>
-          {/if}
-          <p class="mt-0.5 text-xs text-muted-foreground/90">
-            {t('settings.defaultValue')}: <span class="font-mono">{def.kind === 'bool' ? (def.default ? t('settings.valueOn') : t('settings.valueOff')) : String(def.default ?? '—')}</span>
+            <label for={`field-${def.key}`}>{settingLabel(def.key, def.labelKey)}</label>
+            {#if def.activation === 'reload'}<span class="badge badge-warning">{t('settings.requiresReload')}</span>{/if}
             {#if overridden && !ro}
-              · <button type="button" class="underline underline-offset-2 hover:text-foreground" disabled={resetting} onclick={() => resetOne(def.key)}>{isMailboxScope ? t('settings.resetOverride') : t('settings.resetOverride')}</button>
+              <button
+                type="button"
+                class="text-xs text-muted-foreground underline underline-offset-2 hover:text-foreground disabled:opacity-50"
+                disabled={resetting}
+                onclick={() => resetOne(def.key)}
+              >{t('settings.resetOverride')}</button>
             {/if}
-          </p>
+          </div>
+          {#if settingDescription(def.key, def.descriptionKey) && DESCRIPTION_KEYS.has(def.key)}
+            <p>{settingDescription(def.key, def.descriptionKey)}</p>
+          {/if}
           {#if error}<p class="field-error mt-1" role="alert">{error}</p>{/if}
         </div>
-        <div class="flex w-full shrink-0 items-center gap-2 sm:w-[16rem] sm:justify-end">
+        <div class="setting-control">
           {#if ro}
-            <span class="text-xs text-muted-foreground">{t('settings.globalOnly')} · {sourceLabel(source)}</span>
-          {:else}
-            {#if def.kind === 'bool'}
-              <div class="flex items-center gap-2">
-                <span class="text-xs text-muted-foreground">{value ? t('settings.valueOn') : t('settings.valueOff')}</span>
-                <Switch
-                  id={`field-${def.key}`}
-                  checked={Boolean(value)}
-                  ariaLabel={settingLabel(def.key, def.labelKey)}
-                  onCheckedChange={(v) => setEdit(def.key, v)}
-                />
-              </div>
-            {:else if def.kind === 'int'}
-              <div class="flex w-full items-center gap-1.5 sm:max-w-[13rem]">
-                <Input
-                  id={`field-${def.key}`}
-                  name={def.key}
-                  type="number"
-                  className="w-full text-right tabular-nums"
-                  value={value === undefined || value === null ? '' : String(value)}
-                  min={def.min}
-                  max={def.max}
-                  step={1}
-                  invalid={Boolean(error)}
-                  aria-label={settingLabel(def.key, def.labelKey)}
-                  oninput={(e) => {
-                    const raw = e.currentTarget.value;
-                    setEdit(def.key, raw === '' ? '' : Number(raw));
-                  }}
-                />
-                {#if def.unit}<span class="shrink-0 text-xs text-muted-foreground">{settingUnit(def.unit)}</span>{/if}
-              </div>
-            {:else if def.enum && def.enum.length > 0 || def.key === 'compose.defaultMailboxId'}
-              <Select
-                id={`field-${def.key}`}
-                className="w-full"
-                value={value === undefined || value === null ? '' : String(value)}
-                options={selectOptions(def)}
-                ariaLabel={settingLabel(def.key, def.labelKey)}
-                onValueChange={(v) => setEdit(def.key, v)}
-              />
-            {:else}
+            <span class="text-xs text-muted-foreground">{t('settings.globalOnly')}</span>
+          {:else if def.kind === 'bool'}
+            <Switch
+              id={`field-${def.key}`}
+              checked={Boolean(value)}
+              ariaLabel={settingLabel(def.key, def.labelKey)}
+              onCheckedChange={(v) => setEdit(def.key, v)}
+            />
+          {:else if def.kind === 'int'}
+            <div class="unit-row">
               <Input
                 id={`field-${def.key}`}
                 name={def.key}
-                className="w-full"
+                type="number"
+                className="w-full text-right tabular-nums"
                 value={value === undefined || value === null ? '' : String(value)}
-                placeholder={def.key === 'appearance.timeZone' ? t('settings.appearance.timeZonePlaceholder') : ''}
+                min={def.min}
+                max={def.max}
+                step={1}
                 invalid={Boolean(error)}
                 aria-label={settingLabel(def.key, def.labelKey)}
-                oninput={(e) => setEdit(def.key, e.currentTarget.value)}
+                oninput={(e) => {
+                  const raw = e.currentTarget.value;
+                  setEdit(def.key, raw === '' ? '' : Number(raw));
+                }}
               />
-            {/if}
+              {#if def.unit}<span class="unit">{settingUnit(def.unit)}</span>{/if}
+            </div>
+          {:else if def.enum && def.enum.length > 0 || def.key === 'compose.defaultMailboxId'}
+            <Select
+              id={`field-${def.key}`}
+              className="w-full"
+              value={value === undefined || value === null ? '' : String(value)}
+              options={selectOptions(def)}
+              ariaLabel={settingLabel(def.key, def.labelKey)}
+              onValueChange={(v) => setEdit(def.key, v)}
+            />
+          {:else}
+            <Input
+              id={`field-${def.key}`}
+              name={def.key}
+              className="w-full"
+              value={value === undefined || value === null ? '' : String(value)}
+              placeholder={def.key === 'appearance.timeZone' ? t('settings.appearance.timeZonePlaceholder') : ''}
+              invalid={Boolean(error)}
+              aria-label={settingLabel(def.key, def.labelKey)}
+              oninput={(e) => setEdit(def.key, e.currentTarget.value)}
+            />
           {/if}
         </div>
       </div>
@@ -368,7 +367,10 @@
     </Button>
   {/if}
 
-  <div class="flex flex-wrap items-center justify-end gap-2">
+  <div class="settings-actions">
+    {#if pendingCount > 0}
+      <span class="unsaved-note">{t('settings.unsavedNotice', { count: pendingCount })}</span>
+    {/if}
     {#if anyOverrides}
       <Button variant="ghost" size="sm" onclick={() => { resetAllOpen = true; }}>{t('settings.resetAll')}</Button>
     {/if}
@@ -380,9 +382,6 @@
       {saving ? t('settings.savingSection') : t('settings.saveSection')}
     </Button>
   </div>
-  {#if pendingCount > 0}
-    <p class="text-right text-xs text-warning-fg">{t('settings.unsavedNotice', { count: pendingCount })}</p>
-  {/if}
 </div>
 
 <AlertDialog

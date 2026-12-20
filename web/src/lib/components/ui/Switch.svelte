@@ -28,15 +28,15 @@
   aria-label={ariaLabel || label || undefined}
   onCheckedChange={(v) => onCheckedChange?.(v)}
   class={cn(
-    'relative inline-flex h-[1.15rem] w-8 shrink-0 items-center rounded-full border border-transparent bg-input transition-colors data-[state=checked]:bg-primary disabled:cursor-not-allowed disabled:opacity-50',
+    'relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border border-transparent bg-[color-mix(in_oklab,var(--foreground)_12%,var(--background))] transition-colors data-[state=checked]:bg-primary disabled:cursor-not-allowed disabled:opacity-50',
     className
   )}
 >
   {#snippet children({ checked })}
     <Switch.Thumb
       class={cn(
-        'block size-3.5 rounded-full bg-background shadow-sm transition-transform data-[state=checked]:translate-x-[0.9rem] data-[state=unchecked]:translate-x-[0.1rem]',
-        checked && 'translate-x-[0.9rem] bg-primary-foreground'
+        'block size-4 rounded-full bg-background transition-transform data-[state=checked]:translate-x-4 data-[state=unchecked]:translate-x-0.5',
+        checked && 'translate-x-4 bg-primary-foreground'
       )}
     />
   {/snippet}

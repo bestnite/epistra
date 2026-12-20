@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, onMount } from 'svelte';
+  import { onDestroy, onMount, tick } from 'svelte';
   import { api, type MailboxView, type SettingsResponse } from '$lib/api';
   import { t, localizeError } from '$lib/i18n/index.svelte';
   import { app } from '$lib/state.svelte';
@@ -24,8 +24,7 @@
   import MaintenanceSection from '$lib/components/settings/MaintenanceSection.svelte';
   import {
     ArrowLeft, SlidersHorizontal, RefreshCw, BookOpen, Shield, PencilLine, AtSign, BellRing,
-    ListOrdered, Gauge, LockKeyhole, Server, Database, Plug, Activity, CircleAlert, Globe,
-    Mail, Info, TriangleAlert
+    ListOrdered, Gauge, LockKeyhole, Server, Database, Plug, Activity, CircleAlert
   } from '@lucide/svelte';
 
   type SectionKey =
@@ -94,6 +93,17 @@
     sectionDirty = false;
     lastMailboxKey = key;
     void loadSettings();
+  });
+
+  $effect(() => {
+    const current = section;
+    void tick().then(() => {
+      const active = document.querySelector<HTMLElement>('.settings-mobile-nav button.active');
+      if (active && window.matchMedia('(max-width: 900px)').matches) {
+        active.scrollIntoView({ inline: 'center', block: 'nearest' });
+      }
+    });
+    void current;
   });
 
   onMount(() => {
@@ -237,112 +247,77 @@
 
 <svelte:head><title>{t('settings.title')} · {t('common.appName')}</title></svelte:head>
 
-<div class="flex h-dvh w-full flex-col overflow-hidden bg-background text-foreground">
-  <header class="shrink-0 border-b border-border bg-background">
-    <div class="flex flex-wrap items-center gap-2 px-2.5 py-2 md:px-4">
-      <IconButton label={t('settings.backToMail')} onclick={requestBack}>
-        <ArrowLeft class="size-4" aria-hidden="true" />
-      </IconButton>
-      <div class="min-w-0 flex-1">
-        <h1 class="truncate text-base font-semibold leading-tight tracking-tight">{t('settings.title')}</h1>
-        <p class="truncate text-xs text-muted-foreground">
-          {selectedMailbox ? t('settings.mailboxScope', { mailbox: `${selectedMailbox.name} · ${selectedMailbox.email}` }) : t('settings.subtitle')}
-        </p>
-      </div>
-      <div class="flex flex-wrap items-center gap-1.5">
-        <span class="hidden text-xs text-muted-foreground sm:inline">{t('settings.scopeSelector')}</span>
-        <div class="w-[12rem] max-w-[52vw] sm:w-[15rem]">
-          <Select value={selectedMailboxId} options={scopeOptions} ariaLabel={t('settings.scopeSelector')} onValueChange={requestScope} />
-        </div>
-        <Button variant="ghost" size="sm" loading={loading} onclick={loadSettings} aria-label={t('common.refresh')}><RefreshCw class="size-3.5" aria-hidden="true" /></Button>
-      </div>
+<div class="settings-shell">
+  <header class="settings-top">
+    <IconButton label={t('settings.backToMail')} onclick={requestBack}>
+      <ArrowLeft class="size-4" aria-hidden="true" />
+    </IconButton>
+    <h1>{t('settings.title')}</h1>
+    <span class="head-spacer"></span>
+    <div class="scope-wrap">
+      <Select value={selectedMailboxId} options={scopeOptions} ariaLabel={t('settings.scopeSelector')} onValueChange={requestScope} />
     </div>
+    <IconButton label={t('common.refresh')} disabled={loading} onclick={loadSettings}>
+      <RefreshCw class={loading ? 'size-4 animate-spin' : 'size-4'} aria-hidden="true" />
+    </IconButton>
   </header>
 
-  <div class="flex min-h-0 flex-1">
-    <!-- Desktop nav -->
-    <nav class="hidden w-56 shrink-0 flex-col overflow-y-auto border-r border-border bg-sidebar/40 p-2 md:flex" aria-label={t('settings.navLabel')}>
-      {#each SECTIONS as s (s.key)}
-        {@const Icon = s.icon}
-        <button
-          type="button"
-          class={cn(
-            'flex items-start gap-2 rounded-md px-2.5 py-2 text-left transition-colors hover:bg-accent',
-            section === s.key ? 'bg-accent text-accent-foreground' : 'text-muted-foreground hover:text-foreground'
-          )}
-          aria-current={section === s.key ? 'page' : undefined}
-          onclick={() => navigateSection(s.key)}
-        >
-          <Icon class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-          <span class="min-w-0">
-            <span class={cn('block truncate text-xs font-medium', section === s.key && 'text-foreground')}>{t(`settings.section.${s.key}`)}</span>
-            <span class="mt-0.5 block text-xs leading-snug text-muted-foreground">{t(`settings.section.${s.key}.desc`)}</span>
-          </span>
-        </button>
-      {/each}
-      <div class="mt-auto px-2 pt-3">
-        <p class="rounded-md border border-border bg-background/60 p-2 text-xs leading-relaxed text-muted-foreground">
-          <Globe class="mb-1 inline size-3" aria-hidden="true" /> {t('settings.scopeInheritHint')}
-        </p>
-      </div>
-    </nav>
+  <nav class="settings-mobile-nav" aria-label={t('settings.navLabel')}>
+    {#each SECTIONS as s (s.key)}
+      {@const Icon = s.icon}
+      <button
+        type="button"
+        role="tab"
+        aria-selected={section === s.key}
+        class={cn(section === s.key && 'active')}
+        onclick={() => navigateSection(s.key)}
+      >
+        <Icon class="size-3.5" aria-hidden="true" /> {t(`settings.section.${s.key}`)}
+      </button>
+    {/each}
+  </nav>
 
-    <div class="flex min-h-0 min-w-0 flex-1 flex-col">
-      <!-- Mobile section nav -->
-      <div class="flex shrink-0 gap-1 overflow-x-auto border-b border-border p-2 md:hidden" aria-label={t('settings.navLabel')} role="tablist">
+  <div class="settings-layout">
+    <aside class="settings-nav" aria-label={t('settings.navLabel')}>
+      <div class="settings-nav-inner">
         {#each SECTIONS as s (s.key)}
           {@const Icon = s.icon}
           <button
             type="button"
-            role="tab"
-            aria-selected={section === s.key}
-            class={cn('inline-flex shrink-0 items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-medium', section === s.key ? 'border-primary/40 bg-accent text-accent-foreground' : 'border-border text-muted-foreground')}
+            class={cn(section === s.key && 'active')}
+            aria-current={section === s.key ? 'page' : undefined}
             onclick={() => navigateSection(s.key)}
           >
-            <Icon class="size-3.5" aria-hidden="true" /> {t(`settings.section.${s.key}`)}
+            <Icon class="size-4 shrink-0" aria-hidden="true" />
+            <span class="min-w-0 truncate">{t(`settings.section.${s.key}`)}</span>
           </button>
         {/each}
       </div>
+    </aside>
 
-      <main class="scroll-area min-h-0 flex-1 overflow-y-auto">
-        <div class="mx-auto w-full max-w-4xl px-3 py-3 md:px-5 md:py-5">
-          <div class="mb-3 flex flex-wrap items-start justify-between gap-2">
-            <div>
-              <h2 class="text-base font-semibold tracking-tight">{t(`settings.section.${section}`)}</h2>
-              <p class="mt-0.5 text-xs text-muted-foreground">{t(`settings.section.${section}.desc`)}</p>
-            </div>
-            {#if selectedMailbox}
-              <span class="badge badge-primary">{t('settings.mailboxScope', { mailbox: selectedMailbox.name })}</span>
-            {:else}
-              <span class="badge badge-outline">{t('settings.globalScope')}</span>
-            {/if}
-          </div>
+    <main class="settings-main scroll-area">
+      <div class="settings-content">
+        <header class="section-head">
+          <h2>{t(`settings.section.${section}`)}</h2>
+          <p>{t(`settings.section.${section}.desc`)}</p>
+        </header>
 
-          {#if sectionDirty}
-            <div class="banner banner-warning mb-3" role="status">
-              <TriangleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-              <span class="flex-1 text-xs">{t('settings.unsavedNotice', { count: 0 })}</span>
-              <Button variant="outline" size="sm" onclick={loadSettings}>{t('settings.discardChanges')}</Button>
+        <div class="settings-section-body">
+          {#if loadError}
+            <div class="banner banner-destructive" role="alert">
+              <CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+              <span class="flex-1">{loadError}</span>
+              <Button variant="outline" size="sm" onclick={loadSettings}>{t('common.retry')}</Button>
             </div>
           {/if}
 
           {#if needsSettings}
-            {#if loadError}
-              <div class="banner banner-destructive" role="alert">
-                <CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-                <span class="flex-1">{loadError}</span>
-                <Button variant="outline" size="sm" onclick={loadSettings}>{t('common.retry')}</Button>
-              </div>
-            {:else if loading && !response}
+            {#if loading && !response}
               <div class="flex flex-col gap-3">
-                <Skeleton className="h-20 w-full" /><Skeleton className="h-20 w-full" /><Skeleton className="h-20 w-full" />
+                <Skeleton className="h-28 w-full" /><Skeleton className="h-28 w-full" /><Skeleton className="h-20 w-full" />
               </div>
             {:else if response}
               {#if section === 'appearance'}
-                <div class="banner mb-3">
-                  <Info class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-                  <span class="text-xs">{t('settings.listHint')} · {t('settings.mailboxOverridesHint')}</span>
-                </div>
                 <RegistryFields
                   keys={['appearance.language', 'appearance.theme', 'appearance.density', 'appearance.layout', 'appearance.pageSize', 'appearance.dateFormat', 'appearance.timeZone']}
                   {response}
@@ -354,10 +329,6 @@
               {:else if section === 'background'}
                 <BackgroundSection {response} mailboxId={selectedMailboxId} {mailboxes} onSaved={onSaved} bind:dirty={sectionDirty} />
               {:else if section === 'reading'}
-                <div class="mb-3 flex flex-col gap-2">
-                  <div class="banner"><Info class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span class="text-xs">{t('settings.reading.modeHint')} {t('settings.reading.readerShortcutsHint')}</span></div>
-                  <div class="banner"><BookOpen class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span class="text-xs"><strong>{t('settings.reading.readerShortcutsTitle')}</strong> · {t('settings.reader.oneClickUnsubscribe.description')}</span></div>
-                </div>
                 <RegistryFields
                   keys={['reading.mode', 'reading.markReadDelaySeconds', 'reading.markReadPolicy', 'reader.showUnsubscribe', 'reader.showCodeCopy', 'reader.showSenderActions', 'reader.oneClickUnsubscribe', 'reader.codeDetection']}
                   {response}
@@ -367,7 +338,6 @@
                   onSaved={onSaved}
                 />
               {:else if section === 'limits'}
-                <div class="banner mb-3"><Gauge class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span class="text-xs">{t('settings.limits.intro')}</span></div>
                 <RegistryFields
                   keys={['limits.maxConcurrentRequests', 'limits.maxPerHost', 'limits.requestTimeoutSeconds', 'limits.uploadBudgetMB', 'limits.retryBudget', 'limits.historyRetentionDays']}
                   {response}
@@ -400,8 +370,8 @@
             <MaintenanceSection {mailboxes} onNavigate={openServerFromMaintenance} />
           {/if}
         </div>
-      </main>
-    </div>
+      </div>
+    </main>
   </div>
 </div>
 

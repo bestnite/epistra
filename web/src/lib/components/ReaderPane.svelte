@@ -1327,6 +1327,19 @@
   const moreItems = $derived.by<MenuItem[]>(() => {
     if (!detail) return [];
     const items: MenuItem[] = [];
+    items.push({
+      label: t('reader.replyAll'),
+      icon: ReplyAll,
+      disabled: Boolean(draftBusy),
+      onSelect: () => { startDraft('reply_all'); }
+    });
+    items.push({
+      label: t('reader.forward'),
+      icon: Forward,
+      disabled: Boolean(draftBusy),
+      onSelect: () => { startDraft('forward'); }
+    });
+    items.push({ label: '', separatorBefore: true });
     if (senderActionsVisible) {
       items.push({
         label: t('related.title'),
@@ -1606,7 +1619,7 @@ hr{border:0;border-top:1px solid ${border};margin:1em 0;}
   }
 </script>
 
-<div class="flex h-full min-h-0 flex-col bg-background">
+<div class="flex h-full min-h-0 flex-1 flex-col bg-background">
   {#if loading}
     <div class="flex flex-col gap-3 p-4" aria-label={t('reader.loading')}>
       <div class="flex items-center gap-2 text-xs text-muted-foreground"><LoaderCircle class="size-3.5 animate-spin" aria-hidden="true" /> {t('reader.loading')}</div>
@@ -1617,135 +1630,30 @@ hr{border:0;border-top:1px solid ${border};margin:1em 0;}
       <Skeleton className="h-4 w-4/6" />
     </div>
   {:else if loadError}
-    <div class="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
-      <div class="flex size-10 items-center justify-center rounded-full bg-destructive/10 text-destructive"><CircleAlert class="size-5" aria-hidden="true" /></div>
-      <div>
-        <p class="text-sm font-semibold">{t('reader.loadError')}</p>
-        <p class="mt-1 text-xs text-muted-foreground">{loadError}</p>
-      </div>
-      <div class="flex gap-2">
+    <div class="empty-state flex-1">
+      <span class="empty-icon"><CircleAlert class="size-5" aria-hidden="true" /></span>
+      <p class="empty-title">{t('reader.loadError')}</p>
+      <p class="empty-sub">{loadError}</p>
+      <div class="mt-3 flex gap-2">
         {#if showBack}<Button variant="outline" onclick={() => onback?.()}><ArrowLeft class="size-4" aria-hidden="true" /> {t('reader.back')}</Button>{/if}
-        <Button variant="secondary" onclick={() => { if (messageId) void loadDetail(messageId); }}>{t('reader.retry')}</Button>
+        <Button variant="outline" onclick={() => { if (messageId) void loadDetail(messageId); }}>{t('reader.retry')}</Button>
       </div>
     </div>
   {:else if !detail}
-    <div class="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
-      <div class="flex size-12 items-center justify-center rounded-full bg-muted"><MailOpen class="size-6 text-muted-foreground" aria-hidden="true" /></div>
-      <div>
-        <p class="text-sm font-semibold">{t('reader.noSelectionTitle')}</p>
-        <p class="mt-1 max-w-xs text-xs leading-relaxed text-muted-foreground">{t('reader.noSelectionBody')}</p>
-      </div>
+    <div class="empty-state flex-1">
+      <span class="empty-icon"><MailOpen class="size-5" aria-hidden="true" /></span>
+      <p class="empty-title">{t('reader.noSelectionTitle')}</p>
+      <p class="empty-sub">{t('reader.noSelectionBody')}</p>
     </div>
   {:else}
-    <!-- Header -->
-    <div class="shrink-0 border-b border-border bg-background">
-      <div class="flex flex-wrap items-center gap-x-2 gap-y-1 px-3 pt-2.5 pb-1.5">
-        {#if showBack}
-          <Button variant="ghost" size="sm" className="-ml-1 shrink-0" onclick={() => onback?.()} aria-label={t('reader.back')}>
-            <ArrowLeft class="size-4" aria-hidden="true" /> <span class="hidden sm:inline">{t('reader.back')}</span>
-          </Button>
-        {/if}
-        <div class="flex size-7 shrink-0 items-center justify-center rounded-full bg-muted text-xs font-semibold text-muted-foreground" aria-hidden="true">
-          {(detail.message.fromName || detail.message.fromAddress || '?').slice(0, 1).toUpperCase()}
-        </div>
-        <div class="min-w-0 flex-1">
-          <div class="flex min-w-0 flex-wrap items-baseline gap-x-2">
-            <span class="truncate text-sm font-semibold">{detail.message.fromName || detail.message.fromAddress}</span>
-            <span class="truncate text-xs text-muted-foreground">&lt;{detail.message.fromAddress}&gt;</span>
-          </div>
-        </div>
-        <Badge variant="outline" className="max-w-[15rem] shrink-0 truncate" title={mailboxLabel}>
-          <Mail class="size-3 shrink-0" aria-hidden="true" /> <span class="truncate">{t('reader.sourceMailbox', { mailbox: detail.message.mailboxName || detail.message.mailboxEmail || '' })}</span>
-        </Badge>
-        <span class="shrink-0 text-xs tabular-nums text-muted-foreground">{displayDate}</span>
-        <DropdownMenu items={moreItems} triggerLabel={t('reader.moreActions')} triggerTitle={t('reader.moreActions')} triggerClass="icon-btn icon-btn-sm">
-          {#snippet trigger()}<MoreHorizontal class="size-4" aria-hidden="true" />{/snippet}
-        </DropdownMenu>
-      </div>
-
-      <!-- Narrow-screen receiving mailbox line, before external actions -->
-      {#if mailboxLabel}
-        <div class="px-3 pb-1 text-xs text-muted-foreground md:hidden">
-          {t('reader.mailboxBeforeActions', { mailbox: detail.message.mailboxName || '', email: detail.message.mailboxEmail || '' })}
-        </div>
+    <!-- Toolbar -->
+    <div class="pane-head reader-head">
+      {#if showBack}
+        <IconButton label={t('reader.back')} className="reader-back" size="sm" onclick={() => onback?.()}>
+          <ArrowLeft class="size-4" aria-hidden="true" />
+        </IconButton>
       {/if}
-
-      <!-- Sender chips: Labeled Unsubscribe, code copy, receipt -->
-      {#if unsubVisible || codeAvailable || receiptButtonVisible || replyToDiffers}
-        <div class="flex flex-wrap items-center gap-1.5 px-3 pb-1.5">
-          {#if unsubVisible}
-            <Button variant="outline" size="sm" onclick={openUnsubscribe}>
-              <BellOff class="size-3.5" aria-hidden="true" /> {t('unsub.button')}
-            </Button>
-          {/if}
-          {#if codeAvailable && detail.viewer.shortcuts.copyCode.code}
-            <span class="inline-flex items-center gap-1 rounded-md border border-border bg-muted/50 py-0.5 pl-2 pr-0.5 text-xs">
-              <span class="text-muted-foreground">{t('code.detected')}:</span>
-              <code class="font-mono font-semibold tracking-wide">{detail.viewer.shortcuts.copyCode.code}</code>
-              <IconButton label={t('code.copyAria', { code: detail.viewer.shortcuts.copyCode.code })} size="sm" onclick={copyCode}>
-                <Copy class="size-3.5" aria-hidden="true" />
-              </IconButton>
-            </span>
-          {/if}
-          {#if receiptButtonVisible}
-            <Button variant="outline" size="sm" onclick={openReceipt}>
-              <Receipt class="size-3.5" aria-hidden="true" /> {t('receipt.action')}
-            </Button>
-          {/if}
-          {#if replyToDiffers && detail.message.replyTo}
-            <Badge variant="warning" className="h-auto whitespace-normal py-1 text-left">
-              <Info class="size-3 shrink-0" aria-hidden="true" /> {t('reader.replyToNotice', { address: detail.message.replyTo })}
-            </Badge>
-          {/if}
-        </div>
-      {/if}
-
-      <!-- Subject -->
-      <div class="px-3 pb-2">
-        <h2 class="text-base font-semibold leading-snug tracking-tight">{detail.message.subject || t('list.noSubject')}</h2>
-        <div class="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-          <span class="inline-flex min-w-0 items-center gap-1"><span class="shrink-0 text-foreground/70">{t('reader.to')}:</span><span class="truncate">{(detail.message.to || []).map((a) => a.name ? `${a.name} <${a.email}>` : a.email).join(', ') || '—'}</span></span>
-          {#if detail.message.cc?.length}
-            <span class="inline-flex min-w-0 items-center gap-1"><span class="shrink-0 text-foreground/70">{t('reader.cc')}:</span><span class="truncate">{detail.message.cc.map((a) => a.email).join(', ')}</span></span>
-          {/if}
-          <span class="hidden sm:inline">{t('reader.mailbox')}: {detail.message.mailboxName} ({detail.message.mailboxEmail})</span>
-        </div>
-      </div>
-
-      <!-- Action bar -->
-      <div class="flex flex-wrap items-center gap-0.5 border-t border-border px-2 py-1">
-        <IconButton label={t('reader.reply')} size="sm" disabled={Boolean(draftBusy)} onclick={() => startDraft('reply')}>
-          <Reply class="size-4" aria-hidden="true" />
-        </IconButton>
-        <IconButton label={t('reader.replyAll')} size="sm" disabled={Boolean(draftBusy)} onclick={() => startDraft('reply_all')}>
-          <ReplyAll class="size-4" aria-hidden="true" />
-        </IconButton>
-        <IconButton label={t('reader.forward')} size="sm" disabled={Boolean(draftBusy)} onclick={() => startDraft('forward')}>
-          <Forward class="size-4" aria-hidden="true" />
-        </IconButton>
-        <span class="mx-0.5 h-4 w-px bg-border" aria-hidden="true"></span>
-        <IconButton
-          label={detail.message.unread
-            ? actionLabel('reader.markRead', caps.flags, 'reader.unsupported.flags')
-            : actionLabel('reader.markUnread', caps.flags, 'reader.unsupported.flags')}
-          size="sm"
-          disabled={!caps.flags || Boolean(actionBusy)}
-          onclick={() => mutateOne(detail?.message.unread ? 'read' : 'unread')}
-        >
-          {#if detail.message.unread}<MailOpen class="size-4" aria-hidden="true" />{:else}<Mail class="size-4" aria-hidden="true" />{/if}
-        </IconButton>
-        <IconButton
-          label={detail.message.flagged
-            ? actionLabel('reader.unflag', caps.flags, 'reader.unsupported.flags')
-            : actionLabel('reader.flag', caps.flags, 'reader.unsupported.flags')}
-          size="sm"
-          disabled={!caps.flags || Boolean(actionBusy)}
-          active={detail?.message.flagged}
-          onclick={() => mutateOne(detail?.message.flagged ? 'unflag' : 'flag')}
-        >
-          {#if detail.message.flagged}<Star class="size-4 fill-current" aria-hidden="true" />{:else}<StarOff class="size-4" aria-hidden="true" />{/if}
-        </IconButton>
-        <span class="mx-0.5 h-4 w-px bg-border" aria-hidden="true"></span>
+      <div class="reader-actions">
         <IconButton
           label={actionLabel('reader.archive', caps.archive, 'reader.unsupported.archive')}
           size="sm"
@@ -1770,15 +1678,98 @@ hr{border:0;border-top:1px solid ${border};margin:1em 0;}
         >
           <Trash2 class="size-4" aria-hidden="true" />
         </IconButton>
-        <div class="ml-auto flex min-w-0 items-center">
-          <Tabs bind:value={contentMode} items={modeItems} ariaLabel={t('reader.modeAria')} listClassName="bg-muted/60" />
-        </div>
+        <span class="mx-0.5 h-4 w-px bg-border" aria-hidden="true"></span>
+        <IconButton
+          label={detail.message.unread
+            ? actionLabel('reader.markRead', caps.flags, 'reader.unsupported.flags')
+            : actionLabel('reader.markUnread', caps.flags, 'reader.unsupported.flags')}
+          size="sm"
+          disabled={!caps.flags || Boolean(actionBusy)}
+          onclick={() => mutateOne(detail?.message.unread ? 'read' : 'unread')}
+        >
+          {#if detail.message.unread}<MailOpen class="size-4" aria-hidden="true" />{:else}<Mail class="size-4" aria-hidden="true" />{/if}
+        </IconButton>
+        <IconButton
+          label={detail.message.flagged
+            ? actionLabel('reader.unflag', caps.flags, 'reader.unsupported.flags')
+            : actionLabel('reader.flag', caps.flags, 'reader.unsupported.flags')}
+          size="sm"
+          disabled={!caps.flags || Boolean(actionBusy)}
+          active={detail?.message.flagged}
+          onclick={() => mutateOne(detail?.message.flagged ? 'unflag' : 'flag')}
+        >
+          {#if detail.message.flagged}<Star class="size-4 fill-current" aria-hidden="true" />{:else}<StarOff class="size-4" aria-hidden="true" />{/if}
+        </IconButton>
+      </div>
+      <span class="head-spacer"></span>
+      <div class="reader-actions">
+        <IconButton label={t('reader.reply')} size="sm" disabled={Boolean(draftBusy)} onclick={() => startDraft('reply')}>
+          <Reply class="size-4" aria-hidden="true" />
+        </IconButton>
+        <IconButton label={t('reader.replyAll')} size="sm" className="reader-action-secondary" disabled={Boolean(draftBusy)} onclick={() => startDraft('reply_all')}>
+          <ReplyAll class="size-4" aria-hidden="true" />
+        </IconButton>
+        <IconButton label={t('reader.forward')} size="sm" className="reader-action-secondary" disabled={Boolean(draftBusy)} onclick={() => startDraft('forward')}>
+          <Forward class="size-4" aria-hidden="true" />
+        </IconButton>
+        <DropdownMenu items={moreItems} triggerLabel={t('reader.moreActions')} triggerTitle={t('reader.moreActions')} triggerClass="icon-btn icon-btn-sm">
+          {#snippet trigger()}<MoreHorizontal class="size-4" aria-hidden="true" />{/snippet}
+        </DropdownMenu>
       </div>
     </div>
 
     <!-- Scrollable message content -->
-    <ScrollArea className="min-h-0 flex-1" bind:viewport={contentViewport}>
-      <div class="relative mx-auto flex w-full max-w-4xl flex-col gap-2 px-3 py-3 md:px-4">
+    <ScrollArea className="min-h-0 flex-1" viewportClass="reader-scroll" bind:viewport={contentViewport}>
+      <article class="reader-article">
+        <div class="reader-meta">
+          <span class="avatar" aria-hidden="true">{(detail.message.fromName || detail.message.fromAddress || '?').slice(0, 1).toUpperCase()}</span>
+          <div class="sender-block">
+            <div class="sender-line">
+              <span class="sender-name">{detail.message.fromName || detail.message.fromAddress}</span>
+              <span class="sender-address">&lt;{detail.message.fromAddress}&gt;</span>
+            </div>
+            <div class="recipient-line">
+              {t('reader.to')}: {(detail.message.to || []).map((a) => a.name ? `${a.name} <${a.email}>` : a.email).join(', ') || '—'}
+              {#if detail.message.cc?.length} · {t('reader.cc')}: {detail.message.cc.map((a) => a.email).join(', ')}{/if}
+              {#if mailboxLabel} · {mailboxLabel}{/if}
+            </div>
+          </div>
+          <time class="message-time">{displayDate}</time>
+        </div>
+
+        <h2 class="reader-subject">{detail.message.subject || t('list.noSubject')}</h2>
+
+        <div class="mb-4 flex flex-wrap items-center gap-2">
+          {#if unsubVisible}
+            <Button variant="outline" size="sm" onclick={openUnsubscribe}>
+              <BellOff class="size-3.5" aria-hidden="true" /> {t('unsub.button')}
+            </Button>
+          {/if}
+          {#if codeAvailable && detail.viewer.shortcuts.copyCode.code}
+            <span class="inline-flex items-center gap-1 rounded-[var(--radius-sm)] border border-border bg-muted/50 py-0.5 pl-2 pr-0.5 text-xs">
+              <span class="text-muted-foreground">{t('code.detected')}:</span>
+              <code class="font-mono font-semibold tracking-wide">{detail.viewer.shortcuts.copyCode.code}</code>
+              <IconButton label={t('code.copyAria', { code: detail.viewer.shortcuts.copyCode.code })} size="sm" onclick={copyCode}>
+                <Copy class="size-3.5" aria-hidden="true" />
+              </IconButton>
+            </span>
+          {/if}
+          {#if receiptButtonVisible}
+            <Button variant="outline" size="sm" onclick={openReceipt}>
+              <Receipt class="size-3.5" aria-hidden="true" /> {t('receipt.action')}
+            </Button>
+          {/if}
+          {#if replyToDiffers && detail.message.replyTo}
+            <Badge variant="warning" className="h-auto whitespace-normal py-1 text-left">
+              <Info class="size-3 shrink-0" aria-hidden="true" /> {t('reader.replyToNotice', { address: detail.message.replyTo })}
+            </Badge>
+          {/if}
+          <div class="ml-auto">
+            <Tabs bind:value={contentMode} items={modeItems} ariaLabel={t('reader.modeAria')} />
+          </div>
+        </div>
+
+        <div class="flex min-w-0 flex-col gap-3">
         {#if detail.message.junk || detail.message.phishing || detail.viewer.remoteContentDisabledReason}
           <div class="banner banner-warning" role="status">
             <ShieldAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
@@ -1800,11 +1791,13 @@ hr{border:0;border-top:1px solid ${border};margin:1em 0;}
           </div>
         {:else if remoteHasBlocked && contentMode === 'html'}
           <div class="rounded-lg border border-border bg-muted/45 p-2.5" role="status" aria-label={t('remote.blockedTitle')}>
-            <div class="flex flex-wrap items-start gap-2">
-              <ImageOff class="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-              <div class="min-w-0 flex-1">
-                <p class="text-xs font-semibold">{t('remote.blockedTitle')} <span class="font-normal text-muted-foreground">· {t('remote.blockedSites', { sites: remoteBlockedSites.length, resources: remoteBlockedSites.reduce((n, s) => n + s.count, 0) })}</span></p>
-                <p class="mt-0.5 text-xs leading-relaxed text-muted-foreground">{t('remote.noticeWarning')}</p>
+            <div class="flex flex-col gap-2 sm:flex-row sm:items-start">
+              <div class="flex min-w-0 flex-1 items-start gap-2">
+                <ImageOff class="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                <div class="min-w-0 flex-1">
+                  <p class="text-xs font-semibold">{t('remote.blockedTitle')} <span class="font-normal text-muted-foreground">· {t('remote.blockedSites', { sites: remoteBlockedSites.length, resources: remoteBlockedSites.reduce((n, s) => n + s.count, 0) })}</span></p>
+                  <p class="mt-0.5 text-xs leading-relaxed text-muted-foreground">{t('remote.noticeWarning')}</p>
+                </div>
               </div>
               <div class="flex flex-wrap items-center gap-1.5">
                 {#if eligibleSites.length > 0}
@@ -1820,8 +1813,8 @@ hr{border:0;border-top:1px solid ${border};margin:1em 0;}
             {#if remoteBlockedSites.length > 0}
               <ul class="mt-2 flex flex-col gap-1.5">
                 {#each remoteBlockedSites as site (site.origin)}
-                  <li class="rounded-md border border-border bg-background/80 px-2.5 py-2">
-                    <div class="flex flex-wrap items-start gap-x-2 gap-y-1">
+                  <li class="rounded-[var(--radius-sm)] border border-border bg-background/80 px-2.5 py-2">
+                    <div class="flex flex-col gap-2 sm:flex-row sm:items-start">
                       <div class="min-w-0 flex-1">
                         <div class="flex flex-wrap items-center gap-1.5">
                           <span class="truncate font-mono text-xs font-medium">{site.host}</span>
@@ -1905,7 +1898,8 @@ hr{border:0;border-top:1px solid ${border};margin:1em 0;}
             </ul>
           </div>
         {/if}
-      </div>
+        </div>
+      </article>
     </ScrollArea>
 
     <!-- Link destination hover/focus status bar -->

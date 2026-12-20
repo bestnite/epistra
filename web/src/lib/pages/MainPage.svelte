@@ -17,7 +17,7 @@
   import {
     Menu, Pencil, Search, RefreshCw, PanelLeftClose, PanelLeftOpen, Inbox, Mail, MailOpen, Star,
     StarOff, Archive, Trash2, Paperclip, CircleAlert, TriangleAlert, LoaderCircle, X, CheckCircle2,
-    FolderSearch, Settings, WifiOff
+    FolderSearch, Settings, WifiOff, CheckCheck
   } from '@lucide/svelte';
 
   type Filter = 'all' | 'unread' | 'flagged';
@@ -42,6 +42,7 @@
   let refreshing = $state(false);
 
   let selectedIds = $state<Set<string>>(new Set());
+  let selectMode = $state(false);
   let batchBusy = $state(false);
   let batchResult = $state<{ open: boolean; ok: number; failed: { id: string; label: string; reason: string }[] }>({ open: false, ok: 0, failed: [] });
 
@@ -49,6 +50,8 @@
   let mobileSidebarOpen = $state(false);
   let sidebarCollapsed = $state(false);
   let isNarrow = $state(false);
+  let sidebarDrawer = $state(false);
+  let quickSearch = $state('');
 
   let layout = $state<'auto' | 'split' | 'single'>('auto');
   let pageSize = $state(50);
@@ -101,7 +104,7 @@
   const composeHref = $derived(mailboxId ? `/compose?mailboxId=${encodeURIComponent(mailboxId)}` : '/compose');
   const showReader = $derived(!singlePane || Boolean(selectedId));
   const showList = $derived(!singlePane || !selectedId);
-  const sidebarVisible = $derived(!singlePane && !sidebarCollapsed);
+  const sidebarVisible = $derived(!singlePane && !sidebarCollapsed && !sidebarDrawer);
 
   function folderDisplayName(f: Folder): string {
     if (f.role && ['inbox', 'sent', 'drafts', 'trash', 'junk', 'archive'].includes(f.role)) return folderRoleLabel(f.role);
@@ -141,6 +144,13 @@
     isNarrow = mediaQuery.matches;
     const onMq = (e: MediaQueryListEvent) => { isNarrow = e.matches; };
     mediaQuery.addEventListener('change', onMq);
+    const drawerQuery = window.matchMedia('(max-width: 1120px)');
+    sidebarDrawer = drawerQuery.matches;
+    const onDrawerMq = (e: MediaQueryListEvent) => {
+      sidebarDrawer = e.matches;
+      if (e.matches) mobileSidebarOpen = false;
+    };
+    drawerQuery.addEventListener('change', onDrawerMq);
     try {
       sidebarCollapsed = localStorage.getItem('mail.sidebarCollapsed') === '1';
     } catch { /* ignore */ }
@@ -186,6 +196,7 @@
 
     return () => {
       mediaQuery?.removeEventListener('change', onMq);
+      drawerQuery?.removeEventListener('change', onDrawerMq);
       window.removeEventListener('focus', onFocus);
       document.removeEventListener('visibilitychange', onVis);
       window.removeEventListener('keydown', onKey);
@@ -268,6 +279,7 @@
     if (key === lastContextKey) return;
     lastContextKey = key;
     selectedIds = new Set();
+    selectMode = false;
     olderSeq += 1;
     loadingOlder = false;
     olderToken = undefined;
@@ -460,6 +472,10 @@
   }
 
   function openMessage(id: string) {
+    if (selectMode) {
+      toggleSelect(id, !selectedIds.has(id));
+      return;
+    }
     saveListScroll();
     router.navigate(buildHref({ message: id }));
   }
@@ -518,6 +534,16 @@
 
   function clearSelection() {
     selectedIds = new Set();
+    selectMode = false;
+  }
+
+  function submitQuickSearch() {
+    const q = quickSearch.trim();
+    const qs = new URLSearchParams({ tab: 'local', ran: '1' });
+    if (q) qs.set('q', q);
+    if (mailboxId) qs.set('mailboxId', mailboxId);
+    if (folderId) qs.set('folderId', folderId);
+    router.navigate(`/search?${qs.toString()}`);
   }
 
   async function runBatch(op: BatchOp) {
@@ -555,6 +581,7 @@
       if (filter === 'flagged' && op === 'unflag') nextRows = nextRows.filter((m) => !okIds.has(m.id));
       messages = nextRows;
       selectedIds = new Set();
+      selectMode = false;
       if (selectedId && okIds.has(selectedId) && (op === 'archive' || op === 'trash')) {
         closeMessage();
       }
@@ -638,38 +665,39 @@
 
 <svelte:head><title>{listTitle} · {t('common.appName')}</title></svelte:head>
 
-<div class="flex h-dvh w-full overflow-hidden bg-background text-foreground">
-  <!-- Desktop sidebar -->
+<div class={cn(
+  'mail-shell',
+  singlePane && 'single-pane',
+  singlePane && selectedId && 'show-reader',
+  mobileSidebarOpen && 'sidebar-open'
+)}>
   {#if sidebarVisible}
-    <div class="hidden w-[15rem] shrink-0 md:block">
-      <MailSidebar
-        {mailboxes}
-        {status}
-        {mailboxId}
-        {folderId}
-        {folderRole}
-        {filter}
-        {dateFormat}
-        {timeZone}
-        onunified={selectUnified}
-        onmailbox={selectMailbox}
-        onfolder={selectFolder}
-        oncompose={() => router.navigate(composeHref)}
-        onsearch={() => router.navigate('/search')}
-        onsettings={() => openSettings()}
-        onlogout={logout}
-        onresumeWorkers={resumeWorkers}
-        oncollapse={toggleCollapse}
-        onrefresh={manualRefresh}
-      />
-    </div>
+    <MailSidebar
+      {mailboxes}
+      {status}
+      {mailboxId}
+      {folderId}
+      {folderRole}
+      {filter}
+      {dateFormat}
+      {timeZone}
+      onunified={selectUnified}
+      onmailbox={selectMailbox}
+      onfolder={selectFolder}
+      oncompose={() => router.navigate(composeHref)}
+      onsearch={() => router.navigate('/search')}
+      onsettings={() => openSettings()}
+      onlogout={logout}
+      onresumeWorkers={resumeWorkers}
+      oncollapse={toggleCollapse}
+      onrefresh={manualRefresh}
+    />
   {/if}
 
-  <!-- Mobile sidebar drawer -->
   {#if mobileSidebarOpen}
     <div class="fixed inset-0 z-40 flex" role="dialog" aria-modal="true" aria-label={t('sidebar.mailboxes')}>
-      <div class="absolute inset-0 bg-black/45" onclick={() => { mobileSidebarOpen = false; }} aria-hidden="true"></div>
-      <div class="relative z-10 h-full w-[17rem] max-w-[86vw] shadow-xl">
+      <button type="button" class="absolute inset-0 cursor-default bg-black/45" onclick={() => { mobileSidebarOpen = false; }} aria-label={t('common.close')}></button>
+      <div class="relative z-10 h-full">
         <MailSidebar
           {mailboxes}
           {status}
@@ -695,92 +723,90 @@
     </div>
   {/if}
 
-  <!-- List pane -->
   {#if showList}
-    <section
-      class={cn(
-        'flex h-full min-h-0 min-w-0 flex-col bg-background',
-        singlePane ? 'w-full' : cn('w-[22rem] shrink-0 border-r border-border xl:w-[24rem]', !sidebarVisible && 'md:w-[24rem]')
-      )}
-      aria-label={t('list.titleUnified')}
-    >
-      <div class="shrink-0 border-b border-border">
-        <div class="flex items-center gap-1.5 px-2.5 pt-2.5 pb-1.5">
-          {#if singlePane}
-            <IconButton label={t('nav.openMenu')} onclick={() => { mobileSidebarOpen = true; }}>
-              <Menu class="size-4" aria-hidden="true" />
-            </IconButton>
-          {:else if !sidebarVisible}
-            <IconButton label={t('app.expandSidebar')} onclick={toggleCollapse}>
-              <PanelLeftOpen class="size-4" aria-hidden="true" />
-            </IconButton>
-          {/if}
-          <div class="min-w-0 flex-1">
-            <h1 class="truncate text-base font-semibold leading-tight tracking-tight">{listTitle}</h1>
-            <p class="truncate text-xs text-muted-foreground">{listSubtitle}</p>
-          </div>
-          <IconButton label={t('sidebar.refresh')} onclick={manualRefresh} disabled={refreshing}>
-            <RefreshCw class={cn('size-4', refreshing && 'animate-spin')} aria-hidden="true" />
+    <section class="list-pane" aria-label={listTitle}>
+      <header class="pane-head list-head">
+        {#if sidebarDrawer || singlePane}
+          <IconButton label={t('app.menu')} onclick={() => { mobileSidebarOpen = true; }}>
+            <Menu class="size-4" aria-hidden="true" />
           </IconButton>
-          <IconButton label={t('sidebar.search')} onclick={() => router.navigate('/search')}>
-            <Search class="size-4" aria-hidden="true" />
+        {:else if !sidebarVisible}
+          <IconButton label={t('app.expandSidebar')} onclick={toggleCollapse}>
+            <PanelLeftOpen class="size-4" aria-hidden="true" />
           </IconButton>
-          <Button variant="primary" size="sm" className="shrink-0" onclick={() => router.navigate(composeHref)} aria-label={t('sidebar.compose')}>
-            <Pencil class="size-3.5" aria-hidden="true" />
-            <span class="hidden sm:inline">{t('sidebar.compose')}</span>
-          </Button>
-        </div>
-
-        <div class="flex flex-wrap items-center justify-between gap-2 px-2.5 pb-2">
-          <div class="inline-flex items-center rounded-lg bg-muted p-0.5" role="tablist" aria-label={t('search.filters')}>
-            {#each [{ v: 'all', label: t('list.filterAll') }, { v: 'unread', label: t('list.filterUnread') }, { v: 'flagged', label: t('list.filterFlagged') }] as item (item.v)}
-              <button
-                type="button"
-                role="tab"
-                aria-selected={filter === item.v}
-                class={cn(
-                  'inline-flex h-7 items-center rounded-md px-2.5 text-xs font-medium transition-colors',
-                  filter === item.v ? 'bg-background text-foreground shadow-xs' : 'text-muted-foreground hover:text-foreground'
-                )}
-                onclick={() => setFilter(item.v as Filter)}
-              >
-                {item.label}
-              </button>
-            {/each}
-          </div>
-          <span class="text-xs tabular-nums text-muted-foreground">{t('list.count', { count: messages.length })}</span>
-        </div>
-
-        {#if selectedIds.size > 0}
-          <div class="flex flex-wrap items-center gap-1 border-t border-border bg-muted/45 px-2.5 py-1.5" role="toolbar" aria-label={t('list.selectedCount', { count: selectedIds.size })}>
-            <span class="text-xs font-medium">{t('list.selectedCount', { count: selectedIds.size })}</span>
-            <div class="ml-auto flex flex-wrap items-center gap-0.5">
-              <IconButton label={selectedIds.size === 1 ? t('list.batchRead') : t('list.batchRead')} size="sm" disabled={batchBusy} onclick={() => runBatch('read')}>
-                <MailOpen class="size-3.5" aria-hidden="true" />
-              </IconButton>
-              <IconButton label={t('list.batchUnread')} size="sm" disabled={batchBusy} onclick={() => runBatch('unread')}>
-                <Mail class="size-3.5" aria-hidden="true" />
-              </IconButton>
-              <IconButton label={t('list.batchFlag')} size="sm" disabled={batchBusy} onclick={() => runBatch('flag')}>
-                <Star class="size-3.5" aria-hidden="true" />
-              </IconButton>
-              <IconButton label={t('list.batchUnflag')} size="sm" disabled={batchBusy} onclick={() => runBatch('unflag')}>
-                <StarOff class="size-3.5" aria-hidden="true" />
-              </IconButton>
-              <IconButton label={t('list.batchArchive')} size="sm" disabled={batchBusy} onclick={() => runBatch('archive')}>
-                <Archive class="size-3.5" aria-hidden="true" />
-              </IconButton>
-              <IconButton label={t('list.batchTrash')} size="sm" disabled={batchBusy} onclick={() => runBatch('trash')}>
-                <Trash2 class="size-3.5" aria-hidden="true" />
-              </IconButton>
-              <Button variant="ghost" size="sm" disabled={batchBusy} onclick={clearSelection}>{t('list.clearSelection')}</Button>
-            </div>
-          </div>
         {/if}
+        <h1 class="pane-title" title={listSubtitle}>{listTitle}</h1>
+        <span class="count-label">{t('list.count', { count: messages.length })}</span>
+        <span class="head-spacer"></span>
+        <IconButton label={t('sidebar.refresh')} onclick={manualRefresh} disabled={refreshing}>
+          <RefreshCw class={cn('size-4', refreshing && 'animate-spin')} aria-hidden="true" />
+        </IconButton>
+        <IconButton label={t('sidebar.compose')} onclick={() => router.navigate(composeHref)}>
+          <Pencil class="size-4" aria-hidden="true" />
+        </IconButton>
+      </header>
+
+      <div class="list-tools">
+        <form class="search-box" role="search" onsubmit={(e) => { e.preventDefault(); submitQuickSearch(); }}>
+          <Search aria-hidden="true" />
+          <input type="search" bind:value={quickSearch} placeholder={t('sidebar.search')} aria-label={t('sidebar.search')} />
+        </form>
       </div>
 
+      <div class="tabs-row">
+        <div class="tabs" role="tablist" aria-label={t('search.filters')}>
+          {#each [{ v: 'all', label: t('list.filterAll') }, { v: 'unread', label: t('list.filterUnread') }, { v: 'flagged', label: t('list.filterFlagged') }] as item (item.v)}
+            <button
+              type="button"
+              role="tab"
+              aria-selected={filter === item.v}
+              class={cn('tab', filter === item.v && 'active')}
+              onclick={() => setFilter(item.v as Filter)}
+            >
+              {item.label}
+            </button>
+          {/each}
+        </div>
+        <IconButton
+          label={t('list.selectMode')}
+          size="sm"
+          active={selectMode}
+          onclick={() => { selectMode = !selectMode; if (!selectMode) selectedIds = new Set(); }}
+        >
+          <CheckCheck class="size-4" aria-hidden="true" />
+        </IconButton>
+      </div>
+
+      {#if selectedIds.size > 0}
+        <div class="batch-bar" role="toolbar" aria-label={t('list.selectedCount', { count: selectedIds.size })}>
+          <span class="font-medium text-foreground">{t('list.selectedCount', { count: selectedIds.size })}</span>
+          <span class="flex-1"></span>
+          <IconButton label={t('list.batchRead')} size="sm" disabled={batchBusy} onclick={() => runBatch('read')}>
+            <MailOpen class="size-3.5" aria-hidden="true" />
+          </IconButton>
+          <IconButton label={t('list.batchUnread')} size="sm" disabled={batchBusy} onclick={() => runBatch('unread')}>
+            <Mail class="size-3.5" aria-hidden="true" />
+          </IconButton>
+          <IconButton label={t('list.batchFlag')} size="sm" disabled={batchBusy} onclick={() => runBatch('flag')}>
+            <Star class="size-3.5" aria-hidden="true" />
+          </IconButton>
+          <IconButton label={t('list.batchUnflag')} size="sm" disabled={batchBusy} onclick={() => runBatch('unflag')}>
+            <StarOff class="size-3.5" aria-hidden="true" />
+          </IconButton>
+          <IconButton label={t('list.batchArchive')} size="sm" disabled={batchBusy} onclick={() => runBatch('archive')}>
+            <Archive class="size-3.5" aria-hidden="true" />
+          </IconButton>
+          <IconButton label={t('list.batchTrash')} size="sm" disabled={batchBusy} onclick={() => runBatch('trash')}>
+            <Trash2 class="size-3.5" aria-hidden="true" />
+          </IconButton>
+          <IconButton label={t('list.clearSelection')} size="sm" disabled={batchBusy} onclick={clearSelection}>
+            <X class="size-3.5" aria-hidden="true" />
+          </IconButton>
+        </div>
+      {/if}
+
       {#if notice === 'message_unavailable' && !noticeDismissed}
-        <div class="mx-2.5 mt-2 flex items-start gap-2 rounded-md border border-warning-border bg-warning-bg p-2 text-xs text-warning-fg" role="status">
+        <div class="banner banner-warning mx-3 mt-2" role="status">
           <TriangleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
           <span class="min-w-0 flex-1">{t('main.noticeUnavailable')}</span>
           <IconButton label={t('common.dismiss')} size="sm" onclick={dismissNotice}><X class="size-3.5" aria-hidden="true" /></IconButton>
@@ -788,110 +814,93 @@
       {/if}
 
       {#if listError && messages.length > 0}
-        <div class="mx-2.5 mt-2 flex items-center gap-2 rounded-md border border-destructive/40 bg-destructive/5 px-2.5 py-1.5 text-xs text-destructive" role="alert">
-          <CircleAlert class="size-3.5 shrink-0" aria-hidden="true" />
+        <div class="banner banner-destructive mx-3 mt-2" role="alert">
+          <CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
           <span class="min-w-0 flex-1">{listError}</span>
           <Button variant="outline" size="sm" onclick={() => loadMessages(false)}>{t('list.retry')}</Button>
         </div>
       {/if}
 
-      <ScrollArea className="min-h-0 flex-1" bind:viewport={listViewport} onscroll={onListScroll}>
+      <ScrollArea className="min-h-0 flex-1" viewportClass="message-scroll" bind:viewport={listViewport} onscroll={onListScroll}>
         {#if listLoading && messages.length === 0}
-          <div class="flex flex-col gap-3 p-3" aria-label={t('common.loading')}>
+          <div class="flex flex-col gap-2.5 px-1 py-1" aria-label={t('common.loading')}>
             {#each Array(7) as _, i (i)}
-              <div class="flex flex-col gap-1.5 border-b border-border pb-3">
+              <div class="rounded-[var(--radius)] border border-border bg-card p-3">
                 <div class="flex items-center justify-between gap-3"><Skeleton className="h-3.5 w-28" /><Skeleton className="h-3 w-16" /></div>
-                <Skeleton className="h-4 w-3/4" />
-                <Skeleton className="h-3 w-1/2" />
+                <Skeleton className="mt-2 h-4 w-3/4" />
+                <Skeleton className="mt-2 h-3 w-1/2" />
               </div>
             {/each}
           </div>
         {:else if listError && messages.length === 0}
-          <div class="flex flex-col items-center gap-3 px-6 py-12 text-center">
-            <div class="flex size-10 items-center justify-center rounded-full bg-destructive/10 text-destructive"><WifiOff class="size-5" aria-hidden="true" /></div>
-            <div>
-              <p class="text-sm font-semibold">{t('list.errorTitle')}</p>
-              <p class="mt-1 text-xs text-muted-foreground">{listError}</p>
-            </div>
-            <Button variant="secondary" onclick={() => loadMessages(false)}>{t('list.retry')}</Button>
+          <div class="empty-state">
+            <span class="empty-icon"><WifiOff class="size-5" aria-hidden="true" /></span>
+            <p class="empty-title">{t('list.errorTitle')}</p>
+            <p class="empty-sub">{listError}</p>
+            <Button variant="outline" size="sm" className="mt-3" onclick={() => loadMessages(false)}>{t('list.retry')}</Button>
           </div>
         {:else if messages.length === 0}
-          <div class="flex flex-col items-center gap-3 px-6 py-12 text-center">
-            <div class="flex size-11 items-center justify-center rounded-full bg-muted"><Inbox class="size-5 text-muted-foreground" aria-hidden="true" /></div>
-            <div>
-              <p class="text-sm font-semibold">{filter !== 'all' ? t('list.emptyFilterTitle') : t('list.emptyTitle')}</p>
-              <p class="mt-1 max-w-xs text-xs leading-relaxed text-muted-foreground">{filter !== 'all' ? t('list.emptyFilterBody') : t('list.emptyBody')}</p>
-            </div>
+          <div class="empty-state">
+            <span class="empty-icon"><Inbox class="size-5" aria-hidden="true" /></span>
+            <p class="empty-title">{filter !== 'all' ? t('list.emptyFilterTitle') : t('list.emptyTitle')}</p>
+            <p class="empty-sub">{filter !== 'all' ? t('list.emptyFilterBody') : t('list.emptyBody')}</p>
             {#if filter !== 'all'}
-              <Button variant="outline" size="sm" onclick={() => setFilter('all')}>{t('search.clear')}</Button>
+              <Button variant="outline" size="sm" className="mt-3" onclick={() => setFilter('all')}>{t('search.clear')}</Button>
             {/if}
           </div>
         {:else}
-          <div class="divide-y divide-border">
+          <div class={cn('message-list', selectMode && 'select-mode')}>
             {#each messages as msg (msg.id)}
               <div
                 class={cn(
-                  'flex items-stretch gap-0.5 pr-2 transition-colors',
-                  selectedId === msg.id ? 'bg-accent' : 'hover:bg-muted/45'
+                  'message-card',
+                  msg.unread && 'unread',
+                  selectedId === msg.id && 'selected'
                 )}
+                data-message-card={msg.id}
               >
-                <div class="flex shrink-0 items-start pl-2.5 pt-2.5">
-                  <Checkbox
-                    checked={selectedIds.has(msg.id)}
-                    ariaLabel={t('list.selectMessage', { subject: msg.subject || t('list.noSubject') })}
-                    onCheckedChange={(v) => toggleSelect(msg.id, v)}
-                  />
-                </div>
+                {#if selectMode}
+                  <div class="msg-check">
+                    <Checkbox
+                      checked={selectedIds.has(msg.id)}
+                      ariaLabel={t('list.selectMessage', { subject: msg.subject || t('list.noSubject') })}
+                      onCheckedChange={(v) => toggleSelect(msg.id, v)}
+                    />
+                  </div>
+                {/if}
                 <button
                   type="button"
                   data-message-row={msg.id}
-                  class="flex min-w-0 flex-1 flex-col gap-0.5 px-1.5 py-2 text-left focus-visible:outline-1.5 focus-visible:outline-offset-[-2px] focus-visible:outline-ring"
+                  class="msg-main"
                   aria-current={selectedId === msg.id ? 'true' : undefined}
                   onclick={() => openMessage(msg.id)}
                 >
-                  <span class="flex min-w-0 items-center gap-1.5">
-                    <span class="shrink-0">
-                      {#if msg.unread}
-                        <Mail class="size-3.5 text-foreground" aria-hidden="true" />
-                        <span class="sr-only">{t('list.unread')}</span>
-                      {:else}
-                        <MailOpen class="size-3.5 text-muted-foreground" aria-hidden="true" />
-                      {/if}
+                  <span class="msg-top">
+                    <span class="msg-unread-dot" aria-hidden="true"></span>
+                    <span class="msg-sender">{msg.fromName || msg.fromAddress}</span>
+                    {#if msg.unread}<span class="sr-only">{t('list.unread')}</span>{/if}
+                    <span class="msg-flags">
+                      {#if msg.flagged}<Star class="size-3.5 fill-current text-foreground" role="img" aria-label={t('list.flagged')} />{/if}
+                      {#if msg.hasAttachments}<Paperclip class="size-3.5" role="img" aria-label={t('list.hasAttachment')} />{/if}
                     </span>
-                    <span class={cn('min-w-0 truncate text-xs', msg.unread ? 'font-semibold text-foreground' : 'text-muted-foreground')}>
-                      {msg.fromName || msg.fromAddress}
-                    </span>
-                    {#if msg.flagged}
-                      <Star class="size-3.5 shrink-0 fill-current text-foreground" role="img" aria-label={t('list.flagged')} />
-                    {/if}
-                    {#if msg.hasAttachments}
-                      <Paperclip class="size-3.5 shrink-0 text-muted-foreground" role="img" aria-label={t('list.hasAttachment')} />
-                    {/if}
-                    <span class="ml-auto shrink-0 text-xs tabular-nums text-muted-foreground">{formatDate(msg.receivedAt, dateFormat, timeZone)}</span>
+                    <span class="msg-time">{formatDate(msg.receivedAt, dateFormat, timeZone)}</span>
                   </span>
-                  <span class="flex min-w-0 items-center gap-1.5">
-                    <span class={cn('min-w-0 flex-1 truncate text-sm', msg.unread ? 'font-semibold text-foreground' : 'text-foreground/90')}>
-                      {msg.subject || t('list.noSubject')}
-                    </span>
+                  <span class="msg-subject-row">
+                    <span class="msg-subject">{msg.subject || t('list.noSubject')}</span>
                     {#if msg.phishing}
                       <Badge variant="destructive" className="shrink-0">{t('list.phishing')}</Badge>
                     {:else if msg.junk}
                       <Badge variant="warning" className="shrink-0">{t('list.junk')}</Badge>
                     {/if}
                   </span>
-                  <span class="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
-                    <span class="min-w-0 flex-1 truncate">{msg.snippet || ''}</span>
-                    <span class="max-w-[45%] shrink-0 truncate text-xs" title={t('list.mailboxTag', { mailbox: msg.mailboxName || msg.mailboxEmail })}>
-                      {msg.mailboxName || msg.mailboxEmail}
-                    </span>
-                  </span>
+                  <span class="msg-snippet">{msg.snippet || ''}</span>
                 </button>
               </div>
             {/each}
           </div>
 
           <!-- Boundary actions -->
-          <div class="flex flex-col gap-2 px-3 py-3">
+          <div class="flex flex-col gap-2 px-1 py-3">
             {#if nextCursor && !folderId}
               <Button variant="outline" size="sm" loading={loadingMore} onclick={loadMoreCached}>
                 {loadingMore ? t('list.loadingMore') : t('list.loadMoreCached')}
@@ -905,7 +914,7 @@
                 </Button>
               {/if}
             {:else}
-              <div class="rounded-lg border border-dashed border-border bg-muted/25 p-3 text-center">
+              <div class="rounded-[var(--radius)] border border-dashed border-border bg-muted/25 p-3 text-center">
                 <p class="text-xs text-muted-foreground">{t('list.searchOlderHint')}</p>
                 <Button variant="secondary" size="sm" className="mt-2" onclick={openOlderSearch}>
                   <FolderSearch class="size-3.5" aria-hidden="true" /> {t('list.searchOlder')}
@@ -918,10 +927,9 @@
     </section>
   {/if}
 
-  <!-- Reader pane -->
   {#if showReader}
     <section
-      class={cn('flex h-full min-h-0 min-w-0 flex-1 flex-col', singlePane && 'w-full')}
+      class="reader-pane"
       data-reader-pane
       aria-label={selectedId ? t('reader.messageActions') : t('common.appName')}
     >

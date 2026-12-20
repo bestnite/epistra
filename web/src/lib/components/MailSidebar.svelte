@@ -6,11 +6,9 @@
   import { cn, formatDate } from '$lib/utils';
   import Button from '$lib/components/ui/Button.svelte';
   import IconButton from '$lib/components/ui/IconButton.svelte';
-  import Badge from '$lib/components/ui/Badge.svelte';
   import {
-    Inbox, Send, FileText, Trash2, ShieldAlert, Archive, Folder as FolderIcon, Mail, Search, Pencil, Settings,
-    LogOut, Sun, Moon, RefreshCw, PanelLeftClose, X, CircleCheck, CircleAlert,
-    Pause, TriangleAlert, Clock, Star, LoaderCircle
+    Inbox, Send, FileText, Trash2, ShieldAlert, Archive, Folder as FolderIcon, Mail, Pencil, Settings,
+    LogOut, Sun, Moon, RefreshCw, PanelLeftClose, X, Pause, TriangleAlert, Clock
   } from '@lucide/svelte';
 
   let {
@@ -50,7 +48,7 @@
     onmailbox: (m: MailboxView, filter?: string) => void;
     onfolder: (m: MailboxView, f: Folder) => void;
     oncompose: () => void;
-    onsearch: () => void;
+    onsearch?: () => void;
     onsettings: () => void;
     onlogout: () => void;
     onresumeWorkers: () => void;
@@ -71,6 +69,8 @@
   });
   const workersPaused = $derived(Boolean(status?.workersPaused));
   const pending = $derived(status?.pendingListener || null);
+  const problemMailboxes = $derived(mailboxes.filter((m) => m.state !== 'active'));
+  const gapMailboxes = $derived(mailboxes.filter((m) => m.possibleGap));
 
   function folderIcon(role: string): Component {
     switch (role) {
@@ -84,29 +84,17 @@
     }
   }
 
-  function stateIcon(state: string): Component {
+  function stateDotClass(state: string): string {
     switch (state) {
-      case 'active': return CircleCheck;
-      case 'paused': return Pause;
-      case 'needs_reauth': return TriangleAlert;
-      case 'error': return CircleAlert;
-      default: return Mail;
-    }
-  }
-
-  function stateClass(state: string): string {
-    switch (state) {
-      case 'active': return 'text-success-fg';
-      case 'paused': return 'text-muted-foreground';
-      case 'needs_reauth': return 'text-warning-fg';
-      case 'error': return 'text-destructive';
-      default: return 'text-muted-foreground';
+      case 'needs_reauth': return 'warn';
+      case 'error': return 'error';
+      default: return '';
     }
   }
 
   function folderCountText(f: Folder): string {
-    if (!f.countsKnown) return t('sidebar.recentCounts', { count: f.unreadCount || f.totalCount || 0 });
-    return String(f.unreadCount > 0 ? f.unreadCount : f.totalCount || 0);
+    if ((f.unreadCount || 0) > 0) return String(f.unreadCount);
+    return '';
   }
 
   function folderName(f: Folder): string {
@@ -120,8 +108,25 @@
     return [...(m.folders || [])].sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0) || a.name.localeCompare(b.name));
   }
 
+  function mailboxUnread(m: MailboxView): number {
+    return (m.folders || []).find((f) => f.role === 'inbox')?.unreadCount || 0;
+  }
+
   function folderSelected(m: MailboxView, f: Folder): boolean {
-    return mailboxId === m.id && (folderId === f.id || (!folderId && folderRole === f.role && f.role === 'inbox' && false));
+    if (mailboxId !== m.id) return false;
+    if (folderId) return folderId === f.id;
+    return folderRole === 'inbox' && f.role === 'inbox';
+  }
+
+  function lastSuccessText(m: MailboxView): string {
+    return m.lastSuccessAt ? formatDate(m.lastSuccessAt, dateFormat, timeZone) : t('settings.maintenance.never');
+  }
+
+  function syncTitle(m: MailboxView): string {
+    return [
+      t('sidebar.lastSuccess', { time: lastSuccessText(m) }),
+      t('sidebar.nextCheck', { time: m.nextRunAt ? formatDate(m.nextRunAt, dateFormat, timeZone) : t('settings.maintenance.never') })
+    ].join('\n');
   }
 
   async function resumeWorkers() {
@@ -135,192 +140,165 @@
   }
 </script>
 
-<aside class="flex h-full min-h-0 w-full flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground" aria-label={t('sidebar.mailboxes')}>
-  <div class="flex items-center gap-2 px-3 pt-3 pb-2">
-    <div class="flex size-7 items-center justify-center rounded-md bg-sidebar-primary text-sidebar-primary-foreground">
-      <Mail class="size-4" aria-hidden="true" />
-    </div>
-    <span class="text-sm font-semibold tracking-tight">{t('common.appName')}</span>
-    <div class="ml-auto flex items-center gap-0.5">
-      {#if mobile}
-        <IconButton label={t('app.closeMenu')} size="sm" onclick={() => onclose?.()}>
-          <X class="size-4" aria-hidden="true" />
-        </IconButton>
-      {:else if oncollapse}
-        <IconButton label={t('app.collapseSidebar')} size="sm" onclick={() => oncollapse?.()}>
-          <PanelLeftClose class="size-4" aria-hidden="true" />
-        </IconButton>
-      {/if}
-    </div>
+<aside class="sidebar" data-filter={filter} aria-label={t('sidebar.mailboxes')}>
+  <div class="sidebar-head">
+    <span class="brand">
+      <span class="brand-mark"><Mail class="size-4" aria-hidden="true" /></span>
+      <span>{t('common.appName')}</span>
+    </span>
+    <span class="spacer"></span>
+    {#if mobile}
+      <IconButton label={t('app.closeMenu')} size="sm" onclick={() => onclose?.()}>
+        <X class="size-4" aria-hidden="true" />
+      </IconButton>
+    {:else if oncollapse}
+      <IconButton label={t('app.collapseSidebar')} size="sm" onclick={() => oncollapse?.()}>
+        <PanelLeftClose class="size-4" aria-hidden="true" />
+      </IconButton>
+    {/if}
+    <IconButton label={t('sidebar.compose')} size="sm" onclick={oncompose}>
+      <Pencil class="size-4" aria-hidden="true" />
+    </IconButton>
   </div>
 
-  <div class="flex flex-col gap-1.5 px-3 pb-2">
-    <Button variant="primary" className="w-full justify-center" onclick={oncompose}>
-      <Pencil class="size-4" aria-hidden="true" /> {t('sidebar.compose')}
-    </Button>
-    <div class="flex gap-1.5">
-      <Button variant="outline" size="sm" className="flex-1 justify-center" onclick={onsearch}>
-        <Search class="size-3.5" aria-hidden="true" /> {t('sidebar.search')}
-      </Button>
-      <Button variant="outline" size="sm" className="flex-1 justify-center" onclick={onsettings}>
-        <Settings class="size-3.5" aria-hidden="true" /> {t('sidebar.settings')}
-      </Button>
-    </div>
-  </div>
-
-  <div class="scroll-area min-h-0 flex-1 px-2 pb-2">
-    <!-- Unified Inbox -->
-    <button
-      type="button"
-      class={cn(
-        'flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm transition-colors hover:bg-sidebar-accent',
-        unifiedSelected && 'bg-sidebar-accent font-semibold text-sidebar-accent-foreground'
-      )}
-      aria-current={unifiedSelected ? 'page' : undefined}
-      onclick={onunified}
-    >
-      <Inbox class="size-4 shrink-0" aria-hidden="true" />
-      <span class="min-w-0 flex-1 truncate">{t('sidebar.unifiedInbox')}</span>
-      {#if unifiedUnread > 0}
-        <span class="rounded-full bg-sidebar-primary px-1.5 py-0.5 text-xs font-semibold tabular-nums text-sidebar-primary-foreground">{unifiedUnread}</span>
-      {/if}
-    </button>
+  <div class="sidebar-body scroll-area">
+    <nav class="nav" aria-label={t('sidebar.folders')}>
+      <button
+        type="button"
+        class={cn('nav-item', unifiedSelected && 'active')}
+        aria-current={unifiedSelected ? 'page' : undefined}
+        onclick={onunified}
+      >
+        <Inbox class="size-4 shrink-0" aria-hidden="true" />
+        <span class="min-w-0 flex-1 truncate">{t('sidebar.unifiedInbox')}</span>
+        {#if unifiedUnread > 0}<span class="count">{unifiedUnread}</span>{/if}
+      </button>
+    </nav>
 
     {#if mailboxes.length === 0}
-      <div class="mt-3 rounded-md border border-dashed border-sidebar-border px-3 py-3 text-center">
-        <p class="text-xs font-medium">{t('sidebar.noMailboxes')}</p>
+      <div class="mx-2 mt-1 rounded-[var(--radius)] border border-dashed border-border px-3 py-4 text-center">
+        <p class="text-[0.875rem] font-medium">{t('sidebar.noMailboxes')}</p>
         <p class="mt-1 text-xs leading-relaxed text-muted-foreground">{t('sidebar.noMailboxesHint')}</p>
-        <Button variant="outline" size="sm" className="mt-2" onclick={onsettings}>{t('sidebar.connectMailbox')}</Button>
+        <Button variant="outline" size="sm" className="mt-3" onclick={onsettings}>{t('sidebar.connectMailbox')}</Button>
       </div>
     {:else}
-      <div class="mt-3 flex items-center justify-between px-2 pb-1">
-        <span class="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{t('sidebar.mailboxes')}</span>
+      <span class="sidebar-section-label">{t('sidebar.mailboxes')}</span>
+      {#each mailboxes as m (m.id)}
+        {@const unread = mailboxUnread(m)}
+        <section class="sidebar-mailbox">
+          <button
+            type="button"
+            class={cn('account-btn', mailboxId === m.id && 'active')}
+            onclick={() => onmailbox(m)}
+            aria-label={t('sidebar.selectMailbox', { name: m.name })}
+            aria-current={mailboxId === m.id && !folderId ? 'page' : undefined}
+          >
+            <span class="avatar avatar-sm" aria-hidden="true">{m.name.slice(0, 1).toUpperCase()}</span>
+            <span class="account-text">
+              <span class="account-name">{m.name}</span>
+              <span class="account-sub">{m.email}</span>
+            </span>
+            {#if unread > 0}<span class="count">{unread}</span>{/if}
+            {#if m.possibleGap}
+              <span class="shrink-0 text-warning-fg" title={t('sidebar.possibleGap', { note: m.gapNote || '' })} aria-label={t('sidebar.possibleGap', { note: m.gapNote || '' })} role="img">
+                <TriangleAlert class="size-3.5" aria-hidden="true" />
+              </span>
+            {/if}
+          </button>
+          {#if m.state !== 'active'}
+            <p class="mailbox-note error">
+              {mailboxStateLabel(m.state)}{#if m.lastError} · {errorCategory(m.lastError)}{/if}
+            </p>
+          {/if}
+          {#if mailboxId === m.id}
+            <div class="folder-list">
+              {#each sortedFolders(m) as f (f.id)}
+                {@const FIcon = folderIcon(f.role)}
+                {@const countText = folderCountText(f)}
+                <button
+                  type="button"
+                  class={cn('nav-item', folderSelected(m, f) && 'active')}
+                  aria-current={folderSelected(m, f) ? 'page' : undefined}
+                  onclick={() => onfolder(m, f)}
+                >
+                  <FIcon class="size-4 shrink-0 opacity-80" aria-hidden="true" />
+                  <span class="min-w-0 flex-1 truncate">{folderName(f)}</span>
+                  {#if countText}<span class="count">{countText}</span>{/if}
+                </button>
+              {/each}
+            </div>
+          {/if}
+        </section>
+      {/each}
+    {/if}
+  </div>
+
+  {#if pending}
+    <a
+      href="/settings/server"
+      class="sidebar-warning block"
+      onclick={(e) => { e.preventDefault(); onsettings(); }}
+    >
+      <span class="flex items-center gap-1 font-medium"><Clock class="size-3.5" aria-hidden="true" /> {t('sidebar.pendingListener')}</span>
+      <span class="mt-0.5 block">{t('sidebar.pendingListenerNote', { time: formatDate(pending.deadline || '', dateFormat, timeZone) })}</span>
+    </a>
+  {/if}
+  {#if workersPaused}
+    <div class="sidebar-warning">
+      <p class="flex items-center gap-1 font-medium"><Pause class="size-3.5" aria-hidden="true" /> {t('sidebar.workersPaused')}</p>
+      <p class="mt-0.5">{t('sidebar.workersPausedNote')}</p>
+      <Button variant="outline" size="sm" className="mt-2" loading={resuming} onclick={resumeWorkers}>{t('sidebar.resume')}</Button>
+    </div>
+  {/if}
+
+  {#if mailboxes.length > 0}
+    {#if selectedMailbox}
+      <div class="sync-card" title={syncTitle(selectedMailbox)}>
+        <span class={cn('status-dot', stateDotClass(selectedMailbox.state))} aria-hidden="true"></span>
+        <span class="sync-label">{mailboxStateLabel(selectedMailbox.state)}</span>
+        <span class="sync-time truncate">{lastSuccessText(selectedMailbox)}</span>
         {#if onrefresh}
           <IconButton label={t('sidebar.refresh')} size="sm" onclick={onrefresh}>
             <RefreshCw class="size-3.5" aria-hidden="true" />
           </IconButton>
         {/if}
       </div>
-      {#each mailboxes as m (m.id)}
-        {@const StateIcon = stateIcon(m.state)}
-        {@const inboxSelected = mailboxId === m.id && !folderId && folderRole === 'inbox'}
-        <section class="mb-2">
-          <div class={cn('flex items-center gap-1 rounded-md px-1.5 py-1 hover:bg-sidebar-accent/70', inboxSelected && filter === 'all' && 'bg-sidebar-accent/70')}>
-            <button type="button" class="flex min-w-0 flex-1 items-center gap-1.5 text-left" onclick={() => onmailbox(m)} aria-label={t('sidebar.selectMailbox', { name: m.name })} aria-current={inboxSelected && filter === 'all' ? 'page' : undefined}>
-              <StateIcon class={cn('size-3.5 shrink-0', stateClass(m.state))} aria-hidden="true" />
-              <span class="min-w-0 flex-1">
-                <span class="block truncate text-xs font-semibold">{m.name}</span>
-                <span class="block truncate text-xs text-muted-foreground">{m.email}</span>
+    {:else}
+      <div class="sync-card" title={gapMailboxes.map((m) => `${m.name}: ${t('sidebar.possibleGap', { note: m.gapNote || '' })}`).join('\n') || undefined}>
+        <span class={cn('status-dot', problemMailboxes.length > 0 || gapMailboxes.length > 0 ? 'warn' : '')} aria-hidden="true"></span>
+        <span class="sync-label">{problemMailboxes.length === 0 && gapMailboxes.length === 0 ? mailboxStateLabel('active') : t('sidebar.syncStatus')}</span>
+        {#if onrefresh}
+          <span class="spacer"></span>
+          <IconButton label={t('sidebar.refresh')} size="sm" onclick={onrefresh}>
+            <RefreshCw class="size-3.5" aria-hidden="true" />
+          </IconButton>
+        {/if}
+      </div>
+      {#if problemMailboxes.length > 0}
+        <div class="sync-card !block !py-2">
+          {#each problemMailboxes as m (m.id)}
+            <div class="flex items-center justify-between gap-2 text-xs">
+              <span class="truncate text-muted-foreground">{m.name}</span>
+              <span class={cn('inline-flex shrink-0 items-center gap-1', m.state === 'error' ? 'text-destructive' : 'text-warning-fg')}>
+                <span class={cn('status-dot', m.state === 'error' ? 'error' : 'warn')} aria-hidden="true"></span>{mailboxStateLabel(m.state)}
               </span>
-            </button>
-            <IconButton
-              label={t('sidebar.filterUnread')}
-              size="sm"
-              active={mailboxId === m.id && !folderId && filter === 'unread'}
-              onclick={() => onmailbox(m, 'unread')}
-            >
-              <Mail class="size-3.5" aria-hidden="true" />
-            </IconButton>
-            <IconButton
-              label={t('sidebar.filterFlagged')}
-              size="sm"
-              active={mailboxId === m.id && !folderId && filter === 'flagged'}
-              onclick={() => onmailbox(m, 'flagged')}
-            >
-              <Star class="size-3.5" aria-hidden="true" />
-            </IconButton>
-          </div>
-          {#if m.state !== 'active'}
-            <p class="ml-5 mt-0.5 text-xs text-muted-foreground">
-              {mailboxStateLabel(m.state)}{#if m.lastError} · {errorCategory(m.lastError)}{/if}
-            </p>
-          {/if}
-          {#if m.possibleGap}
-            <p class="ml-5 mt-0.5 flex items-start gap-1 text-xs text-warning-fg"><TriangleAlert class="mt-0.5 size-3 shrink-0" aria-hidden="true" /><span>{t('sidebar.possibleGap', { note: m.gapNote || '' })}</span></p>
-          {/if}
-          <div class="mt-0.5 flex flex-col">
-            {#each sortedFolders(m) as f (f.id)}
-              {@const FIcon = folderIcon(f.role)}
-              <button
-                type="button"
-                class={cn(
-                  'flex items-center gap-1.5 rounded-md py-1 pl-4 pr-2 text-left text-xs transition-colors hover:bg-sidebar-accent',
-                  folderSelected(m, f) && 'bg-sidebar-accent font-semibold text-sidebar-accent-foreground'
-                )}
-                aria-current={folderSelected(m, f) ? 'page' : undefined}
-                onclick={() => onfolder(m, f)}
-              >
-                <FIcon class="size-3.5 shrink-0 opacity-80" aria-hidden="true" />
-                <span class="min-w-0 flex-1 truncate">{folderName(f)}</span>
-                <span class={cn('shrink-0 text-xs tabular-nums', f.countsKnown ? 'text-muted-foreground' : 'text-muted-foreground/80')}>{folderCountText(f)}</span>
-              </button>
-            {/each}
-          </div>
-        </section>
-      {/each}
-      <p class="px-2 pt-1 text-xs leading-snug text-muted-foreground/80">{t('sidebar.recentListNote')}</p>
-    {/if}
-  </div>
-
-  <!-- Status footer -->
-  <div class="shrink-0 border-t border-sidebar-border bg-sidebar/95 p-2.5">
-    {#if pending}
-      <a
-        href="/settings/server"
-        class="mb-2 block rounded-md border border-warning-border bg-warning-bg p-2 text-xs text-warning-fg hover:opacity-90"
-        onclick={(e) => { e.preventDefault(); onsettings(); }}
-      >
-        <span class="flex items-center gap-1 font-semibold"><Clock class="size-3.5" aria-hidden="true" /> {t('sidebar.pendingListener')}</span>
-        <span class="mt-0.5 block leading-snug">{t('sidebar.pendingListenerNote', { time: formatDate(pending.deadline || '', dateFormat, timeZone) })}</span>
-      </a>
-    {/if}
-    {#if workersPaused}
-      <div class="mb-2 rounded-md border border-warning-border bg-warning-bg p-2 text-xs text-warning-fg">
-        <p class="flex items-center gap-1 font-semibold"><Pause class="size-3.5" aria-hidden="true" /> {t('sidebar.workersPaused')}</p>
-        <p class="mt-0.5 leading-snug">{t('sidebar.workersPausedNote')}</p>
-        <Button variant="outline" size="sm" className="mt-1.5" loading={resuming} onclick={resumeWorkers}>{t('sidebar.resume')}</Button>
-      </div>
-    {/if}
-
-    {#if selectedMailbox}
-      <div class="rounded-md border border-sidebar-border bg-background/60 p-2 text-xs leading-relaxed">
-        <div class="flex items-center justify-between gap-2">
-          <span class="font-semibold">{t('sidebar.syncStatus')}</span>
-          <span class={cn('inline-flex items-center gap-1 font-medium', stateClass(selectedMailbox.state))}>
-            {mailboxStateLabel(selectedMailbox.state)}
-          </span>
+            </div>
+          {/each}
         </div>
-        <p class="mt-0.5 text-muted-foreground">{t('sidebar.lastSuccess', { time: selectedMailbox.lastSuccessAt ? formatDate(selectedMailbox.lastSuccessAt, dateFormat, timeZone) : t('settings.maintenance.never') })}</p>
-        <p class="text-muted-foreground">{t('sidebar.nextCheck', { time: selectedMailbox.nextRunAt ? formatDate(selectedMailbox.nextRunAt, dateFormat, timeZone) : t('settings.maintenance.never') })}</p>
-        {#if selectedMailbox.lastError}<p class="mt-0.5 text-destructive">{t('sidebar.error', { category: errorCategory(selectedMailbox.lastError) })}</p>{/if}
-        {#if selectedMailbox.possibleGap}<p class="mt-0.5 text-warning-fg">{t('sidebar.possibleGap', { note: selectedMailbox.gapNote || '' })}</p>{/if}
-        {#if selectedMailbox.state === 'paused'}<p class="mt-0.5 text-muted-foreground">{t('sidebar.paused')}</p>{/if}
-      </div>
-    {:else if mailboxes.length > 0}
-      <div class="rounded-md border border-sidebar-border bg-background/60 p-2 text-xs leading-relaxed">
-        <p class="mb-1 font-semibold">{t('sidebar.syncStatus')}</p>
-        {#each mailboxes as m (m.id)}
-          <div class="flex items-center justify-between gap-2">
-            <span class="truncate text-muted-foreground">{m.name}</span>
-            <span class={cn('inline-flex shrink-0 items-center gap-1', stateClass(m.state))}>
-              <span class="size-1.5 rounded-full bg-current" aria-hidden="true"></span>{mailboxStateLabel(m.state)}
-            </span>
-          </div>
-          {#if m.possibleGap}<p class="text-warning-fg">{t('sidebar.possibleGap', { note: m.gapNote || '' })}</p>{/if}
-        {/each}
-      </div>
+      {/if}
     {/if}
+  {/if}
 
-    <div class="mt-2 flex items-center justify-between gap-1">
-      <span class="truncate text-xs text-muted-foreground">{t('app.signedInAs')}</span>
-      <div class="flex items-center gap-0.5">
-        <IconButton label={t('app.themeToggle')} size="sm" onclick={() => app.toggleTheme()}>
-          {#if app.isDark}<Sun class="size-3.5" aria-hidden="true" />{:else}<Moon class="size-3.5" aria-hidden="true" />{/if}
-        </IconButton>
-        <IconButton label={t('app.logout')} size="sm" onclick={onlogout}>
-          <LogOut class="size-3.5" aria-hidden="true" />
-        </IconButton>
-      </div>
-    </div>
+  <div class="sidebar-foot">
+    <IconButton label={t('sidebar.settings')} size="sm" onclick={onsettings}>
+      <Settings class="size-4" aria-hidden="true" />
+    </IconButton>
+    <span class="spacer"></span>
+    <IconButton label={t('app.themeToggle')} size="sm" onclick={() => app.toggleTheme()}>
+      {#if app.isDark}<Sun class="size-3.5" aria-hidden="true" />{:else}<Moon class="size-3.5" aria-hidden="true" />{/if}
+    </IconButton>
+    <IconButton label={t('app.logout')} size="sm" onclick={onlogout}>
+      <LogOut class="size-3.5" aria-hidden="true" />
+    </IconButton>
   </div>
 </aside>

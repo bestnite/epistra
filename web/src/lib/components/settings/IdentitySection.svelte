@@ -45,7 +45,7 @@
   const snapshot = $derived(JSON.stringify({ name, displayName, sortOrder, sentPolicy, sentFolderId, folderMapping }));
 
   $effect(() => {
-    dirty = loadedFor === mailboxId && snapshot !== baseline;
+    dirty = Boolean(mailboxId) && loadedFor === mailboxId && snapshot !== baseline;
   });
 
   $effect(() => {
