@@ -1,7 +1,9 @@
 <script lang="ts">
+  import { tick } from 'svelte';
   import { ApiError, api, type Folder, type MailboxView } from '$lib/api';
   import { t, localizeError, localizeApiErrorWithCode, folderRoleLabel, providerName } from '$lib/i18n/index.svelte';
   import { app } from '$lib/state.svelte';
+  import { router } from '$lib/router.svelte';
   import { cn } from '$lib/utils';
   import Button from '$lib/components/ui/Button.svelte';
   import Input from '$lib/components/ui/Input.svelte';
@@ -41,10 +43,12 @@
   let baseline = $state('');
   let loadedFor = $state('');
   let lastMailboxKey = '';
+  let lastFocusKey = '';
 
   const mailbox = $derived(mailboxes.find((m) => m.id === mailboxId) || null);
   const isImap = $derived(mailbox?.provider === 'imap');
   const snapshot = $derived(JSON.stringify({ name, displayName, sortOrder, sentPolicy, sentFolderId, folderMapping }));
+  const focusParam = $derived(router.route.query.get('focus') || '');
 
   $effect(() => {
     dirty = Boolean(mailboxId) && loadedFor === mailboxId && snapshot !== baseline;
@@ -65,6 +69,33 @@
     lastMailboxKey = key;
     loadedFor = mid;
     void loadFolders(mb, false);
+  });
+
+  $effect(() => {
+    const focus = focusParam;
+    if (!focus) {
+      lastFocusKey = '';
+      return;
+    }
+    const mid = mailboxId;
+    const ready = Boolean(mailbox) && loadedFor === mid;
+    if (!mid || !ready) return;
+    const key = `${mid}:${focus}`;
+    if (lastFocusKey === key) return;
+    lastFocusKey = key;
+    void tick().then(() => {
+      if (`${mailboxId}:${focusParam}` !== key) return;
+      if (focus === 'identity') {
+        const section = document.getElementById('identity-profile');
+        section?.scrollIntoView?.({ block: 'start' });
+        const input = document.getElementById('identity-name') as HTMLInputElement | null;
+        input?.focus({ preventScroll: true });
+      } else if (focus === 'folders') {
+        const section = document.getElementById('identity-folders');
+        section?.scrollIntoView?.({ block: 'start' });
+        section?.focus({ preventScroll: true });
+      }
+    });
   });
 
   function normalizeMapping(raw: Record<string, string> | undefined): Record<string, string> {
@@ -228,7 +259,7 @@
   </Banner>
 {:else}
   <div class="flex flex-col gap-4">
-    <section class="panel">
+    <section class="panel" id="identity-profile">
       <div class="flex flex-wrap items-start justify-between gap-2">
         <h2 class="flex items-center gap-1.5 text-sm font-semibold">
           {t('settings.identity.title')}
@@ -243,7 +274,7 @@
       <div class="mt-3 grid gap-3 sm:grid-cols-2">
         <label class="flex flex-col gap-1">
           <span class="label-text">{t('settings.identity.name')}</span>
-          <Input bind:value={name} invalid={Boolean(fieldErrors.name)} aria-label={t('settings.identity.name')} />
+          <Input id="identity-name" bind:value={name} invalid={Boolean(fieldErrors.name)} aria-label={t('settings.identity.name')} />
           {#if fieldErrors.name}<p class="field-error">{fieldErrors.name}</p>{/if}
         </label>
         <label class="flex flex-col gap-1">
@@ -265,7 +296,7 @@
       </div>
     </section>
 
-    <section class="panel">
+    <section class="panel outline-none" id="identity-folders" tabindex="-1">
       <div class="flex flex-wrap items-start justify-between gap-2">
         <h2 class="flex items-center gap-1.5 text-sm font-semibold">
           {t('settings.identity.folderMapping')}

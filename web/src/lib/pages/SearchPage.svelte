@@ -10,6 +10,11 @@
   import { clock } from '$lib/clock.svelte';
   import ReaderPane from '$lib/components/ReaderPane.svelte';
   import AdvancedSearchDialog from '$lib/components/AdvancedSearchDialog.svelte';
+  import PaneSplitter from '$lib/components/PaneSplitter.svelte';
+  import {
+    SEARCH_READER_WIDTH_KEY, SEARCH_READER_MIN, SEARCH_RESULTS_MIN,
+    clampWidth, loadStoredWidth, saveStoredWidth, defaultSearchReaderWidth
+  } from '$lib/layout-widths';
   import Button from '$lib/components/ui/Button.svelte';
   import Badge from '$lib/components/ui/Badge.svelte';
   import ScrollArea from '$lib/components/ui/ScrollArea.svelte';
@@ -37,6 +42,8 @@
   let dateFormat = $state('yyyy-MM-dd HH:mm');
   let relativeDates = $state(true);
   let timeZone = $state('');
+  let searchReaderWidth = $state(defaultSearchReaderWidth());
+  let viewportWidth = $state(0);
 
   let isNarrow = $state(false);
   let upstream = $state(false);
@@ -115,15 +122,41 @@
     });
   });
   const providerHasFailure = $derived(providerGroups.some((g) => g.status !== 'ok'));
+  const viewportW = $derived(viewportWidth || 1280);
+  const maxSearchReaderWidth = $derived(Math.max(SEARCH_READER_MIN, viewportW - SEARCH_RESULTS_MIN));
+  const effectiveReaderWidth = $derived(clampWidth(searchReaderWidth, SEARCH_READER_MIN, maxSearchReaderWidth));
 
   onMount(() => {
+    viewportWidth = window.innerWidth;
+    searchReaderWidth = loadStoredWidth(
+      SEARCH_READER_WIDTH_KEY,
+      defaultSearchReaderWidth(),
+      SEARCH_READER_MIN,
+      4000
+    );
+    const onWinResize = () => { viewportWidth = window.innerWidth; };
+    window.addEventListener('resize', onWinResize);
     mediaQuery = window.matchMedia('(max-width: 820px)');
     isNarrow = mediaQuery.matches;
     const onMq = (e: MediaQueryListEvent) => { isNarrow = e.matches; };
     mediaQuery.addEventListener('change', onMq);
     void init();
-    return () => mediaQuery?.removeEventListener('change', onMq);
+    return () => {
+      mediaQuery?.removeEventListener('change', onMq);
+      window.removeEventListener('resize', onWinResize);
+    };
   });
+
+  function setReaderWidth(next: number) {
+    searchReaderWidth = next;
+    saveStoredWidth(SEARCH_READER_WIDTH_KEY, next);
+  }
+
+  function resetReaderWidth() {
+    const next = defaultSearchReaderWidth();
+    searchReaderWidth = next;
+    saveStoredWidth(SEARCH_READER_WIDTH_KEY, next);
+  }
 
   async function init() {
     try {
@@ -772,7 +805,7 @@
                   <span class="truncate text-sm font-medium">{msg.subject || t('list.noSubject')}</span>
                   <span class="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
                     <span class="min-w-0 flex-1 truncate">{msg.snippet || ''}</span>
-                    <span class="max-w-[45%] shrink-0 truncate text-xs">{msg.mailboxName || msg.mailboxEmail}</span>
+                    <span class="max-w-[45%] shrink-0 truncate text-xs">{msg.mailboxEmail || msg.mailboxName}</span>
                   </span>
                 </button>
               {/each}
@@ -818,10 +851,27 @@
     </section>
   {/if}
 
+  {#if showSearch && showReader && !singlePane}
+    <PaneSplitter
+      value={effectiveReaderWidth}
+      min={SEARCH_READER_MIN}
+      max={maxSearchReaderWidth}
+      direction={-1}
+      label={t('layout.resizeReader')}
+      onsize={setReaderWidth}
+      onreset={resetReaderWidth}
+    />
+  {/if}
+
   {#if showReader}
-    <section class={cn('flex h-full min-h-0 min-w-0 flex-col bg-background', singlePane ? 'w-full' : 'w-[26rem] shrink-0 xl:w-[32rem]')} data-reader-pane>
+    <section
+      class={cn('flex h-full min-h-0 min-w-0 flex-col bg-background', singlePane && 'w-full')}
+      style={singlePane ? undefined : `width:${effectiveReaderWidth}px;flex:0 0 ${effectiveReaderWidth}px`}
+      data-reader-pane
+    >
       <ReaderPane
         messageId={selectedId}
+        searchScopeMailboxId={localMailboxId}
         showBack={singlePane && Boolean(selectedId)}
         onback={closeMessage}
         onchanged={handleReaderChanged}

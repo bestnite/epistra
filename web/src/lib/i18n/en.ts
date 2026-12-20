@@ -2,6 +2,7 @@ import type { MessageKey } from './zh-CN';
 import { searchEn } from './search-extra';
 import { actionsEn } from './actions-extra';
 import { composeEn } from './compose-extra';
+import { mailUiEn } from './mail-ui-extra';
 
 export const en: Record<MessageKey, string> = {
   // Common
@@ -125,7 +126,7 @@ export const en: Record<MessageKey, string> = {
   'option.date.iso': '2026-12-20 14:30',
   'option.date.month': 'Dec 20, 2026 14:30',
   'option.date.dmy': '20/12/2026 14:30',
-  'option.sanitized': 'Sanitized HTML',
+  'option.sanitized': 'HTML',
   'option.simplified': 'Simplified HTML',
   'option.text': 'Plain text',
   'option.delay': 'Mark read after a delay',
@@ -505,7 +506,7 @@ export const en: Record<MessageKey, string> = {
   'reader.receivedAt': 'Received',
   'reader.mailbox': 'Receiving mailbox',
   'reader.sourceMailbox': 'From {mailbox}',
-  'reader.modeHtml': 'Sanitized HTML',
+  'reader.modeHtml': 'HTML',
   'reader.modeSimplified': 'Simplified',
   'reader.modeText': 'Plain text',
   'reader.modeAria': 'Reading view mode',
@@ -2150,4 +2151,5 @@ export const en: Record<MessageKey, string> = {
   ...searchEn,
   ...actionsEn,
   ...composeEn,
+  ...mailUiEn,
 };

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, onDestroy, tick } from 'svelte';
   import { api, type Folder, type MailboxView, type MessageRow, type StatusResponse } from '$lib/api';
-  import { t, localizeError, folderRoleLabel, currentLocale } from '$lib/i18n/index.svelte';
+  import { t, localizeError, folderRoleLabel, currentLocale, providerName } from '$lib/i18n/index.svelte';
   import { app, saveScroll, readScroll } from '$lib/state.svelte';
   import { router } from '$lib/router.svelte';
   import { announceSyncStarted, onSyncStarted } from '$lib/sync-bus';
@@ -10,6 +10,15 @@
   import { clock } from '$lib/clock.svelte';
   import MailSidebar from '$lib/components/MailSidebar.svelte';
   import ReaderPane from '$lib/components/ReaderPane.svelte';
+  import PaneSplitter from '$lib/components/PaneSplitter.svelte';
+  import ComposeMailboxPicker from '$lib/components/ComposeMailboxPicker.svelte';
+  import { senderSearchHref, subjectSearchHref } from '$lib/mail-search';
+  import {
+    SIDEBAR_WIDTH_KEY, LIST_WIDTH_KEY,
+    SIDEBAR_DEFAULT, SIDEBAR_MIN, SIDEBAR_MAX,
+    LIST_DEFAULT, LIST_MIN, READER_MIN,
+    clampWidth, loadStoredWidth, saveStoredWidth
+  } from '$lib/layout-widths';
   import Button from '$lib/components/ui/Button.svelte';
   import IconButton from '$lib/components/ui/IconButton.svelte';
   import Checkbox from '$lib/components/ui/Checkbox.svelte';
@@ -81,6 +90,11 @@
   let listViewport = $state<HTMLDivElement | null>(null);
   let mobileSidebarOpen = $state(false);
   let sidebarCollapsed = $state(false);
+  let composePickerOpen = $state(false);
+  let composeDefaultMailboxId = $state('');
+  let sidebarWidth = $state(SIDEBAR_DEFAULT);
+  let listWidth = $state(LIST_DEFAULT);
+  let viewportWidth = $state(0);
   let isNarrow = $state(false);
   let sidebarDrawer = $state(false);
   let quickSearch = $state('');
@@ -170,17 +184,33 @@
       const name = currentFolder ? folderDisplayName(currentFolder) : folderRoleLabel(folderRole);
       return t('list.titleFolder', { folder: name });
     }
-    return selectedMailbox?.name || t('list.titleUnified');
+    return selectedMailbox?.email || t('list.titleUnified');
   });
   const listSubtitle = $derived.by(() => {
     if (unified) return t('sidebar.recentListNote');
-    if (selectedMailbox) return selectedMailbox.email;
-    return '';
+    if (!selectedMailbox) return '';
+    if (folderId) return selectedMailbox.email;
+    const custom = selectedMailbox.name &&
+      selectedMailbox.name !== selectedMailbox.email &&
+      selectedMailbox.name !== providerName(selectedMailbox.provider)
+      ? selectedMailbox.name
+      : '';
+    return custom || selectedMailbox.email;
   });
-  const composeHref = $derived(mailboxId ? `/compose?mailboxId=${encodeURIComponent(mailboxId)}` : '/compose');
   const showReader = $derived(!singlePane || Boolean(selectedId));
   const showList = $derived(!singlePane || !selectedId);
   const sidebarDocked = $derived(!singlePane && !sidebarDrawer);
+  const viewportW = $derived(viewportWidth || 1280);
+  const sidebarMaxWidth = $derived.by(() => {
+    const preferredList = clampWidth(listWidth, LIST_MIN, viewportW);
+    return Math.max(SIDEBAR_MIN, Math.min(SIDEBAR_MAX, viewportW - preferredList - READER_MIN));
+  });
+  const effectiveSidebarWidth = $derived(clampWidth(sidebarWidth, SIDEBAR_MIN, sidebarMaxWidth));
+  const sidebarReservedWidth = $derived(
+    sidebarDrawer || singlePane ? 0 : (sidebarCollapsed ? 56 : effectiveSidebarWidth)
+  );
+  const maxListWidth = $derived(Math.max(LIST_MIN, viewportW - sidebarReservedWidth - READER_MIN));
+  const effectiveListWidth = $derived(clampWidth(listWidth, LIST_MIN, maxListWidth));
   const activeSync = $derived(mailboxes.filter((m) => Boolean(m.progress) || Boolean(m.running)));
   const pendingInitial = $derived(
     status?.workersPaused
@@ -204,7 +234,7 @@
     const flagOp: SingleOp = msg.flagged ? 'unflag' : 'flag';
     const readOp: SingleOp = msg.unread ? 'read' : 'unread';
     const junkOp: SingleOp = msg.junk ? 'not_junk' : 'junk';
-    return [
+    const items: ContextMenuItem[] = [
       { id: 'open', label: t('actions.open'), icon: MailOpen, onSelect: () => openMessage(msg.id) },
       {
         id: 'reply',
@@ -266,6 +296,27 @@
         onSelect: () => menuOp(msg, junkOp)
       }
     ];
+    const scope = { mailboxId: mailboxId || undefined };
+    const senderHref = senderSearchHref(msg.fromAddress, scope);
+    if (senderHref) {
+      items.push({
+        id: 'filter_sender',
+        label: t('filters.fromSender'),
+        icon: Search,
+        separatorBefore: true,
+        onSelect: () => router.navigate(senderHref)
+      });
+    }
+    const subjectHref = subjectSearchHref(msg.subject || '', scope);
+    if (subjectHref) {
+      items.push({
+        id: 'filter_subject',
+        label: t('filters.sameSubject'),
+        icon: Search,
+        onSelect: () => router.navigate(subjectHref)
+      });
+    }
+    return items;
   });
 
   function folderDisplayName(f: Folder): string {
@@ -308,6 +359,11 @@
   }
 
   onMount(() => {
+    viewportWidth = window.innerWidth;
+    sidebarWidth = loadStoredWidth(SIDEBAR_WIDTH_KEY, SIDEBAR_DEFAULT, SIDEBAR_MIN, SIDEBAR_MAX);
+    listWidth = loadStoredWidth(LIST_WIDTH_KEY, LIST_DEFAULT, LIST_MIN, 2000);
+    const onWinResize = () => { viewportWidth = window.innerWidth; };
+    window.addEventListener('resize', onWinResize);
     mediaQuery = window.matchMedia('(max-width: 820px)');
     isNarrow = mediaQuery.matches;
     const onMq = (e: MediaQueryListEvent) => { isNarrow = e.matches; };
@@ -372,7 +428,7 @@
         rows[next]?.focus();
       } else if (key === 'c') {
         e.preventDefault();
-        router.navigate(composeHref);
+        openCompose();
       } else if (key === '/') {
         e.preventDefault();
         router.navigate('/search');
@@ -383,6 +439,7 @@
     return () => {
       mediaQuery?.removeEventListener('change', onMq);
       drawerQuery?.removeEventListener('change', onDrawerMq);
+      window.removeEventListener('resize', onWinResize);
       window.removeEventListener('focus', onFocus);
       document.removeEventListener('visibilitychange', onVis);
       window.removeEventListener('keydown', onKey);
@@ -421,6 +478,7 @@
       dateFormat = String(get('appearance.dateFormat', 'yyyy-MM-dd HH:mm'));
       relativeDates = Boolean(get('appearance.relativeDates', true));
       timeZone = String(get('appearance.timeZone', ''));
+      composeDefaultMailboxId = String(get('compose.defaultMailboxId', '') || '');
     } catch {
       // defaults suffice
     }
@@ -810,6 +868,70 @@
     try { localStorage.setItem('mail.sidebarCollapsed', sidebarCollapsed ? '1' : '0'); } catch { /* ignore */ }
   }
 
+  function openCompose() {
+    mobileSidebarOpen = false;
+    if (mailboxId) {
+      router.navigate(`/compose?mailboxId=${encodeURIComponent(mailboxId)}`);
+      return;
+    }
+    if (mailboxes.length === 0) {
+      router.navigate('/compose');
+      return;
+    }
+    if (mailboxes.length === 1) {
+      router.navigate(`/compose?mailboxId=${encodeURIComponent(mailboxes[0].id)}`);
+      return;
+    }
+    composePickerOpen = true;
+  }
+
+  function pickComposeMailbox(id: string) {
+    composePickerOpen = false;
+    router.navigate(`/compose?mailboxId=${encodeURIComponent(id)}`);
+  }
+
+  function setSidebarWidth(next: number) {
+    sidebarWidth = next;
+    saveStoredWidth(SIDEBAR_WIDTH_KEY, next);
+  }
+
+  function resetSidebarWidth() {
+    sidebarWidth = SIDEBAR_DEFAULT;
+    saveStoredWidth(SIDEBAR_WIDTH_KEY, SIDEBAR_DEFAULT);
+  }
+
+  function setListWidth(next: number) {
+    listWidth = next;
+    saveStoredWidth(LIST_WIDTH_KEY, next);
+  }
+
+  function resetListWidth() {
+    listWidth = LIST_DEFAULT;
+    saveStoredWidth(LIST_WIDTH_KEY, LIST_DEFAULT);
+  }
+
+  function openIdentitySettings(m: MailboxView, focus: 'identity' | 'folders') {
+    router.navigate(`/settings/identity?mailboxId=${encodeURIComponent(m.id)}&focus=${focus}`);
+  }
+
+  function openMailboxConnection() {
+    router.navigate('/settings/connections');
+  }
+
+  async function refreshMailbox(m: MailboxView) {
+    try {
+      await api.mailboxes.refresh(m.id);
+      announceSyncStarted();
+      await loadMailboxesAndStatus(false);
+      scheduleRefresh();
+    } catch (err) {
+      app.toast({
+        title: t('actions.actionFailed', { reason: localizeError(err) }),
+        variant: 'destructive'
+      });
+    }
+  }
+
   function toggleSelect(id: string, checked: boolean) {
     const next = new Set(selectedIds);
     if (checked) next.add(id);
@@ -1173,7 +1295,7 @@
   singlePane && 'single-pane',
   singlePane && selectedId && 'show-reader',
   mobileSidebarOpen && 'sidebar-open'
-)}>
+)} style={`--sidebar-w:${effectiveSidebarWidth}px;--list-w:${effectiveListWidth}px`}>
   {#if sidebarDocked}
     <MailSidebar
       {mailboxes}
@@ -1188,13 +1310,27 @@
       onunified={selectUnified}
       onmailbox={selectMailbox}
       onfolder={selectFolder}
-      oncompose={() => router.navigate(composeHref)}
+      oncompose={openCompose}
       onsearch={() => router.navigate('/search')}
       onconnect={() => openSettings('connections')}
       onsettings={() => openSettings()}
+      oneditidentity={(m) => openIdentitySettings(m, 'identity')}
+      oneditfolders={(m) => openIdentitySettings(m, 'folders')}
+      onrefreshmailbox={(m) => { void refreshMailbox(m); }}
+      onmailboxconnection={openMailboxConnection}
       onlogout={logout}
       onresumeWorkers={resumeWorkers}
       oncollapse={toggleCollapse}
+    />
+  {/if}
+  {#if sidebarDocked && !sidebarCollapsed}
+    <PaneSplitter
+      value={effectiveSidebarWidth}
+      min={SIDEBAR_MIN}
+      max={sidebarMaxWidth}
+      label={t('layout.resizeSidebar')}
+      onsize={setSidebarWidth}
+      onreset={resetSidebarWidth}
     />
   {/if}
 
@@ -1216,10 +1352,14 @@
           onunified={selectUnified}
           onmailbox={selectMailbox}
           onfolder={selectFolder}
-          oncompose={() => { mobileSidebarOpen = false; router.navigate(composeHref); }}
+          oncompose={openCompose}
           onsearch={() => { mobileSidebarOpen = false; router.navigate('/search'); }}
           onconnect={() => openSettings('connections')}
           onsettings={() => openSettings()}
+          oneditidentity={(m) => openIdentitySettings(m, 'identity')}
+          oneditfolders={(m) => openIdentitySettings(m, 'folders')}
+          onrefreshmailbox={(m) => { void refreshMailbox(m); }}
+          onmailboxconnection={openMailboxConnection}
           onlogout={logout}
           onresumeWorkers={resumeWorkers}
         />
@@ -1236,12 +1376,11 @@
           </IconButton>
         {/if}
         <h1 class="pane-title" title={listSubtitle}>{listTitle}</h1>
-        <span class="count-label">{t('list.count', { count: messages.length })}</span>
         <span class="head-spacer"></span>
         <IconButton label={syncBusy ? t('sidebar.refreshing') : t('sidebar.refresh')} onclick={manualRefresh} disabled={syncBusy}>
           <RefreshCw class={cn('size-4', syncBusy && 'animate-spin')} aria-hidden="true" />
         </IconButton>
-        <IconButton label={t('sidebar.compose')} onclick={() => router.navigate(composeHref)}>
+        <IconButton label={t('sidebar.compose')} onclick={openCompose}>
           <Pencil class="size-4" aria-hidden="true" />
         </IconButton>
       </header>
@@ -1535,6 +1674,17 @@
     </section>
   {/if}
 
+  {#if showList && showReader && !singlePane}
+    <PaneSplitter
+      value={effectiveListWidth}
+      min={LIST_MIN}
+      max={maxListWidth}
+      label={t('layout.resizeList')}
+      onsize={setListWidth}
+      onreset={resetListWidth}
+    />
+  {/if}
+
   {#if showReader}
     <section
       class="reader-pane"
@@ -1543,6 +1693,7 @@
     >
       <ReaderPane
         messageId={selectedId}
+        searchScopeMailboxId={mailboxId}
         showBack={singlePane && Boolean(selectedId)}
         onback={closeMessage}
         onchanged={handleReaderChanged}
@@ -1629,6 +1780,13 @@
   {mailboxes}
   initial={advancedInitial}
   onSearch={submitAdvancedSearch}
+/>
+
+<ComposeMailboxPicker
+  bind:open={composePickerOpen}
+  {mailboxes}
+  defaultMailboxId={composeDefaultMailboxId}
+  onpick={pickComposeMailbox}
 />
 
 <!-- Batch result dialog -->

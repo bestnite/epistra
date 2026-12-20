@@ -237,12 +237,12 @@ export function conditionLabel(cond: SearchCondition): string {
   return `${base} ${cond.value || ''}`;
 }
 
-export function scopeLabel(state: Pick<SearchFormState, 'upstream' | 'localMailboxId' | 'localFolderId' | 'selectedMailboxes'>, mailboxes: { id: string; name: string; folders?: { id: string; name: string }[] }[]): string {
+export function scopeLabel(state: Pick<SearchFormState, 'upstream' | 'localMailboxId' | 'localFolderId' | 'selectedMailboxes'>, mailboxes: { id: string; name: string; email?: string; folders?: { id: string; name: string }[] }[]): string {
   const mb = mailboxes.find((m) => m.id === state.localMailboxId);
   let localLabel = `${t('search.scope.local')} · ${t('search.allMailboxes')}`;
   if (mb) {
     const folder = mb.folders?.find((f) => f.id === state.localFolderId);
-    localLabel = [t('search.scope.local'), mb.name, folder ? folder.name : t('search.allFolders')].join(' · ');
+    localLabel = [t('search.scope.local'), mb.email || mb.name, folder ? folder.name : t('search.allFolders')].join(' · ');
   }
   if (!state.upstream) return localLabel;
   return `${localLabel} · ${t('search.scope.providers')} · ${t('search.selectedMailboxesCount', { count: state.selectedMailboxes.length })}`;

@@ -2,14 +2,16 @@
   import { untrack } from 'svelte';
   import type { Component } from 'svelte';
   import type { Folder, MailboxView, StatusResponse } from '$lib/api';
-  import { t, errorCategory, folderRoleLabel, mailboxStateLabel } from '$lib/i18n/index.svelte';
+  import { t, errorCategory, folderRoleLabel, mailboxStateLabel, providerName } from '$lib/i18n/index.svelte';
   import { app } from '$lib/state.svelte';
-  import { cn, formatDate } from '$lib/utils';
+  import { cn, formatDate, copyText } from '$lib/utils';
   import Button from '$lib/components/ui/Button.svelte';
   import IconButton from '$lib/components/ui/IconButton.svelte';
+  import MessageContextMenu, { type ContextMenuItem } from '$lib/components/MessageContextMenu.svelte';
   import {
     Inbox, Send, FileText, Trash2, ShieldAlert, Archive, Folder as FolderIcon, Mail, Pencil, Settings,
-    LogOut, Sun, Moon, PanelLeftClose, PanelLeftOpen, Plus, X, Pause, TriangleAlert, Clock, LoaderCircle
+    LogOut, Sun, Moon, PanelLeftClose, PanelLeftOpen, Plus, X, Pause, TriangleAlert, Clock, LoaderCircle,
+    ChevronDown, MoreHorizontal, AtSign, FolderCog, RefreshCw, Plug, Copy
   } from '@lucide/svelte';
 
   let {
@@ -33,7 +35,11 @@
     onconnect,
     onsettings,
     onlogout,
-    onresumeWorkers
+    onresumeWorkers,
+    oneditidentity,
+    oneditfolders,
+    onrefreshmailbox,
+    onmailboxconnection
   }: {
     mailboxes: MailboxView[];
     status: StatusResponse | null;
@@ -56,13 +62,55 @@
     onsettings: () => void;
     onlogout: () => void;
     onresumeWorkers: () => void;
+    oneditidentity?: (m: MailboxView) => void;
+    oneditfolders?: (m: MailboxView) => void;
+    onrefreshmailbox?: (m: MailboxView) => void;
+    onmailboxconnection?: (m: MailboxView) => void;
   } = $props();
 
+  const EXPANDED_STORAGE_KEY = 'mail.expandedMailboxes.v1';
+
+  function readStoredExpanded(): string[] | null {
+    try {
+      const raw = sessionStorage.getItem(EXPANDED_STORAGE_KEY);
+      if (raw === null) return null;
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return parsed.filter((v): v is string => typeof v === 'string');
+    } catch {
+      // Storage unavailable or malformed — treat as no stored state.
+    }
+    return null;
+  }
+
+  const initialExpanded = untrack(() => {
+    const stored = readStoredExpanded();
+    if (stored !== null) return { ids: stored, seeded: true };
+    return { ids: mailboxId ? [mailboxId] : [], seeded: Boolean(mailboxId) };
+  });
+
   let resuming = $state(false);
-  let expandedId = $state<string | null>(untrack(() => mailboxId));
+  let expandedIds = $state<string[]>(initialExpanded.ids);
+  let expansionSeeded = initialExpanded.seeded;
+  let menuOpen = $state(false);
+  let menuMailboxId = $state('');
+  let menuX = $state(0);
+  let menuY = $state(0);
+  let menuTrigger = $state<HTMLElement | null>(null);
 
   $effect(() => {
-    expandedId = mailboxId || null;
+    if (!expansionSeeded && mailboxId) {
+      expansionSeeded = true;
+      if (!expandedIds.includes(mailboxId)) expandedIds = [...expandedIds, mailboxId];
+    }
+  });
+
+  $effect(() => {
+    if (!expansionSeeded && expandedIds.length === 0) return;
+    try {
+      sessionStorage.setItem(EXPANDED_STORAGE_KEY, JSON.stringify(expandedIds));
+    } catch {
+      // Storage unavailable — expansion still works in memory.
+    }
   });
 
   const unifiedSelected = $derived(!mailboxId && !folderId);
@@ -118,14 +166,112 @@
     return folderRole === 'inbox' && f.role === 'inbox';
   }
 
-  function toggleMailbox(m: MailboxView) {
-    if (expandedId === m.id) {
-      expandedId = null;
+  function customMailboxName(m: MailboxView): string {
+    const name = (m.name || '').trim();
+    if (!name) return '';
+    if (name === (m.email || '').trim()) return '';
+    if (name === providerName(m.provider)) return '';
+    return name;
+  }
+
+  function isExpanded(id: string): boolean {
+    return expandedIds.includes(id);
+  }
+
+  function toggleExpanded(id: string) {
+    expansionSeeded = true;
+    expandedIds = isExpanded(id) ? expandedIds.filter((v) => v !== id) : [...expandedIds, id];
+  }
+
+  const menuMailbox = $derived(mailboxes.find((m) => m.id === menuMailboxId) || null);
+
+  const menuItems = $derived.by<ContextMenuItem[]>(() => {
+    const m = menuMailbox;
+    if (!m) return [];
+    const items: ContextMenuItem[] = [];
+    if (oneditidentity) {
+      items.push({
+        id: 'edit-identity',
+        label: t('mailbox.menuEditIdentity'),
+        icon: AtSign,
+        onSelect: () => oneditidentity?.(m)
+      });
+    }
+    if (oneditfolders) {
+      items.push({
+        id: 'edit-folders',
+        label: t('mailbox.menuEditFolders'),
+        icon: FolderCog,
+        onSelect: () => oneditfolders?.(m)
+      });
+    }
+    if (onrefreshmailbox) {
+      items.push({
+        id: 'refresh',
+        label: t('mailbox.menuRefresh'),
+        icon: RefreshCw,
+        separatorBefore: items.length > 0,
+        onSelect: () => onrefreshmailbox?.(m)
+      });
+    }
+    if (onmailboxconnection) {
+      items.push({
+        id: 'connection',
+        label: t('mailbox.menuConnection'),
+        icon: Plug,
+        onSelect: () => onmailboxconnection?.(m)
+      });
+    }
+    items.push({
+      id: 'copy-email',
+      label: t('mailbox.menuCopyEmail'),
+      icon: Copy,
+      separatorBefore: items.length > 0,
+      onSelect: () => { void copyEmail(m); }
+    });
+    return items;
+  });
+
+  async function copyEmail(m: MailboxView) {
+    const ok = await copyText(m.email);
+    if (ok) app.toast({ title: t('mailbox.emailCopied'), variant: 'success' });
+    else app.toast({ title: t('common.copyFailed'), variant: 'destructive' });
+  }
+
+  function openMenuAt(m: MailboxView, x: number, y: number, trigger: HTMLElement | null) {
+    menuMailboxId = m.id;
+    menuX = x;
+    menuY = y;
+    menuTrigger = trigger;
+    menuOpen = true;
+  }
+
+  function openMenuFromButton(m: MailboxView, event: MouseEvent) {
+    event.preventDefault();
+    event.stopPropagation();
+    if (menuOpen && menuMailboxId === m.id) {
+      closeMenu();
       return;
     }
-    const alreadySelected = mailboxId === m.id;
-    expandedId = m.id;
-    if (!alreadySelected) onmailbox(m);
+    const el = event.currentTarget instanceof HTMLElement ? event.currentTarget : null;
+    const rect = el?.getBoundingClientRect();
+    openMenuAt(m, rect ? rect.left : event.clientX, rect ? rect.bottom + 4 : event.clientY, el);
+  }
+
+  function openMenuFromContext(m: MailboxView, event: MouseEvent) {
+    event.preventDefault();
+    openMenuAt(m, event.clientX, event.clientY, null);
+  }
+
+  function closeMenu() {
+    menuOpen = false;
+    menuMailboxId = '';
+    menuTrigger = null;
+  }
+
+  function onMenuClose() {
+    menuMailboxId = '';
+    menuTrigger = null;
   }
 
   async function resumeWorkers() {
@@ -168,12 +314,13 @@
         {#each mailboxes as m (m.id)}
           {@const unread = mailboxUnread(m)}
           <IconButton
-            label={t('sidebar.selectMailbox', { name: m.name })}
+            label={t('sidebar.selectMailbox', { name: m.email })}
             active={mailboxId === m.id}
             onclick={() => onmailbox(m)}
+            oncontextmenu={(event: MouseEvent) => openMenuFromContext(m, event)}
             className="rail-btn"
           >
-            <span class="avatar avatar-sm" aria-hidden="true">{m.name.slice(0, 1).toUpperCase()}</span>
+            <span class="avatar avatar-sm" aria-hidden="true">{m.email.slice(0, 1).toUpperCase()}</span>
             {#if unread > 0}<span class="rail-badge">{badgeCount(unread)}</span>{/if}
             {#if m.state !== 'active'}
               <span class={cn('rail-state-dot', m.state === 'error' && 'error')} aria-hidden="true"></span>
@@ -256,34 +403,65 @@
       <span class="sidebar-section-label">{t('sidebar.mailboxes')}</span>
       {#each mailboxes as m (m.id)}
         {@const unread = mailboxUnread(m)}
+        {@const expanded = isExpanded(m.id)}
+        {@const customName = customMailboxName(m)}
         <section class="sidebar-mailbox">
-          <button
-            type="button"
-            class={cn('account-btn', mailboxId === m.id && 'active')}
-            onclick={() => toggleMailbox(m)}
-            aria-label={t('sidebar.selectMailbox', { name: m.name })}
-            aria-expanded={expandedId === m.id}
-            aria-controls={`mailbox-folders-${m.id}`}
-            aria-current={mailboxId === m.id && !folderId ? 'page' : undefined}
+          <div
+            class={cn('account-btn group mailbox-row', mailboxId === m.id && 'active')}
           >
-            <span class="avatar avatar-sm" aria-hidden="true">{m.name.slice(0, 1).toUpperCase()}</span>
-            <span class="account-text">
-              <span class="account-name">{m.name}</span>
-              <span class="account-sub">{m.email}</span>
-            </span>
-            {#if unread > 0}<span class="count">{unread}</span>{/if}
-            {#if m.possibleGap}
-              <span class="shrink-0 text-warning-fg" title={t('sidebar.possibleGap', { note: m.gapNote || '' })} aria-label={t('sidebar.possibleGap', { note: m.gapNote || '' })} role="img">
-                <TriangleAlert class="size-3.5" aria-hidden="true" />
+            <button
+              type="button"
+              class="mailbox-main"
+              onclick={() => onmailbox(m)}
+              oncontextmenu={(event) => openMenuFromContext(m, event)}
+              aria-label={t('sidebar.selectMailbox', { name: m.email })}
+              title={m.email}
+              aria-current={mailboxId === m.id && !folderId ? 'page' : undefined}
+            >
+              <span class="account-text">
+                <span class="account-name" title={m.email}>{m.email}</span>
+                {#if customName}
+                  <span class="account-sub" title={customName}>{customName}</span>
+                {/if}
               </span>
-            {/if}
-          </button>
+              {#if unread > 0}<span class="count">{unread}</span>{/if}
+              {#if m.possibleGap}
+                <span class="shrink-0 text-warning-fg" title={t('sidebar.possibleGap', { note: m.gapNote || '' })} aria-label={t('sidebar.possibleGap', { note: m.gapNote || '' })} role="img">
+                  <TriangleAlert class="size-3.5" aria-hidden="true" />
+                </span>
+              {/if}
+            </button>
+            <button
+              type="button"
+              class="mailbox-action mailbox-more"
+              aria-label={`${t('mailbox.menuLabel')} · ${m.email}`}
+              title={t('mailbox.menuLabel')}
+              aria-haspopup="menu"
+              aria-expanded={menuOpen && menuMailboxId === m.id}
+              onclick={(event) => openMenuFromButton(m, event)}
+              oncontextmenu={(event) => openMenuFromContext(m, event)}
+            >
+              <MoreHorizontal class="size-4" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              class="mailbox-action mailbox-chevron"
+              aria-label={expanded ? t('mailbox.collapseFolders', { mailbox: m.email }) : t('mailbox.expandFolders', { mailbox: m.email })}
+              title={expanded ? t('mailbox.collapseFolders', { mailbox: m.email }) : t('mailbox.expandFolders', { mailbox: m.email })}
+              aria-expanded={expanded}
+              aria-controls={`mailbox-folders-${m.id}`}
+              onclick={() => toggleExpanded(m.id)}
+              oncontextmenu={(event) => openMenuFromContext(m, event)}
+            >
+              <ChevronDown class={cn('size-4 transition-transform', !expanded && '-rotate-90')} aria-hidden="true" />
+            </button>
+          </div>
           {#if m.state !== 'active'}
             <p class="mailbox-note error">
               {mailboxStateLabel(m.state)}{#if m.lastError} · {errorCategory(m.lastError)}{/if}
             </p>
           {/if}
-          {#if expandedId === m.id}
+          {#if expanded}
             <div class="folder-list" id={`mailbox-folders-${m.id}`}>
               {#each sortedFolders(m) as f (f.id)}
                 {@const FIcon = folderIcon(f.role)}
@@ -337,4 +515,92 @@
     </IconButton>
   </div>
   {/if}
+
 </aside>
+
+<MessageContextMenu
+  bind:open={menuOpen}
+  x={menuX}
+  y={menuY}
+  label={t('mailbox.menuLabel')}
+  items={menuItems}
+  trigger={menuTrigger}
+  onclose={onMenuClose}
+/>
+
+<style>
+    .mailbox-row {
+      position: relative;
+      gap: 0.25rem;
+      padding-right: 0.375rem;
+      cursor: default;
+    }
+    .mailbox-row:focus-within {
+      border-color: var(--ring);
+    }
+    .mailbox-main {
+      display: flex;
+      align-items: center;
+      gap: 0.25rem;
+      flex: 1 1 auto;
+      min-width: 0;
+      min-height: 30px;
+      padding: 0.125rem 1.5rem 0.125rem 0.125rem;
+      border: 0;
+      border-radius: var(--radius-sm);
+      background: transparent;
+      color: inherit;
+      text-align: left;
+      cursor: pointer;
+      transition: background-color var(--dur) var(--ease);
+    }
+    .mailbox-main:hover {
+      background: color-mix(in oklab, var(--foreground) 6%, transparent);
+    }
+    .mailbox-main:focus-visible {
+      outline: 2px solid var(--ring);
+      outline-offset: 2px;
+    }
+    .mailbox-action {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex: 0 0 auto;
+      width: 28px;
+      height: 28px;
+      border: 0;
+      border-radius: var(--radius-sm);
+      background: transparent;
+      color: var(--muted-foreground);
+      cursor: pointer;
+      transition: background-color var(--dur) var(--ease), color var(--dur) var(--ease), opacity var(--dur) var(--ease);
+    }
+    .mailbox-action:hover {
+      background: color-mix(in oklab, var(--foreground) 10%, transparent);
+      color: var(--foreground);
+    }
+    .mailbox-action:focus-visible {
+      outline: 2px solid var(--ring);
+      outline-offset: 1px;
+      color: var(--foreground);
+    }
+    .mailbox-more {
+      position: absolute;
+      right: 2.375rem;
+      top: 50%;
+      width: 24px;
+      height: 28px;
+      transform: translateY(-50%);
+    }
+    @media (max-width: 639px) {
+      .mailbox-action {
+        width: 32px;
+        height: 32px;
+      }
+      .mailbox-more {
+        width: 26px;
+        height: 30px;
+        right: 2.625rem;
+      }
+    }
+</style>

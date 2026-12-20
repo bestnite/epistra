@@ -9,6 +9,7 @@
   import { t, localizeError, hasKey, currentLocale } from '$lib/i18n/index.svelte';
   import { app } from '$lib/state.svelte';
   import { router } from '$lib/router.svelte';
+  import { senderSearchHref } from '$lib/mail-search';
   import { cn, copyText, downloadBlob, extractDomain, safeOpenExternal, isHttpUrl, formatBytes, formatDate, formatMessageDate } from '$lib/utils';
   import { clock } from '$lib/clock.svelte';
   import Button from '$lib/components/ui/Button.svelte';
@@ -37,13 +38,15 @@
     showBack = false,
     onback,
     onchanged,
-    onclose
+    onclose,
+    searchScopeMailboxId
   }: {
     messageId: string | null;
     showBack?: boolean;
     onback?: () => void;
     onchanged?: (ev: { id: string; op: string; folderId?: string }) => void;
     onclose?: () => void;
+    searchScopeMailboxId?: string;
   } = $props();
 
   type Mode = 'html' | 'simplified' | 'text';
@@ -205,6 +208,28 @@
     if (!detail) return '';
     const m = detail.message;
     return m.mailboxName && m.mailboxEmail ? `${m.mailboxName} (${m.mailboxEmail})` : (m.mailboxName || m.mailboxEmail || '');
+  });
+  const searchScopeId = $derived(searchScopeMailboxId === undefined ? (detail?.message.mailboxId || '') : searchScopeMailboxId);
+  const senderSearchUrl = $derived(fromAddress ? senderSearchHref(fromAddress, { mailboxId: searchScopeId || undefined }) : null);
+  const recipientLine = $derived.by(() => {
+    if (!detail) return '—';
+    const formatAddress = (a: { name?: string; email: string }) => {
+      const name = a.name?.trim();
+      if (name && name.toLowerCase() !== a.email.trim().toLowerCase()) return `${name} <${a.email}>`;
+      return a.email;
+    };
+    const to = detail.message.to || [];
+    const cc = detail.message.cc || [];
+    const toText = to.map(formatAddress).join(', ');
+    const ccText = cc.map(formatAddress).join(', ');
+    const mailboxEmail = (detail.message.mailboxEmail || '').trim();
+    const recipientEmails = [...to, ...cc].map((a) => (a.email || '').trim().toLowerCase());
+    const showVia = Boolean(mailboxEmail) && !recipientEmails.includes(mailboxEmail.toLowerCase());
+    const parts: string[] = [];
+    if (toText) parts.push(`${t('reader.to')}: ${toText}`);
+    if (ccText) parts.push(`${t('reader.cc')}: ${ccText}`);
+    if (showVia) parts.push(t('reader.receivedVia', { address: mailboxEmail }));
+    return parts.length ? parts.join(' · ') : '—';
   });
   const latestAttempt = $derived.by(() => {
     if (!unsubAttempts.length) return null;
@@ -1734,13 +1759,19 @@ hr{border:0;border-top:1px solid ${border};margin:1em 0;}
           <div class="sender-block">
             <div class="sender-line">
               <span class="sender-name">{detail.message.fromName || detail.message.fromAddress}</span>
-              <span class="sender-address">&lt;{detail.message.fromAddress}&gt;</span>
+              {#if detail.message.fromAddress && senderSearchUrl}
+                <button
+                  type="button"
+                  class="sender-address cursor-pointer rounded-sm bg-transparent p-0 text-left underline decoration-muted-foreground/70 underline-offset-2 hover:text-foreground hover:decoration-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                  title={t('reader.filterSender', { address: detail.message.fromAddress })}
+                  aria-label={t('reader.filterSender', { address: detail.message.fromAddress })}
+                  onclick={() => { if (senderSearchUrl) router.navigate(senderSearchUrl); }}
+                >&lt;{detail.message.fromAddress}&gt;</button>
+              {:else}
+                <span class="sender-address">&lt;{detail.message.fromAddress}&gt;</span>
+              {/if}
             </div>
-            <div class="recipient-line">
-              {t('reader.to')}: {(detail.message.to || []).map((a) => a.name ? `${a.name} <${a.email}>` : a.email).join(', ') || '—'}
-              {#if detail.message.cc?.length} · {t('reader.cc')}: {detail.message.cc.map((a) => a.email).join(', ')}{/if}
-              {#if mailboxLabel} · {mailboxLabel}{/if}
-            </div>
+            <div class="recipient-line">{recipientLine}</div>
           </div>
           <time class="message-time" title={displayDateTitle}>{displayDate}</time>
         </div>

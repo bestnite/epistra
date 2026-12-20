@@ -350,7 +350,7 @@ function mockCondition(cond) {
   const value = String(cond.value || '');
   switch (cond.field) {
     case 'subject': return (m) => mockTextMatch(m.subject, value, cond.op);
-    case 'from': return (m) => mockTextMatch(`${m.fromName || ''} ${m.fromAddress || ''}`, value, cond.op);
+    case 'from': return (m) => mockTextMatch(m.fromAddress || '', value, cond.op);
     case 'to': return (m) => mockTextMatch((m.to || []).map((a) => `${a.name || ''} ${a.email || ''}`).join(' '), value, cond.op);
     case 'cc': return (m) => mockTextMatch((m.cc || []).map((a) => `${a.name || ''} ${a.email || ''}`).join(' '), value, cond.op);
     case 'date': {

@@ -1,6 +1,7 @@
 import { searchZhCN } from './search-extra';
 import { actionsZhCN } from './actions-extra';
 import { composeZhCN } from './compose-extra';
+import { mailUiZhCN } from './mail-ui-extra';
 
 export const zhCN = {
   // Common
@@ -124,7 +125,7 @@ export const zhCN = {
   'option.date.iso': '2026-12-20 14:30',
   'option.date.month': 'Dec 20, 2026 14:30',
   'option.date.dmy': '20/12/2026 14:30',
-  'option.sanitized': '净化后的 HTML',
+  'option.sanitized': 'HTML',
   'option.simplified': '简化 HTML',
   'option.text': '纯文本',
   'option.delay': '延迟后自动标为已读',
@@ -504,7 +505,7 @@ export const zhCN = {
   'reader.receivedAt': '接收时间',
   'reader.mailbox': '收件邮箱',
   'reader.sourceMailbox': '来自 {mailbox}',
-  'reader.modeHtml': '净化 HTML',
+  'reader.modeHtml': 'HTML',
   'reader.modeSimplified': '简化',
   'reader.modeText': '纯文本',
   'reader.modeAria': '阅读视图模式',
@@ -2149,6 +2150,7 @@ export const zhCN = {
   ...searchZhCN,
   ...actionsZhCN,
   ...composeZhCN,
+  ...mailUiZhCN,
 } as const;
 
 export type MessageKey = keyof typeof zhCN;
