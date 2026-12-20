@@ -12,6 +12,7 @@
   import Switch from '$lib/components/ui/Switch.svelte';
   import ErrorSummary, { type SummaryError } from '$lib/components/ui/ErrorSummary.svelte';
   import AlertDialog from '$lib/components/ui/AlertDialog.svelte';
+  import HintTip from '$lib/components/ui/HintTip.svelte';
   import { Save, ChevronDown, ChevronRight, TriangleAlert } from '@lucide/svelte';
 
   let {
@@ -29,19 +30,6 @@
     onSaved: (resp: SettingsResponse) => void;
     mailboxes?: { id: string; name: string; email: string }[];
   } = $props();
-
-  const DESCRIPTION_KEYS = new Set([
-    'appearance.layout',
-    'appearance.timeZone',
-    'reading.markReadDelaySeconds',
-    'reading.markReadPolicy',
-    'reader.codeDetection',
-    'notifications.catchUpHours',
-    'notifications.disclosure',
-    'limits.historyRetentionDays',
-    'privacy.remoteDefault',
-    'privacy.receiptPolicy',
-  ]);
 
   let edits = $state<Record<string, unknown>>({});
   let clientErrors = $state<Record<string, string>>({});
@@ -289,6 +277,12 @@
         <div class="setting-copy">
           <div class="flex flex-wrap items-center gap-1.5">
             <label for={`field-${def.key}`}>{settingLabel(def.key, def.labelKey)}</label>
+            {#if settingDescription(def.key, def.descriptionKey)}
+              <HintTip
+                text={settingDescription(def.key, def.descriptionKey)}
+                ariaLabel={t('common.helpLabel', { label: settingLabel(def.key, def.labelKey) })}
+              />
+            {/if}
             {#if def.activation === 'reload'}<span class="badge badge-warning">{t('settings.requiresReload')}</span>{/if}
             {#if overridden && !ro}
               <button
@@ -299,9 +293,6 @@
               >{t('settings.resetOverride')}</button>
             {/if}
           </div>
-          {#if settingDescription(def.key, def.descriptionKey) && DESCRIPTION_KEYS.has(def.key)}
-            <p>{settingDescription(def.key, def.descriptionKey)}</p>
-          {/if}
           {#if error}<p class="field-error mt-1" role="alert">{error}</p>{/if}
         </div>
         <div class="setting-control">

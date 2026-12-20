@@ -580,6 +580,32 @@ async function handleApi(req, res, url) {
   if (p === '/api/mailboxes' && method === 'GET') {
     return send(res, 200, state.mailboxes.map(publicMailbox));
   }
+  if (p === '/api/mailboxes/discover') {
+    const email = String(jsonBody.email || '').trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      return sendError(res, 422, 'validation_failed', 'email is invalid');
+    }
+    const domain = email.split('@').pop().toLowerCase();
+    if (domain === 'gmail.com' || domain === 'googlemail.com') {
+      return send(res, 200, {
+        imap: { host: 'imap.gmail.com', port: 993, tlsMode: 'tls' },
+        smtp: { host: 'smtp.gmail.com', port: 465, tlsMode: 'tls' },
+        source: 'provider'
+      });
+    }
+    if (domain === 'outlook.com' || domain === 'hotmail.com') {
+      return send(res, 200, {
+        imap: { host: 'outlook.office365.com', port: 993, tlsMode: 'tls' },
+        smtp: { host: 'smtp-mail.outlook.com', port: 587, tlsMode: 'starttls' },
+        source: 'provider'
+      });
+    }
+    return send(res, 200, {
+      imap: { host: `imap.${domain}`, port: 993, tlsMode: 'tls' },
+      smtp: { host: `smtp.${domain}`, port: 465, tlsMode: 'tls' },
+      source: 'guess'
+    });
+  }
   if (p === '/api/mailboxes/test') {
     const imapOk = Boolean(jsonBody.imap?.host && jsonBody.imap?.username && jsonBody.imap?.password);
     const smtpOk = Boolean(jsonBody.smtp?.host && (jsonBody.smtp?.reuseImapCredentials || (jsonBody.smtp?.username && jsonBody.smtp?.password)));

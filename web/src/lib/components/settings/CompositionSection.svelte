@@ -12,7 +12,8 @@
   import Textarea from '$lib/components/ui/Textarea.svelte';
   import ErrorSummary, { type SummaryError } from '$lib/components/ui/ErrorSummary.svelte';
   import Badge from '$lib/components/ui/Badge.svelte';
-  import { Save, RotateCcw, ImagePlus, Eye, X, LoaderCircle, CircleAlert, Info, Image as ImageIcon } from '@lucide/svelte';
+  import HintTip from '$lib/components/ui/HintTip.svelte';
+  import { Save, RotateCcw, ImagePlus, Eye, X, LoaderCircle, CircleAlert, Image as ImageIcon } from '@lucide/svelte';
 
   let {
     response,
@@ -67,6 +68,11 @@
   const sigKey = $derived(`${mailboxId || 'global'}|${JSON.stringify(effectiveSig)}`);
   const hasOverride = $derived(Boolean(mailboxId) ? signatureItem?.mailbox !== undefined && signatureItem?.mailbox !== null : signatureItem?.global !== undefined && signatureItem?.global !== null);
   const sigScopeLabel = $derived(mailboxId ? t('settings.privacy.exceptionsMailboxScope', { mailbox: mailboxes.find((m) => m.id === mailboxId)?.name || mailboxId }) : t('settings.globalScope'));
+  const signatureHelp = $derived([
+    t('settings.composition.signatureHint', { scope: sigScopeLabel }),
+    t('settings.composition.signatureModeNotice'),
+    !mailboxId ? t('settings.composition.signatureUploadGlobalHint') : ''
+  ].filter(Boolean).join(' '));
 
   $effect(() => {
     if (!initDone) return;
@@ -265,14 +271,15 @@
       bind:dirty={regDirty}
       {onSaved}
     />
-    <p class="mt-1.5 text-xs text-muted-foreground">{t('settings.composition.quoteRepliesHint')} · {t('settings.composition.autosaveHint')}</p>
   </section>
 
   <section class="panel">
     <div class="flex flex-wrap items-start justify-between gap-2">
       <div>
-        <h2 class="text-sm font-semibold">{t('settings.composition.signatureTitle')}</h2>
-        <p class="mt-0.5 text-xs text-muted-foreground">{t('settings.composition.signatureScopeHint', { scope: sigScopeLabel })}</p>
+        <h2 class="flex items-center gap-1.5 text-sm font-semibold">
+          {t('settings.composition.signatureTitle')}
+          <HintTip text={signatureHelp} ariaLabel={t('common.helpLabel', { label: t('settings.composition.signatureTitle') })} />
+        </h2>
       </div>
       <div class="flex flex-wrap items-center gap-1.5">
         <Badge variant={mailboxId ? 'primary' : 'secondary'}>{sigScopeLabel}</Badge>
@@ -282,14 +289,6 @@
         {:else}
           <Badge variant="outline">{t('settings.inherited')}</Badge>
         {/if}
-      </div>
-    </div>
-
-    <div class="mt-3 banner">
-      <Info class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-      <div class="flex flex-col gap-0.5 text-xs">
-        <span>{t('settings.composition.signatureModeNotice')}</span>
-        {#if !mailboxId}<span>{t('settings.composition.signatureUploadGlobalHint')}</span>{/if}
       </div>
     </div>
 
@@ -365,7 +364,6 @@
         {:else}
           <div class="flex min-h-[10rem] items-center justify-center rounded-lg border border-dashed border-border p-4 text-center text-xs text-muted-foreground">{t('settings.composition.signaturePreview')}</div>
         {/if}
-        <p class="text-xs leading-relaxed text-muted-foreground">{t('settings.composition.signatureHint', { scope: sigScopeLabel })}</p>
       </div>
     </div>
 

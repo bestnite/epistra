@@ -20,6 +20,8 @@
   import Dialog from '$lib/components/ui/Dialog.svelte';
   import AlertDialog from '$lib/components/ui/AlertDialog.svelte';
   import Skeleton from '$lib/components/ui/Skeleton.svelte';
+  import Tooltip from '$lib/components/ui/Tooltip.svelte';
+  import HintTip from '$lib/components/ui/HintTip.svelte';
   import {
     Mail, Link2, Copy, Check, RefreshCw, Plus, Settings2, Play, CircleAlert, CheckCircle2,
     LoaderCircle, Pause, RotateCw, Trash2, ShieldAlert, Info, TriangleAlert, KeyRound,
@@ -91,6 +93,22 @@
     reuseImapCredentials: false,
     sentPolicy: 'server',
     sentFolderId: ''
+  });
+  let discoverState = $state<'idle' | 'busy' | 'ok' | 'none' | 'error'>('idle');
+  let discoverSource = $state('');
+  let discoverError = $state('');
+  let discoverTimer: ReturnType<typeof setTimeout> | undefined;
+  let discoverSeq = 0;
+  let discoverEmail = '';
+  let serverTouched = $state({
+    imapHost: false,
+    imapPort: false,
+    imapTls: false,
+    imapUser: false,
+    smtpHost: false,
+    smtpPort: false,
+    smtpTls: false,
+    smtpUser: false
   });
 
   const MAPPABLE_ROLES = ['inbox', 'sent', 'drafts', 'trash', 'junk', 'archive'] as const;
@@ -377,6 +395,25 @@
 
   // -------- IMAP/SMTP form --------
   function resetAddForm() {
+    if (discoverTimer) {
+      clearTimeout(discoverTimer);
+      discoverTimer = undefined;
+    }
+    discoverSeq += 1;
+    discoverState = 'idle';
+    discoverSource = '';
+    discoverError = '';
+    discoverEmail = '';
+    serverTouched = {
+      imapHost: false,
+      imapPort: false,
+      imapTls: false,
+      imapUser: false,
+      smtpHost: false,
+      smtpPort: false,
+      smtpTls: false,
+      smtpUser: false
+    };
     form = {
       name: '', email: '', displayName: '',
       imapHost: '', imapPort: 993, imapTls: 'tls', imapUser: '', imapPassword: '',
@@ -401,6 +438,76 @@
 
   function validEmail(v: string): boolean {
     return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v.trim());
+  }
+
+  function clearDiscoverTimer() {
+    if (discoverTimer) {
+      clearTimeout(discoverTimer);
+      discoverTimer = undefined;
+    }
+  }
+
+  function discoverSourceLabel(): string {
+    switch (discoverSource) {
+      case 'provider': return t('settings.connections.discover.source.provider');
+      case 'mx': return t('settings.connections.discover.source.mx');
+      case 'srv': return t('settings.connections.discover.source.srv');
+      case 'autoconfig': return t('settings.connections.discover.source.autoconfig');
+      case 'guess': return t('settings.connections.discover.source.guess');
+      default: return t('settings.connections.discover.ok');
+    }
+  }
+
+  function scheduleDiscover() {
+    clearDiscoverTimer();
+    if (!validEmail(form.email)) {
+      discoverSeq += 1;
+      discoverState = 'idle';
+      discoverSource = '';
+      discoverError = '';
+      return;
+    }
+    discoverTimer = setTimeout(() => {
+      discoverTimer = undefined;
+      void runDiscover();
+    }, 600);
+  }
+
+  async function runDiscover() {
+    const email = form.email.trim();
+    if (!validEmail(email)) return;
+    const key = email.toLowerCase();
+    if (key === discoverEmail && (discoverState === 'busy' || discoverState === 'ok' || discoverState === 'none')) return;
+    const seq = ++discoverSeq;
+    discoverEmail = key;
+    discoverState = 'busy';
+    discoverSource = '';
+    discoverError = '';
+    try {
+      const res = await api.mailboxes.discover(email);
+      if (seq !== discoverSeq) return;
+      let filled = false;
+      if (res.imap?.host) {
+        if (!serverTouched.imapHost) form.imapHost = res.imap.host;
+        if (!serverTouched.imapPort) form.imapPort = res.imap.port;
+        if (!serverTouched.imapTls) form.imapTls = res.imap.tlsMode;
+        if (!serverTouched.imapUser) form.imapUser = res.imap.username || email;
+        filled = true;
+      }
+      if (res.smtp?.host) {
+        if (!serverTouched.smtpHost) form.smtpHost = res.smtp.host;
+        if (!serverTouched.smtpPort) form.smtpPort = res.smtp.port;
+        if (!serverTouched.smtpTls) form.smtpTls = res.smtp.tlsMode;
+        if (!serverTouched.smtpUser) form.smtpUser = res.smtp.username || email;
+        filled = true;
+      }
+      discoverSource = res.source || '';
+      discoverState = filled ? 'ok' : 'none';
+    } catch (err) {
+      if (seq !== discoverSeq) return;
+      discoverState = 'error';
+      discoverError = localizeError(err);
+    }
   }
 
   function buildMailboxPayload() {
@@ -732,7 +839,7 @@
 </Dialog>
 
 <!-- IMAP/SMTP add dialog -->
-<Dialog bind:open={addOpen} title={t('settings.connections.addImapTitle')} description={t('settings.connections.intro')} size="xl">
+<Dialog bind:open={addOpen} title={t('settings.connections.addImapTitle')} size="xl">
   <form class="flex flex-col gap-3" onsubmit={(e) => { e.preventDefault(); void createMailbox(); }}>
     {#if createError}<div class="banner banner-destructive" role="alert"><CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span>{createError}</span></div>{/if}
     <div class="grid gap-3 sm:grid-cols-3">
@@ -741,11 +848,38 @@
         <Input bind:value={form.name} invalid={Boolean(createFieldErrors.name)} aria-label={t('settings.connections.mailboxName')} />
         {#if createFieldErrors.name}<p class="field-error">{createFieldErrors.name}</p>{/if}
       </label>
-      <label class="flex flex-col gap-1">
-        <span class="label-text">{t('settings.connections.mailboxEmail')}</span>
-        <Input type="email" bind:value={form.email} invalid={Boolean(createFieldErrors.email)} aria-label={t('settings.connections.mailboxEmail')} />
+      <div class="flex flex-col gap-1">
+        <div class="flex h-5 items-center gap-1.5">
+          <label class="label-text" for="imap-mailbox-email">{t('settings.connections.mailboxEmail')}</label>
+          {#if discoverState === 'busy'}
+            <span class="inline-flex size-4 items-center justify-center text-muted-foreground" role="status" aria-label={t('settings.connections.discover.busy')}>
+              <LoaderCircle class="size-3.5 animate-spin" aria-hidden="true" />
+            </span>
+          {:else if discoverState === 'ok'}
+            <Tooltip text={discoverSourceLabel()} ariaLabel={t('settings.connections.discover.okLabel')} triggerClass="inline-flex size-4 items-center justify-center">
+              <CheckCircle2 class="size-3.5 text-success-fg" aria-hidden="true" />
+            </Tooltip>
+          {:else if discoverState === 'none' || discoverState === 'error'}
+            <Tooltip
+              text={discoverState === 'error' ? discoverError : t('settings.connections.discover.none')}
+              ariaLabel={t('settings.connections.discover.failedLabel')}
+              triggerClass="inline-flex size-4 items-center justify-center"
+            >
+              <CircleAlert class="size-3.5 text-warning-fg" aria-hidden="true" />
+            </Tooltip>
+          {/if}
+        </div>
+        <Input
+          id="imap-mailbox-email"
+          type="email"
+          bind:value={form.email}
+          invalid={Boolean(createFieldErrors.email)}
+          aria-label={t('settings.connections.mailboxEmail')}
+          oninput={scheduleDiscover}
+          onblur={() => { clearDiscoverTimer(); void runDiscover(); }}
+        />
         {#if createFieldErrors.email}<p class="field-error">{createFieldErrors.email}</p>{/if}
-      </label>
+      </div>
       <label class="flex flex-col gap-1">
         <span class="label-text">{t('settings.connections.displayName')}</span>
         <Input bind:value={form.displayName} aria-label={t('settings.connections.displayName')} />
@@ -758,21 +892,21 @@
       <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <label class="flex flex-col gap-1 lg:col-span-2">
           <span class="label-text">{t('settings.connections.host')}</span>
-          <Input bind:value={form.imapHost} invalid={Boolean(createFieldErrors.imapHost)} placeholder="imap.example.com" className="font-mono" aria-label={t('settings.connections.host')} />
+          <Input bind:value={form.imapHost} invalid={Boolean(createFieldErrors.imapHost)} placeholder="imap.example.com" className="font-mono" aria-label={t('settings.connections.host')} oninput={() => { serverTouched.imapHost = true; }} />
           {#if createFieldErrors.imapHost}<p class="field-error">{createFieldErrors.imapHost}</p>{/if}
         </label>
         <label class="flex flex-col gap-1">
           <span class="label-text">{t('settings.connections.port')}</span>
-          <Input type="number" min={1} max={65535} bind:value={form.imapPort} invalid={Boolean(createFieldErrors.imapPort)} aria-label={t('settings.connections.port')} />
+          <Input type="number" min={1} max={65535} bind:value={form.imapPort} invalid={Boolean(createFieldErrors.imapPort)} aria-label={t('settings.connections.port')} oninput={() => { serverTouched.imapPort = true; }} />
           {#if createFieldErrors.imapPort}<p class="field-error">{createFieldErrors.imapPort}</p>{/if}
         </label>
         <label class="flex flex-col gap-1">
           <span class="label-text">{t('settings.connections.tlsMode')}</span>
-          <Select value={form.imapTls} options={tlsOptions} ariaLabel={t('settings.connections.tlsMode')} onValueChange={(v) => { form.imapTls = v; }} />
+          <Select value={form.imapTls} options={tlsOptions} ariaLabel={t('settings.connections.tlsMode')} onValueChange={(v) => { serverTouched.imapTls = true; form.imapTls = v; }} />
         </label>
         <label class="flex flex-col gap-1 lg:col-span-2">
           <span class="label-text">{t('settings.connections.username')}</span>
-          <Input bind:value={form.imapUser} autocomplete="username" invalid={Boolean(createFieldErrors.imapUser)} aria-label={t('settings.connections.username')} />
+          <Input bind:value={form.imapUser} autocomplete="username" invalid={Boolean(createFieldErrors.imapUser)} aria-label={t('settings.connections.username')} oninput={() => { serverTouched.imapUser = true; }} />
           {#if createFieldErrors.imapUser}<p class="field-error">{createFieldErrors.imapUser}</p>{/if}
         </label>
         <label class="flex flex-col gap-1 lg:col-span-2">
@@ -791,29 +925,33 @@
     <!-- Outgoing -->
     <fieldset class="rounded-lg border border-border p-3">
       <legend class="flex items-center gap-1.5 px-1 text-xs font-semibold"><Send class="size-3.5" aria-hidden="true" /> {t('settings.connections.outgoingTitle')}</legend>
-      <label class="mb-3 flex items-start gap-2 text-xs">
-        <Switch checked={form.reuseImapCredentials} ariaLabel={t('settings.connections.reuseCredentials')} onCheckedChange={(v) => { form.reuseImapCredentials = v; }} />
-        <span><span class="block font-medium">{t('settings.connections.reuseCredentials')}</span><span class="mt-0.5 block text-xs text-muted-foreground">{t('settings.connections.reuseCredentialsHint')}</span></span>
-      </label>
+      <div class="mb-3 flex items-center gap-2 text-xs">
+        <Switch id="imap-reuse-credentials" checked={form.reuseImapCredentials} ariaLabel={t('settings.connections.reuseCredentials')} onCheckedChange={(v) => { form.reuseImapCredentials = v; }} />
+        <label class="font-medium" for="imap-reuse-credentials">{t('settings.connections.reuseCredentials')}</label>
+        <HintTip
+          text={t('settings.connections.reuseCredentialsHint')}
+          ariaLabel={t('common.helpLabel', { label: t('settings.connections.reuseCredentials') })}
+        />
+      </div>
       <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <label class="flex flex-col gap-1 lg:col-span-2">
           <span class="label-text">{t('settings.connections.host')}</span>
-          <Input bind:value={form.smtpHost} invalid={Boolean(createFieldErrors.smtpHost)} placeholder="smtp.example.com" className="font-mono" aria-label={t('settings.connections.host')} />
+          <Input bind:value={form.smtpHost} invalid={Boolean(createFieldErrors.smtpHost)} placeholder="smtp.example.com" className="font-mono" aria-label={t('settings.connections.host')} oninput={() => { serverTouched.smtpHost = true; }} />
           {#if createFieldErrors.smtpHost}<p class="field-error">{createFieldErrors.smtpHost}</p>{/if}
         </label>
         <label class="flex flex-col gap-1">
           <span class="label-text">{t('settings.connections.port')}</span>
-          <Input type="number" min={1} max={65535} bind:value={form.smtpPort} invalid={Boolean(createFieldErrors.smtpPort)} aria-label={t('settings.connections.port')} />
+          <Input type="number" min={1} max={65535} bind:value={form.smtpPort} invalid={Boolean(createFieldErrors.smtpPort)} aria-label={t('settings.connections.port')} oninput={() => { serverTouched.smtpPort = true; }} />
           {#if createFieldErrors.smtpPort}<p class="field-error">{createFieldErrors.smtpPort}</p>{/if}
         </label>
         <label class="flex flex-col gap-1">
           <span class="label-text">{t('settings.connections.tlsMode')}</span>
-          <Select value={form.smtpTls} options={tlsOptions} ariaLabel={t('settings.connections.tlsMode')} onValueChange={(v) => { form.smtpTls = v; }} />
+          <Select value={form.smtpTls} options={tlsOptions} ariaLabel={t('settings.connections.tlsMode')} onValueChange={(v) => { serverTouched.smtpTls = true; form.smtpTls = v; }} />
         </label>
         {#if !form.reuseImapCredentials}
           <label class="flex flex-col gap-1 lg:col-span-2">
             <span class="label-text">{t('settings.connections.smtpUsername')}</span>
-            <Input bind:value={form.smtpUser} autocomplete="off" invalid={Boolean(createFieldErrors.smtpUser)} aria-label={t('settings.connections.smtpUsername')} />
+            <Input bind:value={form.smtpUser} autocomplete="off" invalid={Boolean(createFieldErrors.smtpUser)} aria-label={t('settings.connections.smtpUsername')} oninput={() => { serverTouched.smtpUser = true; }} />
             {#if createFieldErrors.smtpUser}<p class="field-error">{createFieldErrors.smtpUser}</p>{/if}
           </label>
           <label class="flex flex-col gap-1 lg:col-span-2">
@@ -855,6 +993,10 @@
       <button type="button" class="flex w-full items-center gap-2 px-3 py-2 text-left text-xs font-medium" aria-expanded={showMapping} onclick={() => { showMapping = !showMapping; }}>
         {#if showMapping}<ChevronDown class="size-3.5" aria-hidden="true" />{:else}<ChevronRight class="size-3.5" aria-hidden="true" />{/if}
         <FolderTree class="size-3.5" aria-hidden="true" /> {t('settings.connections.folderMappingTitle')}
+        <HintTip
+          text={t('settings.connections.folderMappingHint')}
+          ariaLabel={t('common.helpLabel', { label: t('settings.connections.folderMappingTitle') })}
+        />
         <span class="ml-auto font-normal text-muted-foreground">{folderCandidates.length ? `${folderCandidates.length}` : ''}</span>
       </button>
       {#if showMapping}
@@ -862,7 +1004,6 @@
           {#if folderCandidates.length === 0}
             <p class="text-xs text-muted-foreground">{t('settings.connections.folderMappingHint')}</p>
           {:else}
-            <p class="mb-2 text-xs text-muted-foreground">{t('settings.connections.folderMappingHint')}</p>
             <div class="grid gap-2 sm:grid-cols-2">
               {#each MAPPABLE_ROLES as role (role)}
                 <label class="grid grid-cols-[6.5rem_1fr] items-center gap-2">
@@ -880,8 +1021,6 @@
         </div>
       {/if}
     </div>
-
-    <p class="text-xs text-muted-foreground">{t('settings.connections.manualFolderMapping')} · {t('settings.connections.tlsMode')}: {t('settings.connections.tlsImplicit')} / {t('settings.connections.tlsStarttls')}</p>
 
     <div class="flex flex-wrap justify-end gap-2 border-t border-border pt-3">
       <Button variant="ghost" type="button" disabled={creating} onclick={() => { addOpen = false; }}>{t('common.cancel')}</Button>

@@ -11,6 +11,7 @@ import type {
   ImportPreview,
   InstanceResponse,
   MailboxCreateInput,
+  MailboxDiscovery,
   MailboxTestResult,
   MailboxView,
   MessageDetail,
@@ -118,6 +119,7 @@ export const api = {
     list: () => GET<MailboxView[]>('/api/mailboxes'),
     get: (id: string) => GET<MailboxView>(`/api/mailboxes/${enc(id)}`),
     test: (input: MailboxCreateInput | Record<string, unknown>) => POST<MailboxTestResult>('/api/mailboxes/test', input),
+    discover: (email: string) => POST<MailboxDiscovery>('/api/mailboxes/discover', { email }),
     create: (input: MailboxCreateInput) => POST<MailboxView>('/api/mailboxes', input),
     patch: (id: string, input: Record<string, unknown>) => PATCH<MailboxView>(`/api/mailboxes/${enc(id)}`, input),
     remove: (id: string, opts?: { force?: boolean; discard?: boolean }) =>

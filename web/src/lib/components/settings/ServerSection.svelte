@@ -12,6 +12,7 @@
   import Badge from '$lib/components/ui/Badge.svelte';
   import AlertDialog from '$lib/components/ui/AlertDialog.svelte';
   import Skeleton from '$lib/components/ui/Skeleton.svelte';
+  import HintTip from '$lib/components/ui/HintTip.svelte';
   import {
     Server, Globe, FolderInput, Copy, Check, Plus, Trash2, RefreshCw, Play, CircleAlert,
     CheckCircle2, Clock, TriangleAlert, Info, ArrowRight, Pause, Radio, Network, Link2
@@ -392,10 +393,10 @@
     <!-- Listener -->
     <section class="panel">
       <div class="flex flex-wrap items-start justify-between gap-2">
-        <div>
-          <h2 class="flex items-center gap-1.5 text-sm font-semibold"><Server class="size-4" aria-hidden="true" /> {t('settings.server.listenerTitle')}</h2>
-          <p class="mt-0.5 text-xs text-muted-foreground">{t('settings.server.listenerUnchanged')}</p>
-        </div>
+        <h2 class="flex items-center gap-1.5 text-sm font-semibold">
+          <Server class="size-4" aria-hidden="true" /> {t('settings.server.listenerTitle')}
+          <HintTip text={`${t('settings.server.listenerUnchanged')} ${t('settings.server.fallbackNote')}`} ariaLabel={t('common.helpLabel', { label: t('settings.server.listenerTitle') })} />
+        </h2>
         <Badge variant="outline" className="font-mono">{instance.listener?.host}:{instance.listener?.port}</Badge>
       </div>
       <div class="mt-3 grid gap-3 sm:grid-cols-[1fr_9rem]">
@@ -415,8 +416,7 @@
           <span>{listenerTestResult.message}</span>
         </div>
       {/if}
-      <div class="mt-3 flex flex-wrap items-center justify-between gap-2">
-        <p class="text-xs text-muted-foreground">{t('settings.server.fallbackNote')}</p>
+      <div class="mt-3 flex flex-wrap items-center justify-end gap-2">
         <div class="flex flex-wrap gap-2">
           <Button variant="outline" size="sm" loading={listenerTestBusy} disabled={listenerApplying} onclick={testListener}>
             {#if !listenerTestBusy}<Play class="size-3.5" aria-hidden="true" />{/if}
@@ -431,8 +431,10 @@
 
     <!-- Public URL and callbacks -->
     <section class="panel">
-      <h2 class="flex items-center gap-1.5 text-sm font-semibold"><Globe class="size-4" aria-hidden="true" /> {t('settings.server.publicUrl')}</h2>
-      <p class="mt-0.5 text-xs text-muted-foreground">{t('settings.server.publicUrlHint')}</p>
+      <h2 class="flex items-center gap-1.5 text-sm font-semibold">
+        <Globe class="size-4" aria-hidden="true" /> {t('settings.server.publicUrl')}
+        <HintTip text={t('settings.server.publicUrlHint')} ariaLabel={t('common.helpLabel', { label: t('settings.server.publicUrl') })} />
+      </h2>
       {#if publicError}<div class="banner banner-destructive mt-2" role="alert"><CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span>{publicError}</span></div>{/if}
       <div class="mt-3 flex flex-wrap items-end gap-2">
         <label class="flex min-w-[14rem] flex-1 flex-col gap-1">
@@ -462,8 +464,10 @@
 
     <!-- Private allowlist -->
     <section class="panel">
-      <h2 class="flex items-center gap-1.5 text-sm font-semibold"><Network class="size-4" aria-hidden="true" /> {t('settings.server.allowlistTitle')}</h2>
-      <p class="mt-0.5 text-xs text-muted-foreground">{t('settings.server.allowlistIntro')}</p>
+      <h2 class="flex items-center gap-1.5 text-sm font-semibold">
+        <Network class="size-4" aria-hidden="true" /> {t('settings.server.allowlistTitle')}
+        <HintTip text={t('settings.server.allowlistIntro')} ariaLabel={t('common.helpLabel', { label: t('settings.server.allowlistTitle') })} />
+      </h2>
       {#if allowError}<div class="banner banner-destructive mt-2" role="alert"><CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span>{allowError}</span></div>{/if}
       {#if allowlist.length === 0}
         <p class="mt-3 rounded-md border border-dashed border-border p-4 text-center text-xs text-muted-foreground">{t('settings.server.allowlistEmpty')}</p>
@@ -505,8 +509,10 @@
 
     <!-- Data dir -->
     <section class="panel">
-      <h2 class="flex items-center gap-1.5 text-sm font-semibold"><FolderInput class="size-4" aria-hidden="true" /> {t('settings.server.dataDirTitle')}</h2>
-      <p class="mt-0.5 text-xs text-muted-foreground">{t('settings.server.dataDirHint')}</p>
+      <h2 class="flex items-center gap-1.5 text-sm font-semibold">
+        <FolderInput class="size-4" aria-hidden="true" /> {t('settings.server.dataDirTitle')}
+        <HintTip text={t('settings.server.dataDirHint')} ariaLabel={t('common.helpLabel', { label: t('settings.server.dataDirTitle') })} />
+      </h2>
       {#if !workersPaused}
         <div class="banner banner-warning mt-2" role="status">
           <Pause class="mt-0.5 size-4 shrink-0" aria-hidden="true" />

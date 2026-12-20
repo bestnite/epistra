@@ -22,6 +22,7 @@
   import DatabaseSection from '$lib/components/settings/DatabaseSection.svelte';
   import ConnectionsSection from '$lib/components/settings/ConnectionsSection.svelte';
   import MaintenanceSection from '$lib/components/settings/MaintenanceSection.svelte';
+  import HintTip from '$lib/components/ui/HintTip.svelte';
   import {
     ArrowLeft, SlidersHorizontal, RefreshCw, BookOpen, Shield, PencilLine, AtSign, BellRing,
     ListOrdered, Gauge, LockKeyhole, Server, Database, Plug, Activity, CircleAlert
@@ -49,7 +50,7 @@
     { key: 'maintenance', icon: Activity }
   ];
 
-  const NEEDS_SETTINGS: SectionKey[] = ['appearance', 'background', 'reading', 'privacy', 'composition', 'notifications', 'security'];
+  const NEEDS_SETTINGS: SectionKey[] = ['appearance', 'background', 'reading', 'privacy', 'composition', 'notifications', 'limits', 'security'];
 
   let mailboxes = $state<MailboxView[]>([]);
   let mailboxesLoaded = $state(false);
@@ -298,8 +299,13 @@
     <main class="settings-main scroll-area">
       <div class="settings-content">
         <header class="section-head">
-          <h2>{t(`settings.section.${section}`)}</h2>
-          <p>{t(`settings.section.${section}.desc`)}</p>
+          <h2 class="flex items-center gap-1.5">
+            {t(`settings.section.${section}`)}
+            <HintTip
+              text={t(`settings.section.${section}.desc`)}
+              ariaLabel={t('common.helpLabel', { label: t(`settings.section.${section}`) })}
+            />
+          </h2>
         </header>
 
         <div class="settings-section-body">

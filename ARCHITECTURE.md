@@ -591,6 +591,7 @@ opaque notification token and redirect to a validated local SPA route
 - `POST /api/connections/{provider}/authorize` `{mailboxId?}` → `{authorizeUrl}` (single-use OAuth state bound to session; mailboxId reconnects existing mailbox).
 - `GET /api/oauth/callback/{provider}?code=&state=&error=` → browser redirect to `/settings/connections?oauth=success|error&mailbox=<id>` (local route only).
 - `POST /api/mailboxes/test` (IMAP/SMTP body below) → `{imap:{ok, error}, smtp:{ok, error}, folders?:[{providerId,name,role?}]}`. Tests authentication and folder access without sending mail.
+- `POST /api/mailboxes/discover` `{email}` → `{imap?:{host,port,tlsMode,username?}, smtp?:{host,port,tlsMode,username?}, source:"provider"|"mx"|"srv"|"autoconfig"|"guess"|"none"}`. Best-effort server guess from built-in provider presets, MX records, DNS SRV, Mozilla autoconfig and `imap.`/`smtp.` host existence; never stores credentials or performs an authenticated test.
 - `POST /api/mailboxes` (IMAP/SMTP) `{name, email, displayName, imap:{host,port,tlsMode,username,password}, smtp:{host,port,tlsMode,username,reuseImapCredentials,password?}, sentPolicy:"server"|"append", sentFolderId?, folderMapping?}` → tests both, saves encrypted credential/config, creates mailbox, starts initial sync. Errors for incoming/outgoing separately; never stores plaintext.
 - `GET /api/mailboxes` → `[MailboxView]`.
 - `GET /api/mailboxes/{id}` → `MailboxView`.

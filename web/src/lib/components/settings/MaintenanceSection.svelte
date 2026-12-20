@@ -12,6 +12,7 @@
   import Badge from '$lib/components/ui/Badge.svelte';
   import AlertDialog from '$lib/components/ui/AlertDialog.svelte';
   import Skeleton from '$lib/components/ui/Skeleton.svelte';
+  import HintTip from '$lib/components/ui/HintTip.svelte';
   import {
     RefreshCw, Play, Pause, Database, HardDrive, Trash2, RotateCw, TriangleAlert, CircleAlert,
     CheckCircle2, Clock, BellRing, Server, ListChecks, LoaderCircle, Info, History
@@ -220,7 +221,7 @@
     <div class="flex flex-wrap items-start justify-between gap-2">
       <div>
         <h2 class="flex items-center gap-1.5 text-sm font-semibold"><Server class="size-4" aria-hidden="true" /> {t('settings.maintenance.statusTitle')}</h2>
-        <p class="mt-0.5 text-xs text-muted-foreground">{t('settings.maintenance.title')} {#if lastRefresh}· {t('settings.maintenance.autoRefresh')} {fmt(lastRefresh)}{/if}</p>
+        {#if lastRefresh}<p class="mt-0.5 text-xs text-muted-foreground">{t('settings.maintenance.autoRefresh')} {fmt(lastRefresh)}</p>{/if}
       </div>
       <div class="flex flex-wrap items-center gap-2">
         <label class="flex items-center gap-1.5 text-xs text-muted-foreground"><Checkbox checked={autoRefresh} onCheckedChange={(v) => { autoRefresh = v; }} ariaLabel={t('settings.maintenance.autoRefresh')} /><span>{t('settings.maintenance.autoRefresh')}</span></label>
@@ -258,7 +259,7 @@
         </div>
       </dl>
       <div class="mt-3 flex flex-wrap items-center gap-2 border-t border-border pt-3">
-        <p class="mr-auto text-xs text-muted-foreground">{t('sidebar.workersPausedNote')}</p>
+        {#if workersPaused}<p class="mr-auto text-xs text-warning-fg">{t('sidebar.workersPausedNote')}</p>{/if}
         {#if workersPaused}
           <Button variant="primary" size="sm" loading={workersBusy} onclick={resumeWorkers}><Play class="size-3.5" aria-hidden="true" /> {t('settings.maintenance.resumeWorkers')}</Button>
         {:else}
@@ -271,10 +272,10 @@
   <!-- Sync table -->
   <section class="panel">
     <div class="flex flex-wrap items-start justify-between gap-2">
-      <div>
-        <h2 class="flex items-center gap-1.5 text-sm font-semibold"><ListChecks class="size-4" aria-hidden="true" /> {t('settings.maintenance.syncTitle')}</h2>
-        <p class="mt-0.5 text-xs text-muted-foreground">{t('sidebar.recentListNote')}</p>
-      </div>
+      <h2 class="flex items-center gap-1.5 text-sm font-semibold">
+        <ListChecks class="size-4" aria-hidden="true" /> {t('settings.maintenance.syncTitle')}
+        <HintTip text={t('sidebar.recentListNote')} ariaLabel={t('common.helpLabel', { label: t('settings.maintenance.syncTitle') })} />
+      </h2>
     </div>
     {#if !status || mailboxList().length === 0}
       <p class="mt-3 rounded-md border border-dashed border-border p-4 text-center text-xs text-muted-foreground">{t('settings.maintenance.noMailboxes')}</p>
@@ -311,10 +312,10 @@
   <!-- Cache -->
   <section class="panel">
     <div class="flex flex-wrap items-start justify-between gap-2">
-      <div>
-        <h2 class="flex items-center gap-1.5 text-sm font-semibold"><HardDrive class="size-4" aria-hidden="true" /> {t('settings.maintenance.cacheTitle')}</h2>
-        <p class="mt-0.5 text-xs text-muted-foreground">{t('settings.cache.retentionNote')}</p>
-      </div>
+      <h2 class="flex items-center gap-1.5 text-sm font-semibold">
+        <HardDrive class="size-4" aria-hidden="true" /> {t('settings.maintenance.cacheTitle')}
+        <HintTip text={t('settings.cache.retentionNote')} ariaLabel={t('common.helpLabel', { label: t('settings.maintenance.cacheTitle') })} />
+      </h2>
     </div>
     {#if cache}
       <dl class="mt-3 grid grid-cols-2 gap-2 text-xs sm:grid-cols-3 lg:grid-cols-5">
@@ -342,10 +343,10 @@
   <!-- Failed jobs -->
   <section class="panel">
     <div class="flex flex-wrap items-start justify-between gap-2">
-      <div>
-        <h2 class="flex items-center gap-1.5 text-sm font-semibold"><BellRing class="size-4" aria-hidden="true" /> {t('settings.maintenance.failedJobsTitle')}</h2>
-        <p class="mt-0.5 text-xs text-muted-foreground">{t('settings.maintenance.jobsTitle')} · {t('settings.maintenance.replayNote')}</p>
-      </div>
+      <h2 class="flex items-center gap-1.5 text-sm font-semibold">
+        <BellRing class="size-4" aria-hidden="true" /> {t('settings.maintenance.failedJobsTitle')}
+        <HintTip text={`${t('settings.maintenance.jobsTitle')} · ${t('settings.maintenance.replayNote')}`} ariaLabel={t('common.helpLabel', { label: t('settings.maintenance.failedJobsTitle') })} />
+      </h2>
       <Button variant="ghost" size="sm" loading={jobsLoading} onclick={() => loadJobs()}><RefreshCw class="size-3.5" aria-hidden="true" /> {t('common.refresh')}</Button>
     </div>
     {#if jobsError}

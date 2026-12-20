@@ -77,6 +77,19 @@ export interface Mailbox {
   updatedAt?: string;
 }
 
+export interface DiscoveredMailServer {
+  host: string;
+  port: number;
+  tlsMode: string;
+  username?: string;
+}
+
+export interface MailboxDiscovery {
+  imap?: DiscoveredMailServer;
+  smtp?: DiscoveredMailServer;
+  source: string;
+}
+
 export interface MailboxView extends Mailbox {
   hasCredential: boolean;
   lastSuccessAt?: string;

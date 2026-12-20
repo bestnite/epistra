@@ -13,6 +13,7 @@
   import Badge from '$lib/components/ui/Badge.svelte';
   import Dialog from '$lib/components/ui/Dialog.svelte';
   import AlertDialog from '$lib/components/ui/AlertDialog.svelte';
+  import HintTip from '$lib/components/ui/HintTip.svelte';
   import ErrorSummary, { type SummaryError } from '$lib/components/ui/ErrorSummary.svelte';
   import {
     Plus, Send, Pencil, Trash2, KeyRound, Bell, Webhook, Radio, CheckCircle2, CircleAlert,
@@ -441,10 +442,10 @@
 
     <div class="m-4 rounded-[var(--radius-sm)] border border-border bg-background p-4">
       <div class="flex flex-wrap items-start justify-between gap-2">
-        <div>
-          <h3 class="text-sm font-semibold">{t('settings.notifications.fallbackTitle')}</h3>
-          <p class="mt-0.5 text-xs text-muted-foreground">{t('settings.notifications.fallbackHint')}</p>
-        </div>
+        <h3 class="flex items-center gap-1 text-sm font-semibold">
+          {t('settings.notifications.fallbackTitle')}
+          <HintTip text={t('settings.notifications.fallbackHint')} ariaLabel={t('common.helpLabel', { label: t('settings.notifications.fallbackTitle') })} />
+        </h3>
       </div>
       {#if fallbackError}<div class="banner banner-destructive mt-2" role="alert"><CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span>{fallbackError}</span></div>{/if}
       {#if destinations.length === 0}
@@ -473,7 +474,6 @@
 <Dialog
   bind:open={dialogOpen}
   title={editingId ? t('settings.notifications.editDestination') : t('settings.notifications.addDestination')}
-  description={t('settings.notifications.intro')}
   size="lg"
 >
   <form class="flex flex-col gap-3" onsubmit={(e) => { e.preventDefault(); void saveDestination(); }}>
@@ -488,11 +488,13 @@
         <span class="label-text">{t('settings.notifications.kind')}</span>
         <Select value={form.kind} options={kindOptions} ariaLabel={t('settings.notifications.kind')} onValueChange={(v) => { form.kind = v === 'webhook' ? 'webhook' : 'ntfy'; fieldErrors = {}; }} />
       </label>
-      <label class="flex flex-col gap-1">
-        <span class="label-text">{t('settings.notifications.privacyMax')}</span>
-        <Select value={form.privacyMax} options={privacyOptions} ariaLabel={t('settings.notifications.privacyMax')} onValueChange={(v) => { form.privacyMax = v; }} />
-        <span class="text-xs text-muted-foreground">{t('settings.notifications.privacyMaxHint')}</span>
-      </label>
+      <div class="flex flex-col gap-1">
+        <div class="flex items-center gap-1">
+          <label class="label-text" for="field-privacy-max">{t('settings.notifications.privacyMax')}</label>
+          <HintTip text={t('settings.notifications.privacyMaxHint')} ariaLabel={t('common.helpLabel', { label: t('settings.notifications.privacyMax') })} />
+        </div>
+        <Select id="field-privacy-max" value={form.privacyMax} options={privacyOptions} ariaLabel={t('settings.notifications.privacyMax')} onValueChange={(v) => { form.privacyMax = v; }} />
+      </div>
       <div class="flex flex-col gap-1">
         <span class="label-text">{t('settings.notifications.enabled')}</span>
         <div class="flex h-[var(--control-h)] items-center gap-2">
@@ -505,13 +507,18 @@
     {#if form.kind === 'ntfy'}
       <div class="grid gap-3 sm:grid-cols-2">
         <label class="flex flex-col gap-1">
-          <span class="label-text">{t('settings.notifications.topic')}</span>
+          <span class="flex items-center gap-1">
+            <span class="label-text">{t('settings.notifications.topic')}</span>
+            <HintTip text={t('settings.notifications.ntfyWarning')} ariaLabel={t('common.helpLabel', { label: t('settings.notifications.topic') })} />
+          </span>
           <Input id="field-topic" bind:value={form.topic} invalid={Boolean(fieldErrors.topic)} placeholder={t('settings.notifications.topic')} aria-label={t('settings.notifications.topic')} />
         </label>
         <label class="flex flex-col gap-1">
-          <span class="label-text">{t('settings.notifications.endpoint')}</span>
+          <span class="flex items-center gap-1">
+            <span class="label-text">{t('settings.notifications.endpoint')}</span>
+            <HintTip text={editingId ? t('settings.notifications.endpointKeep') : t('settings.notifications.endpointNtfy')} ariaLabel={t('common.helpLabel', { label: t('settings.notifications.endpoint') })} />
+          </span>
           <Input id="field-ntfy-endpoint" bind:value={form.endpoint} invalid={Boolean(fieldErrors.endpoint)} placeholder={editingId ? t('settings.notifications.endpointKeep') : 'https://ntfy.sh'} aria-label={t('settings.notifications.endpoint')} />
-          <span class="text-xs text-muted-foreground">{editingId ? t('settings.notifications.endpointKeep') : t('settings.notifications.endpointNtfy')}</span>
           {#if fieldErrors.endpoint}<span class="field-error">{fieldErrors.endpoint}</span>{/if}
         </label>
         <label class="flex flex-col gap-1">
@@ -522,14 +529,15 @@
         <label class="flex flex-col gap-1">
           <span class="label-text">{t('settings.notifications.priority')}</span>
           <Select value={String(form.priority)} options={priorityOptions} ariaLabel={t('settings.notifications.priority')} onValueChange={(v) => { form.priority = Number(v) || 3; }} />
-          <span class="text-xs text-muted-foreground">{t('settings.notifications.ntfyWarning')}</span>
         </label>
       </div>
     {:else}
       <label class="flex flex-col gap-1">
-        <span class="label-text">{t('settings.notifications.endpoint')}</span>
+        <span class="flex items-center gap-1">
+          <span class="label-text">{t('settings.notifications.endpoint')}</span>
+          <HintTip text={editingId ? t('settings.notifications.endpointKeep') : t('settings.notifications.endpointWebhook')} ariaLabel={t('common.helpLabel', { label: t('settings.notifications.endpoint') })} />
+        </span>
         <Input id="field-endpoint" bind:value={form.endpoint} invalid={Boolean(fieldErrors.endpoint)} placeholder={editingId ? t('settings.notifications.endpointKeep') : 'https://example.com/hook'} aria-label={t('settings.notifications.endpoint')} />
-        <span class="text-xs text-muted-foreground">{editingId ? t('settings.notifications.endpointKeep') : t('settings.notifications.endpointWebhook')}</span>
       </label>
       <div class="grid gap-3 sm:grid-cols-2">
         <label class="flex flex-col gap-1">
@@ -549,9 +557,11 @@
 
     <div class="grid gap-3 sm:grid-cols-2">
       <label class="flex flex-col gap-1">
-        <span class="label-text">{t('settings.notifications.titleFormat')}</span>
+        <span class="flex items-center gap-1">
+          <span class="label-text">{t('settings.notifications.titleFormat')}</span>
+          <HintTip text={t('settings.notifications.disclosure.description')} ariaLabel={t('common.helpLabel', { label: t('settings.notifications.titleFormat') })} />
+        </span>
         <Input bind:value={form.titleFormat} placeholder={"{sender} · {subject}"} aria-label={t('settings.notifications.titleFormat')} />
-        <span class="text-xs text-muted-foreground">{t('settings.notifications.disclosure.description')}</span>
       </label>
       <label class="flex items-center gap-2 self-end pb-1 text-xs">
         <Checkbox checked={form.clickLink} onCheckedChange={(v) => { form.clickLink = v; }} ariaLabel={t('settings.notifications.clickLink')} />

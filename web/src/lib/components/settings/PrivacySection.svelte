@@ -14,6 +14,7 @@
   import Dialog from '$lib/components/ui/Dialog.svelte';
   import AlertDialog from '$lib/components/ui/AlertDialog.svelte';
   import Skeleton from '$lib/components/ui/Skeleton.svelte';
+  import HintTip from '$lib/components/ui/HintTip.svelte';
   import {
     ShieldAlert, Plus, Pencil, Trash2, X, CheckCircle2, CircleAlert, LoaderCircle, Filter,
     Globe, Mail, Link2, Info, TriangleAlert
@@ -319,19 +320,14 @@
 
   <section>
     <div class="mb-2 flex flex-wrap items-center justify-between gap-2">
-      <div>
-        <h2 class="text-sm font-semibold">{t('settings.privacy.exceptionsManagerTitle')}</h2>
-        <p class="mt-0.5 max-w-3xl text-xs leading-relaxed text-muted-foreground">{t('settings.privacy.exceptionsIntro')}</p>
-      </div>
+      <h2 class="flex items-center gap-1.5 text-sm font-semibold">
+        {t('settings.privacy.exceptionsManagerTitle')}
+        <HintTip
+          text={`${t('settings.privacy.exceptionsIntro')} ${t('settings.privacy.publicSuffixNote')} ${t('settings.privacy.exceptionsOverrideNote')} ${t('settings.privacy.exceptionsOneTimeNote')}`}
+          ariaLabel={t('common.helpLabel', { label: t('settings.privacy.exceptionsManagerTitle') })}
+        />
+      </h2>
       <Button variant="outline" size="sm" onclick={startCreate}><Plus class="size-3.5" aria-hidden="true" /> {t('settings.privacy.exceptionsAdd')}</Button>
-    </div>
-
-    <div class="banner mb-3">
-      <Info class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-      <div class="flex flex-col gap-0.5 text-xs">
-        <span>{t('settings.privacy.publicSuffixNote')}</span>
-        <span>{t('settings.privacy.exceptionsOverrideNote')} {t('settings.privacy.exceptionsOneTimeNote')}</span>
-      </div>
     </div>
 
     <!-- Add / edit form -->
@@ -429,7 +425,6 @@
       <div class="panel flex flex-col items-center gap-2 py-8 text-center">
         <ShieldAlert class="size-6 text-muted-foreground" aria-hidden="true" />
         <p class="text-sm font-medium">{t('settings.privacy.exceptionsNone')}</p>
-        <p class="max-w-md text-xs text-muted-foreground">{t('settings.privacy.exceptionsIntro')}</p>
       </div>
     {:else if filtered.length === 0}
       <div class="panel flex flex-col items-center gap-2 py-8 text-center">
@@ -459,10 +454,6 @@
           {/each}
         </ul>
       </div>
-      <p class="mt-1.5 text-xs text-muted-foreground">{t('settings.privacy.exceptionsOneTimeNote')}</p>
-    {/if}
-    {#if canHaveMailboxScope}
-      <p class="mt-2 text-xs text-muted-foreground">{t('settings.privacy.exceptionsManageFromReader')}</p>
     {/if}
   </section>
 </div>

@@ -8,6 +8,7 @@
     className = '',
     invalid = false,
     oninput,
+    onblur,
     onkeydown,
     ...rest
   }: {
@@ -16,6 +17,7 @@
     className?: string;
     invalid?: boolean;
     oninput?: (event: Event & { currentTarget: HTMLInputElement }) => void;
+    onblur?: (event: FocusEvent & { currentTarget: HTMLInputElement }) => void;
     onkeydown?: (event: KeyboardEvent) => void;
     [key: string]: unknown;
   } = $props();
@@ -27,6 +29,7 @@
   bind:value
   aria-invalid={invalid || undefined}
   {oninput}
+  {onblur}
   {onkeydown}
   {...rest}
 />

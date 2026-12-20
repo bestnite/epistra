@@ -9,6 +9,7 @@
   import AlertDialog from '$lib/components/ui/AlertDialog.svelte';
   import Badge from '$lib/components/ui/Badge.svelte';
   import Skeleton from '$lib/components/ui/Skeleton.svelte';
+  import HintTip from '$lib/components/ui/HintTip.svelte';
   import { Database, Trash2, RefreshCw, TriangleAlert, Globe, HardDrive } from '@lucide/svelte';
 
   let {
@@ -83,8 +84,10 @@
 <div class="flex flex-col gap-4">
   <!-- Sync interval affected mailboxes preview -->
   <section class="panel">
-    <h2 class="text-sm font-semibold">{t('settings.affectedMailboxes')}</h2>
-    <p class="mt-0.5 text-xs text-muted-foreground">{t('settings.background.intervalPreviewHint')}</p>
+    <h2 class="flex items-center gap-1.5 text-sm font-semibold">
+      {t('settings.affectedMailboxes')}
+      <HintTip text={t('settings.background.intervalPreviewHint')} ariaLabel={t('common.helpLabel', { label: t('settings.affectedMailboxes') })} />
+    </h2>
     {#if mailboxes.length === 0}
       <p class="mt-3 text-xs text-muted-foreground">{t('settings.affectedNone')}</p>
     {:else}
@@ -115,8 +118,10 @@
   <section class="panel">
     <div class="flex flex-wrap items-start justify-between gap-2">
       <div>
-        <h2 class="flex items-center gap-1.5 text-sm font-semibold"><Database class="size-4" aria-hidden="true" /> {t('settings.cache.statsTitle')}</h2>
-        <p class="mt-0.5 text-xs text-muted-foreground">{t('settings.cache.retentionNote')}</p>
+        <h2 class="flex items-center gap-1.5 text-sm font-semibold">
+          <Database class="size-4" aria-hidden="true" /> {t('settings.cache.statsTitle')}
+          <HintTip text={t('settings.cache.retentionNote')} ariaLabel={t('common.helpLabel', { label: t('settings.cache.statsTitle') })} />
+        </h2>
       </div>
       <Button variant="ghost" size="sm" onclick={loadStatus}><RefreshCw class="size-3.5" aria-hidden="true" /> {t('common.refresh')}</Button>
     </div>
@@ -137,7 +142,6 @@
     {/if}
 
     <div class="mt-3 flex flex-wrap items-center gap-2 border-t border-border pt-3">
-      <span class="text-xs text-muted-foreground">{t('settings.cache.clearHint', { target: targetLabel })}</span>
       <div class="ml-auto flex flex-wrap gap-2">
         <Button variant="outline" size="sm" loading={working === 'clear'} disabled={Boolean(working)} onclick={() => { confirmClear = true; }}>
           <Trash2 class="size-3.5" aria-hidden="true" /> {t('settings.cache.clearButton')}

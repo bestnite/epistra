@@ -11,6 +11,7 @@
   import Badge from '$lib/components/ui/Badge.svelte';
   import AlertDialog from '$lib/components/ui/AlertDialog.svelte';
   import Skeleton from '$lib/components/ui/Skeleton.svelte';
+  import HintTip from '$lib/components/ui/HintTip.svelte';
   import {
     Database, Play, CheckCircle2, CircleAlert, LoaderCircle, RefreshCw, TriangleAlert, Info,
     ShieldAlert, Lock, ServerCog
@@ -196,10 +197,10 @@
 
     <section class="panel">
       <div class="flex flex-wrap items-start justify-between gap-2">
-        <div>
-          <h2 class="flex items-center gap-1.5 text-sm font-semibold"><Database class="size-4" aria-hidden="true" /> {t('settings.database.title')}</h2>
-          <p class="mt-0.5 text-xs text-muted-foreground">{t('settings.database.engineFixed', { engine: engine === 'sqlite' ? 'SQLite' : 'PostgreSQL' })}</p>
-        </div>
+        <h2 class="flex items-center gap-1.5 text-sm font-semibold">
+          <Database class="size-4" aria-hidden="true" /> {t('settings.database.title')}
+          <HintTip text={t('settings.database.engineFixed', { engine: engine === 'sqlite' ? 'SQLite' : 'PostgreSQL' })} ariaLabel={t('common.helpLabel', { label: t('settings.database.title') })} />
+        </h2>
         <div class="flex flex-wrap items-center gap-1.5">
           <Badge variant="primary" className="font-mono">{engine === 'sqlite' ? 'SQLite' : 'PostgreSQL'}</Badge>
           {#if workersPaused}<Badge variant="warning">{t('settings.maintenance.workersPaused')}</Badge>{/if}
@@ -217,11 +218,14 @@
       {#if !isPostgres}
         <div class="mt-3 flex flex-col gap-2">
           <h3 class="flex items-center gap-1.5 text-xs font-semibold"><ServerCog class="size-3.5" aria-hidden="true" /> {t('settings.database.sqliteTitle')}</h3>
-          <label class="flex flex-col gap-1">
-            <span class="label-text">{t('settings.database.sqlitePath')}</span>
-            <Input bind:value={sqlitePath} invalid={Boolean(fieldErrors.sqlitePath || fieldErrors.sqlitePath)} placeholder="/var/lib/mail/mail.db" className="font-mono" aria-label={t('settings.database.sqlitePath')} />
-            {#if fieldErrors.sqlitePath}<p class="field-error">{fieldErrors.sqlitePath}</p>{:else}<span class="text-xs text-muted-foreground">{t('settings.database.sqlitePathHint')}</span>{/if}
-          </label>
+          <div class="flex flex-col gap-1">
+            <div class="flex items-center gap-1.5">
+              <label class="label-text" for="database-sqlite-path">{t('settings.database.sqlitePath')}</label>
+              <HintTip text={t('settings.database.sqlitePathHint')} ariaLabel={t('common.helpLabel', { label: t('settings.database.sqlitePath') })} />
+            </div>
+            <Input id="database-sqlite-path" bind:value={sqlitePath} invalid={Boolean(fieldErrors.sqlitePath || fieldErrors.sqlitePath)} placeholder="/var/lib/mail/mail.db" className="font-mono" aria-label={t('settings.database.sqlitePath')} />
+            {#if fieldErrors.sqlitePath}<p class="field-error">{fieldErrors.sqlitePath}</p>{/if}
+          </div>
         </div>
       {:else}
         <div class="mt-3 flex flex-col gap-3">
@@ -250,7 +254,6 @@
             <label class="flex flex-col gap-1">
               <span class="label-text">{t('settings.database.password')}</span>
               <Input type="password" autocomplete="new-password" bind:value={password} placeholder={t('settings.database.passwordKeep')} aria-label={t('settings.database.password')} />
-              <span class="text-xs text-muted-foreground">{t('settings.database.passwordKeep')}</span>
             </label>
             <label class="flex flex-col gap-1">
               <span class="label-text">{t('settings.database.sslMode')}</span>
@@ -263,7 +266,6 @@
                   </select>
                 </div>
               </div>
-              <span class="flex items-center gap-1 text-xs text-muted-foreground"><Lock class="size-3" aria-hidden="true" /> {t('settings.database.tlsOnly')}</span>
               {#if fieldErrors.sslMode}<span class="field-error">{fieldErrors.sslMode}</span>{/if}
             </label>
             <label class="flex flex-col gap-1">
@@ -284,25 +286,21 @@
             </span>
             <Textarea rows={4} bind:value={pgCaCert} invalid={Boolean(fieldErrors.caCert)} placeholder="-----BEGIN CERTIFICATE-----&#10;…&#10;-----END CERTIFICATE-----" className="font-mono text-xs" aria-label={t('settings.database.caCert')} />
             {#if fieldErrors.caCert}<p class="field-error">{fieldErrors.caCert}</p>{/if}
-            <span class="text-xs text-muted-foreground">{t('settings.database.caCert')} · {t('settings.database.tlsOnly')}</span>
           </label>
         </div>
       {/if}
 
       {#if isPostgres}
         <div class="mt-3 rounded-lg border border-warning-border bg-warning-bg/40 p-3">
-          <label class="flex items-start gap-2 text-xs">
+          <div class="flex items-center gap-2 text-xs">
             <Checkbox checked={approvePrivate} onCheckedChange={(v) => { approvePrivate = v; }} ariaLabel={t('settings.database.approvePrivate')} />
-            <span>
-              <span class="block font-medium">{t('settings.database.approvePrivate')}</span>
-              <span class="mt-0.5 block text-xs text-warning-fg">{t('settings.database.approvePrivateHint')}</span>
-            </span>
-          </label>
+            <span class="font-medium">{t('settings.database.approvePrivate')}</span>
+            <HintTip text={t('settings.database.approvePrivateHint')} ariaLabel={t('common.helpLabel', { label: t('settings.database.approvePrivate') })} />
+          </div>
         </div>
       {/if}
 
-      <div class="mt-3 flex flex-wrap items-center gap-2 border-t border-border pt-3">
-        {#if isPostgres}<p class="mr-auto flex items-start gap-1.5 text-xs text-muted-foreground"><Info class="mt-0.5 size-3.5 shrink-0" aria-hidden="true" /><span>{t('settings.database.privateRequired')}</span></p>{/if}
+      <div class="mt-3 flex flex-wrap items-center justify-end gap-2 border-t border-border pt-3">
         <Button variant="outline" loading={testing} disabled={applying} onclick={testDatabase}>
           {#if !testing}<Play class="size-3.5" aria-hidden="true" />{/if}
           {testing ? t('settings.database.testing') : t('settings.database.test')}

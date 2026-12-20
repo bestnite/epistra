@@ -28,10 +28,10 @@
   } = $props();
 
   const widths: Record<string, string> = {
-    sm: 'max-w-[26rem]',
-    md: 'max-w-[34rem]',
-    lg: 'max-w-[46rem]',
-    xl: 'max-w-[62rem]'
+    sm: '[--dialog-width:26rem]',
+    md: '[--dialog-width:34rem]',
+    lg: '[--dialog-width:46rem]',
+    xl: '[--dialog-width:62rem]'
   };
 </script>
 

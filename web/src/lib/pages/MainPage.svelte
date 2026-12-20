@@ -14,6 +14,7 @@
   import Dialog from '$lib/components/ui/Dialog.svelte';
   import ScrollArea from '$lib/components/ui/ScrollArea.svelte';
   import Skeleton from '$lib/components/ui/Skeleton.svelte';
+  import HintTip from '$lib/components/ui/HintTip.svelte';
   import {
     Menu, Pencil, Search, RefreshCw, PanelLeftClose, PanelLeftOpen, Inbox, Mail, MailOpen, Star,
     StarOff, Archive, Trash2, Paperclip, CircleAlert, TriangleAlert, LoaderCircle, X, CheckCircle2,
@@ -916,11 +917,11 @@
                 </Button>
               {/if}
             {:else}
-              <div class="rounded-[var(--radius)] border border-dashed border-border bg-muted/25 p-3 text-center">
-                <p class="text-xs text-muted-foreground">{t('list.searchOlderHint')}</p>
-                <Button variant="secondary" size="sm" className="mt-2" onclick={openOlderSearch}>
+              <div class="flex items-center justify-center gap-1.5 rounded-[var(--radius)] border border-dashed border-border bg-muted/25 p-2">
+                <Button variant="secondary" size="sm" onclick={openOlderSearch}>
                   <FolderSearch class="size-3.5" aria-hidden="true" /> {t('list.searchOlder')}
                 </Button>
+                <HintTip text={t('list.searchOlderHint')} ariaLabel={t('common.helpLabel', { label: t('list.searchOlder') })} />
               </div>
             {/if}
           </div>
