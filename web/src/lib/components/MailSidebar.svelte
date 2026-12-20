@@ -176,7 +176,7 @@
     </nav>
 
     {#if mailboxes.length === 0}
-      <div class="mx-2 mt-1 rounded-[var(--radius)] border border-dashed border-border px-3 py-4 text-center">
+      <div class="mx-2 mt-1 rounded-[var(--radius)] px-3 py-4 text-center">
         <p class="text-[0.875rem] font-medium">{t('sidebar.noMailboxes')}</p>
         <p class="mt-1 text-xs leading-relaxed text-muted-foreground">{t('sidebar.noMailboxesHint')}</p>
         <Button variant="outline" size="sm" className="mt-3" onclick={onsettings}>{t('sidebar.connectMailbox')}</Button>
