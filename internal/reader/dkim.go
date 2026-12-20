@@ -65,13 +65,26 @@ func (s *Service) senderAuthEvidence(ctx context.Context, lm *loadedMessage) boo
 	if lm == nil || lm.parsed == nil || lm.parsed.From == nil || s.cfg.DKIMVerify == nil {
 		return false
 	}
+	if lm.prefetching && lm.partial {
+		// DKIM covers the complete MIME body; a body-only prefetch cannot
+		// provide valid evidence without downloading attachment payloads.
+		return false
+	}
 	fromDomain := domain.DomainOfEmail(lm.parsed.From.Email)
 	if fromDomain == "" {
 		return false
 	}
 	vctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	sigs, err := s.cfg.DKIMVerify(vctx, lm.raw)
+	raw := lm.raw
+	if lm.partial {
+		full, ferr := s.verificationRaw(vctx, lm)
+		if ferr != nil {
+			return false
+		}
+		raw = full
+	}
+	sigs, err := s.cfg.DKIMVerify(vctx, raw)
 	if err != nil {
 		return false
 	}
@@ -98,7 +111,15 @@ func (s *Service) verifyOneClickDKIM(ctx context.Context, lm *loadedMessage) err
 	}
 	vctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	sigs, err := s.cfg.DKIMVerify(vctx, lm.raw)
+	raw := lm.raw
+	if lm.partial {
+		full, ferr := s.verificationRaw(vctx, lm)
+		if ferr != nil {
+			return unsupported("dkim_unverifiable", "anchor message content is unavailable")
+		}
+		raw = full
+	}
+	sigs, err := s.cfg.DKIMVerify(vctx, raw)
 	if err != nil {
 		return unsupported("dkim_unverifiable", "DKIM verification failed")
 	}

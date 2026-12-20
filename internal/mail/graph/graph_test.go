@@ -687,6 +687,9 @@ func TestFetchRawAndUnsupportedAttachment(t *testing.T) {
 			_, _ = w.Write(rawMIME)
 		case "/v1.0/me/messages/missing/$value":
 			jsonReply(404, `{"error":{"code":"ErrorItemNotFound","message":"The specified object was not found in the store."}}`)(w, r)
+		case "/v1.0/me/messages/m1/attachments/a1/$value":
+			w.Header().Set("Content-Type", "application/octet-stream")
+			_, _ = w.Write([]byte("abc"))
 		default:
 			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
 			http.NotFound(w, r)
@@ -703,8 +706,8 @@ func TestFetchRawAndUnsupportedAttachment(t *testing.T) {
 	if _, err := p.FetchRaw(context.Background(), "missing"); !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("missing FetchRaw error = %v, want ErrNotFound", err)
 	}
-	if _, _, err := p.FetchAttachment(context.Background(), "m1", "p1"); !errors.Is(err, domain.ErrUnsupported) {
-		t.Fatalf("FetchAttachment error = %v, want ErrUnsupported", err)
+	if data, _, err := p.FetchAttachment(context.Background(), "m1", "a1"); err != nil || string(data) != "abc" {
+		t.Fatalf("FetchAttachment = %q, %v", data, err)
 	}
 	reqs := srv.requests()
 	assertGraphHeaders(t, reqs)

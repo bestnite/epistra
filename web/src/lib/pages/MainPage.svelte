@@ -5,6 +5,7 @@
   import { app, saveScroll, readScroll } from '$lib/state.svelte';
   import { router } from '$lib/router.svelte';
   import { announceSyncStarted, onSyncStarted } from '$lib/sync-bus';
+  import { onLiveEvent } from '$lib/live';
   import { cn, formatDate, formatMessageDate } from '$lib/utils';
   import { clock } from '$lib/clock.svelte';
   import MailSidebar from '$lib/components/MailSidebar.svelte';
@@ -90,6 +91,7 @@
   let restorePending: number | null = null;
   let prevSelected: string | null = null;
   let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+  let liveTimer: ReturnType<typeof setTimeout> | null = null;
   let refreshDisposed = false;
   let mediaQuery: MediaQueryList | null = null;
   let noticeDismissed = $state(false);
@@ -284,6 +286,19 @@
         if (!refreshDisposed) scheduleRefresh();
       });
     });
+    const stopLiveEvents = onLiveEvent((ev) => {
+      if (refreshDisposed || ev.kind !== 'mailbox-changed') return;
+      const reason = String(ev.reason || '');
+      if (!['push', 'sync-finished'].includes(reason)) return;
+      if (liveTimer) clearTimeout(liveTimer);
+      liveTimer = setTimeout(async () => {
+        liveTimer = null;
+        if (refreshDisposed || document.hidden) return;
+        await loadMailboxesAndStatus(false);
+        if (refreshDisposed || needsSyncPolling()) return;
+        await loadMessages(true, false, false);
+      }, 350);
+    });
 
     const onKey = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
@@ -320,7 +335,10 @@
       document.removeEventListener('visibilitychange', onVis);
       window.removeEventListener('keydown', onKey);
       stopSyncEvents();
+      stopLiveEvents();
       refreshDisposed = true;
+      if (liveTimer) clearTimeout(liveTimer);
+      liveTimer = null;
       if (refreshTimer) clearTimeout(refreshTimer);
       refreshTimer = null;
     };

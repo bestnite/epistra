@@ -167,6 +167,8 @@ func buildRegistry() []Definition {
 		stringDef(KeyTimeZone, "appearance", "", globalMailboxScopes(), nil),
 
 		intDef(KeySyncInterval, "sync", 5, 1, 1440, "minutes", globalMailboxScopes()),
+		boolDef(KeyPrefetchNewBodies, "sync", true, globalMailboxScopes()),
+		boolDef(KeyArchiveOnAdd, "sync", true, globalMailboxScopes()),
 		scanOverlap,
 		reconcile,
 		intDef(KeyRetentionDays, "cache", 30, 1, 365, "days", globalMailboxScopes()),

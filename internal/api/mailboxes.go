@@ -554,6 +554,9 @@ func (s *Server) handleMailboxDelete(ctx context.Context, in *mailboxDeleteInput
 				map[string]any{"unresolvedAttempts": unresolved, "draftCount": draftCount})
 		}
 	}
+	if core.Realtime != nil {
+		core.Realtime.RemoveMailbox(ctx, mailboxID)
+	}
 
 	var storageKeys []string
 	if err := core.Store.InTx(ctx, func(st domain.Store) error {
@@ -638,6 +641,9 @@ func (s *Server) handleMailboxDelete(ctx context.Context, in *mailboxDeleteInput
 	// never a live row pointing at a deleted file.
 	if core.Sync != nil {
 		_ = core.Sync.OnMailboxRemoved(ctx, mailboxID)
+	}
+	if core.Offline != nil {
+		core.Offline.OnMailboxRemoved(ctx, mailboxID)
 	}
 	if core.Reader != nil {
 		_, _ = core.Reader.ClearContentCache(ctx, mailboxID)

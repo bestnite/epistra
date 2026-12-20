@@ -17,6 +17,8 @@ const (
 	KeySyncInterval      = "sync.intervalMinutes"
 	KeyScanOverlap       = "sync.scanOverlapMinutes"
 	KeyReconcileEvery    = "sync.reconcileIntervalMinutes"
+	KeyPrefetchNewBodies = "sync.prefetchNewBodies"
+	KeyArchiveOnAdd      = "sync.archiveOnAdd"
 	KeyRetentionDays     = "cache.retentionDays"
 	KeyReadingMode       = "reading.mode"
 	KeyMarkReadDelay     = "reading.markReadDelaySeconds"

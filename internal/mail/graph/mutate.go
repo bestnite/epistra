@@ -84,9 +84,3 @@ func (p *Provider) FetchRaw(ctx context.Context, providerID string) ([]byte, err
 	}
 	return body, nil
 }
-
-// FetchAttachment is unsupported at the API level; readers extract MIME parts
-// from FetchRaw bytes with the shared parser.
-func (p *Provider) FetchAttachment(ctx context.Context, providerID, partID string) ([]byte, string, error) {
-	return nil, "", fmt.Errorf("%w: graph attachments are extracted from the raw message", domain.ErrUnsupported)
-}

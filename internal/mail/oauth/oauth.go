@@ -35,7 +35,7 @@ const (
 	defaultGmailAPIBase  = "https://gmail.googleapis.com/gmail/v1"
 	defaultGraphAPIBase  = "https://graph.microsoft.com/v1.0"
 
-	gmailScope = "openid email https://www.googleapis.com/auth/gmail.modify"
+	gmailScope = "openid email https://www.googleapis.com/auth/gmail.modify https://mail.google.com/"
 	graphScope = "offline_access User.Read Mail.ReadWrite Mail.Send"
 
 	stateLifetime      = 10 * time.Minute

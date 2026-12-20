@@ -207,6 +207,8 @@ func runtimeGateExcluded(r *http.Request) bool {
 	}
 	path := r.URL.Path
 	switch r.Method {
+	case http.MethodGet:
+		return path == "/api/events"
 	case http.MethodPost:
 		switch path {
 		case "/api/database/apply", "/api/recovery/apply", "/api/security/master-key/rotate",

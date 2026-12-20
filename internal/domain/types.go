@@ -462,15 +462,17 @@ type NotifyLink struct {
 
 // CacheStats is shown in status and maintenance views.
 type CacheStats struct {
-	Messages         int64 `json:"messages"`
-	MessageBytes     int64 `json:"messageBytes"`
-	MessageBodies    int64 `json:"messageBodies"`
-	MessageBodyBytes int64 `json:"messageBodyBytes"`
-	Mailboxes        int64 `json:"mailboxes"`
-	Drafts           int64 `json:"drafts"`
-	Uploads          int64 `json:"uploads"`
-	UploadBytes      int64 `json:"uploadBytes"`
-	PendingJobs      int64 `json:"pendingJobs"`
-	FailedJobs       int64 `json:"failedJobs"`
-	UnresolvedAug    int64 `json:"unresolvedAttempts"`
+	Messages          int64 `json:"messages"`
+	MessageBytes      int64 `json:"messageBytes"`
+	MessageBodies     int64 `json:"messageBodies"`
+	MessageBodyBytes  int64 `json:"messageBodyBytes"`
+	MessageImages     int64 `json:"messageImages"`
+	MessageImageBytes int64 `json:"messageImageBytes"`
+	Mailboxes         int64 `json:"mailboxes"`
+	Drafts            int64 `json:"drafts"`
+	Uploads           int64 `json:"uploads"`
+	UploadBytes       int64 `json:"uploadBytes"`
+	PendingJobs       int64 `json:"pendingJobs"`
+	FailedJobs        int64 `json:"failedJobs"`
+	UnresolvedAug     int64 `json:"unresolvedAttempts"`
 }

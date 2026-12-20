@@ -185,3 +185,53 @@ type Provider interface {
 	Send(ctx context.Context, msg OutgoingMessage) (SendResult, error)
 	Close() error
 }
+
+// AttachmentInfo describes a provider attachment without fetching its bytes.
+// Ref is a provider-opaque retrieval identifier; it must never be exposed to
+// clients directly.
+type AttachmentInfo struct {
+	Ref         string `json:"ref"`
+	Filename    string `json:"filename"`
+	ContentType string `json:"contentType"`
+	Size        int64  `json:"size"`
+	Inline      bool   `json:"inline"`
+}
+
+// BodyContent is the result of a body-only fetch. Raw is either the complete
+// original RFC 5322 message (Complete=true) or a reduced MIME message that
+// carries the display headers and body parts only (Complete=false). In the
+// reduced form attachment bytes are omitted and Attachments carries their
+// metadata for on-demand retrieval.
+type BodyContent struct {
+	Raw         []byte
+	Attachments []AttachmentInfo
+	Complete    bool
+}
+
+// BodyFetcher is an optional provider capability that fetches display content
+// without downloading ordinary attachment payloads.
+type BodyFetcher interface {
+	FetchBody(ctx context.Context, providerID string) (BodyContent, error)
+}
+
+// InboxWatcher is an optional provider capability that watches INBOX for
+// server-side changes. notify is invoked when a change may have arrived; it
+// must not block. WatchInbox blocks until ctx is canceled or the connection
+// fails permanently, and returns a domain sentinel where possible.
+type InboxWatcher interface {
+	WatchInbox(ctx context.Context, notify func()) error
+}
+
+// PushSubscription is one provider push subscription.
+type PushSubscription struct {
+	ID         string
+	Expiration time.Time
+}
+
+// PushSubscriptionManager is implemented by providers that support webhook
+// subscriptions (currently Microsoft Graph).
+type PushSubscriptionManager interface {
+	CreateInboxSubscription(ctx context.Context, notificationURL, lifecycleURL, clientState string, expiration time.Time) (PushSubscription, error)
+	RenewSubscription(ctx context.Context, id string, expiration time.Time) (time.Time, error)
+	DeleteSubscription(ctx context.Context, id string) error
+}

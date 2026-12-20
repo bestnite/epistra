@@ -469,9 +469,13 @@ func (r *messageRepo) PruneMessages(ctx context.Context, mailboxID string, cutof
 	var res sql.Result
 	var err error
 	if mailboxID == "" {
-		res, err = r.s.exec(ctx, `DELETE FROM messages WHERE received_ms < ?`, cutoffMS)
+		res, err = r.s.exec(ctx, `DELETE FROM messages WHERE received_ms < ?
+			AND NOT EXISTS (SELECT 1 FROM content_jobs cj
+				WHERE cj.message_id = messages.id AND cj.source = 'archive')`, cutoffMS)
 	} else {
-		res, err = r.s.exec(ctx, `DELETE FROM messages WHERE mailbox_id = ? AND received_ms < ?`, mailboxID, cutoffMS)
+		res, err = r.s.exec(ctx, `DELETE FROM messages WHERE mailbox_id = ? AND received_ms < ?
+			AND NOT EXISTS (SELECT 1 FROM content_jobs cj
+				WHERE cj.message_id = messages.id AND cj.source = 'archive')`, mailboxID, cutoffMS)
 	}
 	if err != nil {
 		return 0, err

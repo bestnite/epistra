@@ -41,17 +41,32 @@ type ContentCacheStats struct {
 }
 
 type contentFileHeader struct {
-	Capabilities domain.CapabilitySet `json:"capabilities"`
-	CapsOK       bool                 `json:"capsOk"`
-	RawSHA256    string               `json:"rawSha256"`
-	RawSize      int64                `json:"rawSize"`
-	SavedAt      int64                `json:"savedAt"`
+	Capabilities domain.CapabilitySet  `json:"capabilities"`
+	CapsOK       bool                  `json:"capsOk"`
+	RawSHA256    string                `json:"rawSha256"`
+	RawSize      int64                 `json:"rawSize"`
+	SavedAt      int64                 `json:"savedAt"`
+	Partial      bool                  `json:"partial,omitempty"`
+	Attachments  []persistedAttachment `json:"attachments,omitempty"`
 }
 
 type persistedContent struct {
 	raw          []byte
 	capabilities domain.CapabilitySet
 	capsOK       bool
+	partial      bool
+	attachments  []persistedAttachment
+}
+
+// persistedAttachment is the provider metadata retained for an attachment
+// whose bytes were not fetched with the body.
+type persistedAttachment struct {
+	PartID      string `json:"partId"`
+	Ref         string `json:"ref"`
+	Filename    string `json:"filename,omitempty"`
+	ContentType string `json:"contentType,omitempty"`
+	Size        int64  `json:"size,omitempty"`
+	Inline      bool   `json:"inline,omitempty"`
 }
 
 // contentFileCache persists immutable provider-derived message bytes in the
@@ -99,6 +114,8 @@ func (c *contentFileCache) persist(ctx context.Context, mailboxID, messageID, pr
 		RawSHA256:    sha256Hex(content.raw),
 		RawSize:      int64(len(content.raw)),
 		SavedAt:      now.UnixMilli(),
+		Partial:      content.partial,
+		Attachments:  content.extraAttachments,
 	})
 	if err != nil {
 		return err
@@ -187,6 +204,8 @@ func (c *contentFileCache) load(ctx context.Context, key string, maxRawBytes int
 		raw:          raw,
 		capabilities: header.Capabilities,
 		capsOK:       header.CapsOK,
+		partial:      header.Partial,
+		attachments:  header.Attachments,
 	}, nil
 }
 

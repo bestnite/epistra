@@ -1479,20 +1479,25 @@ hr{border:0;border-top:1px solid ${border};margin:1em 0;}
     frameHeight = Math.min(Math.max(h + 6, 160), 30000);
   }
 
-  async function fetchRemoteImage(rawUrl: string): Promise<string> {
-    if (!/^https:\/\//i.test(rawUrl)) throw new Error('https_required');
-    const res = await fetch(rawUrl, {
-      credentials: 'omit',
-      referrerPolicy: 'no-referrer',
-      redirect: 'error',
-      mode: 'cors'
-    });
-    if (!res.ok) throw new Error(`http_${res.status}`);
-    const ct = (res.headers.get('content-type') || '').split(';')[0].trim().toLowerCase().replace('image/jpg', 'image/jpeg');
+  async function fetchRemoteImage(rawUrl: string, imageId?: string | number, cached?: boolean): Promise<string> {
+    let blob: Blob;
+    if (cached && imageId !== undefined && detail) {
+      blob = await api.messages.remoteImage(detail.message.id, imageId);
+    } else {
+      if (!/^https:\/\//i.test(rawUrl)) throw new Error('https_required');
+      const res = await fetch(rawUrl, {
+        credentials: 'omit',
+        referrerPolicy: 'no-referrer',
+        redirect: 'error',
+        mode: 'cors'
+      });
+      if (!res.ok) throw new Error(`http_${res.status}`);
+      blob = await res.blob();
+    }
+    const ct = (blob.type || '').split(';')[0].trim().toLowerCase().replace('image/jpg', 'image/jpeg');
     if (!['image/png', 'image/jpeg', 'image/gif', 'image/webp'].includes(ct)) {
       throw new Error('content_type');
     }
-    const blob = await res.blob();
     const url = URL.createObjectURL(blob);
     frameBlobUrls.push(url);
     return url;
@@ -1566,7 +1571,7 @@ hr{border:0;border-top:1px solid ${border};margin:1em 0;}
         const loadingId = imageId;
         void (async () => {
           try {
-            const blobUrl = await fetchRemoteImage(remote.url!);
+            const blobUrl = await fetchRemoteImage(remote.url!, remote.id, remote.cached);
             if (frame !== iframe || !iframe.isConnected) {
               try { URL.revokeObjectURL(blobUrl); } catch { /* ignore */ }
               return;

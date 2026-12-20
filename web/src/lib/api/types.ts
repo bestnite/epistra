@@ -252,6 +252,7 @@ export interface RemoteImage {
   url?: string;
   blocked: boolean;
   reason?: string;
+  cached?: boolean;
 }
 
 export interface ViewerLink {
@@ -678,6 +679,8 @@ export interface CacheStats {
   messageBytes: number;
   messageBodies: number;
   messageBodyBytes: number;
+  messageImages?: number;
+  messageImageBytes?: number;
   mailboxes: number;
   drafts: number;
   uploads: number;
@@ -709,6 +712,32 @@ export interface StatusMailbox {
   initialSync?: boolean;
   running?: boolean;
   progress?: SyncProgress;
+  archive?: ArchiveProgress;
+  realtime?: { state?: string; lastError?: string };
+}
+
+export interface ArchiveProgress {
+  status: 'enumerating' | 'running' | 'paused' | 'done' | 'failed' | string;
+  enumerationDone?: boolean;
+  total: number;
+  processed: number;
+  failed: number;
+  pending: number;
+  bytes: number;
+  lastError?: string;
+  startedAt?: string;
+  updatedAt?: string;
+  finishedAt?: string;
+  folders?: Array<{
+    folderId?: string;
+    name?: string;
+    total: number;
+    processed: number;
+    failed: number;
+    pending: number;
+    bytes: number;
+  }>;
+  failures?: Array<{ messageId: string; folderId?: string; error: string }>;
 }
 
 export interface StatusResponse {

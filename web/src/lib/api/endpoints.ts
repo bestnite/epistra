@@ -153,6 +153,12 @@ export const api = {
     reconnect: (id: string) => POST<{ authorizeUrl?: string; ok?: boolean }>(`/api/mailboxes/${enc(id)}/reconnect`),
     clearCache: (id: string) => POST<{ cleared?: number; ok?: boolean }>(`/api/mailboxes/${enc(id)}/clear-cache`),
     refresh: (id: string) => POST<{ started: boolean; coalesced?: boolean; skipped?: boolean; reason?: string }>(`/api/mailboxes/${enc(id)}/refresh`),
+    archiveStart: (id: string) =>
+      POST<{ progress?: import('./types').ArchiveProgress | null }>(`/api/mailboxes/${enc(id)}/archive/start`),
+    archivePause: (id: string) =>
+      POST<{ progress?: import('./types').ArchiveProgress | null }>(`/api/mailboxes/${enc(id)}/archive/pause`),
+    archiveResume: (id: string) =>
+      POST<{ progress?: import('./types').ArchiveProgress | null }>(`/api/mailboxes/${enc(id)}/archive/resume`),
     sync: (id: string) => GET<{ mailboxId: string; states: import('./types').SyncState[]; paused: boolean; possibleGap: boolean; progress?: import('./types').SyncProgress }>(`/api/mailboxes/${enc(id)}/sync`),
     folders: (id: string) => GET<{ folders: Folder[]; countsKnown: boolean }>(`/api/mailboxes/${enc(id)}/folders`),
     folderOlder: (id: string, folderId: string, pageToken?: string, limit?: number) =>
@@ -177,6 +183,8 @@ export const api = {
     }) => POST<{ results: import('./types').MutationResult[] }>('/api/messages/mutate', input),
     eml: (id: string) => apiFetchBlob(`/api/messages/${enc(id)}/eml`),
     attachment: (id: string, partId: string) => apiFetchBlob(`/api/messages/${enc(id)}/attachments/${enc(partId)}`),
+    remoteImage: (id: string, imageId: string | number) =>
+      apiFetchBlob(`/api/messages/${enc(id)}/remote-images/${enc(String(imageId))}`),
     remoteGrant: (
       id: string,
       target:

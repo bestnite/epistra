@@ -708,6 +708,57 @@ export interface paths {
         patch: operations["mailboxes-patch"];
         trace?: never;
     };
+    "/api/mailboxes/{id}/archive/pause": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Pause the historical archive */
+        post: operations["mailbox-archive-pause"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/mailboxes/{id}/archive/resume": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Resume the historical archive */
+        post: operations["mailbox-archive-resume"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/mailboxes/{id}/archive/start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Start downloading all historical message bodies and allowed images */
+        post: operations["mailbox-archive-start"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/mailboxes/{id}/clear-cache": {
         parameters: {
             query?: never;
@@ -1831,6 +1882,51 @@ export interface components {
             /** Format: date-time */
             updatedAt?: string;
         };
+        ArchiveActionOutputBody: {
+            progress?: components["schemas"]["ArchiveProgress"];
+        };
+        ArchiveFailure: {
+            error: string;
+            folderId?: string;
+            messageId: string;
+        };
+        ArchiveFolderProgress: {
+            /** Format: int64 */
+            bytes: number;
+            /** Format: int64 */
+            failed: number;
+            folderId?: string;
+            name?: string;
+            /** Format: int64 */
+            pending: number;
+            /** Format: int64 */
+            processed: number;
+            /** Format: int64 */
+            total: number;
+        };
+        ArchiveProgress: {
+            /** Format: int64 */
+            bytes: number;
+            enumerationDone: boolean;
+            /** Format: int64 */
+            failed: number;
+            failures?: components["schemas"]["ArchiveFailure"][] | null;
+            /** Format: date-time */
+            finishedAt?: string;
+            folders?: components["schemas"]["ArchiveFolderProgress"][] | null;
+            lastError?: string;
+            /** Format: int64 */
+            pending: number;
+            /** Format: int64 */
+            processed: number;
+            /** Format: date-time */
+            startedAt?: string;
+            status: string;
+            /** Format: int64 */
+            total: number;
+            /** Format: date-time */
+            updatedAt?: string;
+        };
         Attachment: {
             contentType: string;
             filename: string;
@@ -1857,6 +1953,10 @@ export interface components {
             messageBodyBytes: number;
             /** Format: int64 */
             messageBytes: number;
+            /** Format: int64 */
+            messageImageBytes: number;
+            /** Format: int64 */
+            messageImages: number;
             /** Format: int64 */
             messages: number;
             /** Format: int64 */
@@ -2962,6 +3062,7 @@ export interface components {
         RemoteImage: {
             alt?: string;
             blocked: boolean;
+            cached?: boolean;
             /** Format: int64 */
             id: number;
             origin: string;
@@ -3231,6 +3332,7 @@ export interface components {
             message?: string;
         };
         StatusMailbox: {
+            archive?: components["schemas"]["ArchiveProgress"];
             email: string;
             gapNote?: string;
             id: string;
@@ -3246,6 +3348,7 @@ export interface components {
             possibleGap?: boolean;
             progress?: components["schemas"]["SyncProgress"];
             provider: string;
+            realtime?: components["schemas"]["StatusRealtime"];
             running: boolean;
             state: string;
         };
@@ -3254,6 +3357,10 @@ export interface components {
             failedJobs: number;
             /** Format: int64 */
             pendingJobs: number;
+        };
+        StatusRealtime: {
+            lastError?: string;
+            state?: string;
         };
         StatusResponse: {
             cache: components["schemas"]["CacheStats"];
@@ -7480,6 +7587,273 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    "mailbox-archive-pause": {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-CSRF-Token"?: string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: {
+                mail_session?: string;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ArchiveActionOutputBody"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    "mailbox-archive-resume": {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-CSRF-Token"?: string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: {
+                mail_session?: string;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ArchiveActionOutputBody"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    "mailbox-archive-start": {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-CSRF-Token"?: string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: {
+                mail_session?: string;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ArchiveActionOutputBody"];
                 };
             };
             /** @description Unauthorized */

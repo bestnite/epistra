@@ -19,20 +19,27 @@ type statusDatabase struct {
 }
 
 type statusMailbox struct {
-	ID            string               `json:"id"`
-	Name          string               `json:"name"`
-	Provider      string               `json:"provider"`
-	Email         string               `json:"email"`
-	State         string               `json:"state"`
-	LastSuccessAt *time.Time           `json:"lastSuccessAt,omitempty"`
-	LastAttemptAt *time.Time           `json:"lastAttemptAt,omitempty"`
-	NextRunAt     *time.Time           `json:"nextRunAt,omitempty"`
-	LastError     string               `json:"lastError,omitempty"`
-	PossibleGap   bool                 `json:"possibleGap,omitempty"`
-	GapNote       string               `json:"gapNote,omitempty"`
-	InitialSync   bool                 `json:"initialSync"`
-	Running       bool                 `json:"running"`
-	Progress      *domain.SyncProgress `json:"progress,omitempty"`
+	ID            string                  `json:"id"`
+	Name          string                  `json:"name"`
+	Provider      string                  `json:"provider"`
+	Email         string                  `json:"email"`
+	State         string                  `json:"state"`
+	LastSuccessAt *time.Time              `json:"lastSuccessAt,omitempty"`
+	LastAttemptAt *time.Time              `json:"lastAttemptAt,omitempty"`
+	NextRunAt     *time.Time              `json:"nextRunAt,omitempty"`
+	LastError     string                  `json:"lastError,omitempty"`
+	PossibleGap   bool                    `json:"possibleGap,omitempty"`
+	GapNote       string                  `json:"gapNote,omitempty"`
+	InitialSync   bool                    `json:"initialSync"`
+	Running       bool                    `json:"running"`
+	Progress      *domain.SyncProgress    `json:"progress,omitempty"`
+	Archive       *domain.ArchiveProgress `json:"archive,omitempty"`
+	Realtime      *statusRealtime         `json:"realtime,omitempty"`
+}
+
+type statusRealtime struct {
+	State     string `json:"state,omitempty"`
+	LastError string `json:"lastError,omitempty"`
 }
 
 // apiStatusSyncStateView is the sanitized checkpoint view exposed by the API. Provider
@@ -210,6 +217,17 @@ func (s *Server) handleStatus(ctx context.Context, in *struct {
 			}
 		}
 		view.InitialSync = inboxState == nil || !inboxState.BaselineDone
+		if core.Offline != nil {
+			if archive, aerr := core.Offline.Progress(ctx, mb.ID); aerr == nil {
+				view.Archive = archive
+			}
+		}
+		if core.Realtime != nil {
+			state, lastErr := core.Realtime.Status(mb.ID)
+			if state != "" {
+				view.Realtime = &statusRealtime{State: state, LastError: lastErr}
+			}
+		}
 		resp.Mailboxes = append(resp.Mailboxes, view)
 	}
 
@@ -224,6 +242,10 @@ func (s *Server) handleStatus(ctx context.Context, in *struct {
 		}
 		stats.MessageBodies = bodyStats.Messages
 		stats.MessageBodyBytes = bodyStats.Bytes
+		if imageStats, ierr := core.Reader.ImageCacheStats(ctx); ierr == nil {
+			stats.MessageImages = imageStats.Messages
+			stats.MessageImageBytes = imageStats.Bytes
+		}
 	}
 	resp.Cache = stats
 	resp.Notifications = statusNotifications{

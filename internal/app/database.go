@@ -643,7 +643,7 @@ var knownAppTables = map[string]bool{
 	"settings": true, "drafts": true, "uploads": true, "send_attempts": true,
 	"destinations": true, "rules": true, "notification_jobs": true, "notify_links": true,
 	"sessions": true, "oauth_states": true, "unsubscribe_attempts": true,
-	"receipts": true, "schema_migrations": true,
+	"receipts": true, "content_jobs": true, "schema_migrations": true,
 }
 
 var knownDataTables = []string{
@@ -651,6 +651,7 @@ var knownDataTables = []string{
 	"sync_states", "arrivals", "settings", "drafts", "uploads", "send_attempts",
 	"destinations", "rules", "notification_jobs", "notify_links", "sessions",
 	"oauth_states", "unsubscribe_attempts", "receipts",
+	"content_jobs",
 }
 
 type dbInspection struct {

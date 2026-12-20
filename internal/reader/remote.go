@@ -256,6 +256,7 @@ func (s *Service) evaluateRemote(ctx context.Context, lm *loadedMessage, images 
 			Blocked: !allowed,
 			Reason:  strings.Join(reasons, ","),
 			Alt:     img.Alt,
+			Cached:  allowed && s.hasCachedImage(lm, img.ID),
 		})
 		if !allowed {
 			rv.Blocked = true

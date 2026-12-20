@@ -3,6 +3,7 @@ package reader
 import (
 	"context"
 	"errors"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
@@ -28,6 +29,9 @@ type Service struct {
 	inlineLimits    sanitizeLimits
 	contentCache    *contentCache
 	contentFiles    *contentFileCache
+	imageFiles      ContentFileStore
+	imageClient     *http.Client
+	imageMaxBytes   int64
 
 	mu               sync.Mutex
 	actions          map[string]*confirmAction
@@ -53,6 +57,7 @@ func NewService(cfg Config) *Service {
 		keyGates:         map[string]chan struct{}{},
 		rejectedUntilSeq: map[string]uint64{},
 		contentCache:     newContentCache(),
+		imageMaxBytes:    5 << 20,
 	}
 	if cfg.Now != nil {
 		s.now = cfg.Now
@@ -90,6 +95,11 @@ func NewService(cfg Config) *Service {
 	if cfg.CacheFiles != nil {
 		s.contentFiles = newContentFileCache(cfg.CacheFiles)
 	}
+	s.imageFiles = cfg.ImageFiles
+	s.imageClient = cfg.ImageClient
+	if cfg.ImageMaxBytes > 0 {
+		s.imageMaxBytes = cfg.ImageMaxBytes
+	}
 	return s
 }
 
@@ -115,21 +125,24 @@ type confirmAction struct {
 // loadedMessage is the per-call fetched and parsed message plus derived
 // metadata and provider capabilities. Nothing here is persisted.
 type loadedMessage struct {
-	messageID    string
-	mailboxID    string
-	providerID   string
-	mailbox      *domain.Mailbox
-	meta         domain.MessageMeta
-	cached       bool
-	raw          []byte
-	parsed       *mimeparse.Parsed
-	capabilities domain.CapabilitySet
-	capsOK       bool
-	junk         bool
-	phishing     bool
-	san          *sanitizedMessage
-	plainText    string
-	attachments  []Attachment
+	messageID      string
+	mailboxID      string
+	providerID     string
+	mailbox        *domain.Mailbox
+	meta           domain.MessageMeta
+	cached         bool
+	raw            []byte
+	parsed         *mimeparse.Parsed
+	capabilities   domain.CapabilitySet
+	capsOK         bool
+	junk           bool
+	phishing       bool
+	san            *sanitizedMessage
+	plainText      string
+	attachments    []Attachment
+	partial        bool
+	attachmentRefs map[string]string
+	prefetching    bool
 }
 
 func unavailable(msg string) error {
@@ -200,6 +213,8 @@ func (s *Service) loadMessageWithOptions(ctx context.Context, messageID string, 
 	lm.san = content.san
 	lm.plainText = content.plainText
 	lm.attachments = content.attachments
+	lm.partial = content.partial
+	lm.attachmentRefs = content.attachmentRefs
 
 	if !lm.cached {
 		// Derived metadata for search-opened old results is never cached and
@@ -283,7 +298,7 @@ func (s *Service) loadMessageContent(ctx context.Context, lm *loadedMessage, fal
 				return nil, perr
 			}
 			if persisted != nil {
-				content, berr := s.buildMessageContent(lm.mailboxID, lm.providerID, persisted.raw, persisted.capabilities, persisted.capsOK, fallback)
+				content, berr := s.buildStoredContent(lm.mailboxID, lm.providerID, persisted, fallback)
 				if berr == nil {
 					s.contentCache.put(key, content, s.now())
 					return content, nil
@@ -308,16 +323,37 @@ func (s *Service) fetchMessageContent(ctx context.Context, mb *domain.Mailbox, p
 	if err != nil || prov == nil {
 		return nil, unavailable("mail provider unavailable")
 	}
-	raw, ferr := prov.FetchRaw(ctx, providerID)
 	caps, cerr := prov.Capabilities(ctx)
+	var bc domain.BodyContent
+	var ferr error
+	if bf, ok := prov.(domain.BodyFetcher); ok {
+		bc, ferr = bf.FetchBody(ctx, providerID)
+		if ferr != nil && errors.Is(ferr, domain.ErrUnsupported) {
+			bc = domain.BodyContent{}
+			bc.Raw, ferr = prov.FetchRaw(ctx, providerID)
+			bc.Complete = true
+		}
+	} else {
+		bc.Raw, ferr = prov.FetchRaw(ctx, providerID)
+		bc.Complete = true
+	}
 	_ = prov.Close()
 	if ferr != nil {
 		if errors.Is(ferr, domain.ErrNotFound) {
 			return nil, domain.Errorf(domain.ErrNotFound, "message not found")
 		}
+		if errors.Is(ferr, domain.ErrTooLarge) {
+			return nil, domain.Errorf(domain.ErrTooLarge, "message exceeds size limit")
+		}
+		if errors.Is(ferr, domain.ErrInvalid) {
+			return nil, domain.Errorf(domain.ErrInvalid, "message cannot be parsed")
+		}
+		if errors.Is(ferr, domain.ErrUnauthorized) {
+			return nil, domain.Errorf(domain.ErrUnauthorized, "provider authorization failed")
+		}
 		return nil, unavailable("message fetch failed")
 	}
-	if int64(len(raw)) > s.maxRawBytes {
+	if int64(len(bc.Raw)) > s.maxRawBytes {
 		return nil, domain.Errorf(domain.ErrTooLarge, "message exceeds size limit")
 	}
 	capsOK := cerr == nil
@@ -327,10 +363,59 @@ func (s *Service) fetchMessageContent(ctx context.Context, mb *domain.Mailbox, p
 			caps.OneClickReason = "capability_unavailable"
 		}
 	}
-	return s.buildMessageContent(mb.ID, providerID, raw, caps, capsOK, fallback)
+	return s.buildBodyContent(mb.ID, providerID, bc, caps, capsOK, fallback)
+}
+
+// verificationRaw fetches the complete original message on demand for an
+// operation that cryptographically covers attachment bytes (DKIM). It is
+// never used by background body prefetch.
+func (s *Service) verificationRaw(ctx context.Context, lm *loadedMessage) ([]byte, error) {
+	if lm == nil || s.cfg.Providers == nil {
+		return nil, unavailable("mail provider unavailable")
+	}
+	if !lm.partial {
+		return lm.raw, nil
+	}
+	prov, err := s.cfg.Providers.ForMailbox(ctx, lm.mailbox)
+	if err != nil || prov == nil {
+		return nil, unavailable("mail provider unavailable")
+	}
+	raw, ferr := prov.FetchRaw(ctx, lm.providerID)
+	_ = prov.Close()
+	if ferr != nil {
+		return nil, unavailable("message fetch failed")
+	}
+	if int64(len(raw)) > s.maxRawBytes {
+		return nil, domain.Errorf(domain.ErrTooLarge, "message exceeds size limit")
+	}
+	return raw, nil
 }
 
 func (s *Service) buildMessageContent(mailboxID, providerID string, raw []byte, caps domain.CapabilitySet, capsOK bool, fallback time.Time) (*messageContent, error) {
+	return s.buildContentRaw(mailboxID, providerID, raw, nil, false, caps, capsOK, fallback)
+}
+
+func (s *Service) buildBodyContent(mailboxID, providerID string, bc domain.BodyContent, caps domain.CapabilitySet, capsOK bool, fallback time.Time) (*messageContent, error) {
+	if bc.Complete {
+		return s.buildContentRaw(mailboxID, providerID, bc.Raw, nil, false, caps, capsOK, fallback)
+	}
+	return s.buildContentRaw(mailboxID, providerID, bc.Raw, bc.Attachments, true, caps, capsOK, fallback)
+}
+
+func (s *Service) buildStoredContent(mailboxID, providerID string, persisted *persistedContent, fallback time.Time) (*messageContent, error) {
+	infos := make([]domain.AttachmentInfo, 0, len(persisted.attachments))
+	for _, att := range persisted.attachments {
+		infos = append(infos, domain.AttachmentInfo{
+			Ref: att.Ref, Filename: att.Filename, ContentType: att.ContentType,
+			Size: att.Size, Inline: att.Inline,
+		})
+	}
+	// Persisted PartIDs are preserved by mapping them through a synthetic
+	// index. buildContentRaw always assigns c1.. in the same order.
+	return s.buildContentRaw(mailboxID, providerID, persisted.raw, infos, persisted.partial, persisted.capabilities, persisted.capsOK, fallback)
+}
+
+func (s *Service) buildContentRaw(mailboxID, providerID string, raw []byte, omitted []domain.AttachmentInfo, partial bool, caps domain.CapabilitySet, capsOK bool, fallback time.Time) (*messageContent, error) {
 	opts := mimeparse.DefaultOptions()
 	opts.MaxRawBytes = s.maxRawBytes
 	parsed, perr := mimeparse.ParseWithOptions(raw, fallback, opts)
@@ -358,6 +443,10 @@ func (s *Service) buildMessageContent(mailboxID, providerID string, raw []byte, 
 		san:          san,
 		plainText:    plainText,
 		attachments:  buildAttachments(parsed),
+		partial:      partial,
+	}
+	if partial {
+		content.attachments, content.extraAttachments, content.attachmentRefs = mergeOmittedAttachments(content.attachments, omitted)
 	}
 	// Capability discovery is cheap and can recover independently; do not
 	// freeze a transient capability failure for the cache lifetime.
@@ -389,6 +478,9 @@ func (s *Service) ClearContentCache(ctx context.Context, mailboxID string) (int6
 		if err != nil {
 			return removed, err
 		}
+	}
+	if imageRemoved, ierr := s.clearImageCache(ctx, mailboxID); ierr == nil {
+		removed += imageRemoved
 	}
 	if mailboxID == "" {
 		s.contentCache.clear()

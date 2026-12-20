@@ -418,15 +418,17 @@ func (f *fakeSettings) ResolveException(ctx context.Context, mailboxID, typ, val
 // --- provider fakes ---
 
 type fakeProvider struct {
-	mu       sync.Mutex
-	raw      []byte
-	caps     domain.CapabilitySet
-	capsErr  error
-	fetchErr error
-	fetches  int
-	capsCall int
-	closes   int
-	mutates  int
+	mu             sync.Mutex
+	raw            []byte
+	caps           domain.CapabilitySet
+	capsErr        error
+	fetchErr       error
+	fetches        int
+	capsCall       int
+	closes         int
+	mutates        int
+	body           *domain.BodyContent
+	attachmentData []byte
 }
 
 func (p *fakeProvider) Kind() string { return "imap" }
@@ -459,7 +461,28 @@ func (p *fakeProvider) FetchRaw(ctx context.Context, providerID string) ([]byte,
 	return append([]byte(nil), p.raw...), nil
 }
 func (p *fakeProvider) FetchAttachment(ctx context.Context, providerID, partID string) ([]byte, string, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.attachmentData != nil {
+		return append([]byte(nil), p.attachmentData...), "application/pdf", nil
+	}
 	return nil, "", domain.ErrNotFound
+}
+
+func (p *fakeProvider) FetchBody(ctx context.Context, providerID string) (domain.BodyContent, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.fetches++
+	if p.body != nil {
+		bc := *p.body
+		bc.Raw = append([]byte(nil), bc.Raw...)
+		bc.Attachments = append([]domain.AttachmentInfo(nil), bc.Attachments...)
+		return bc, nil
+	}
+	if p.fetchErr != nil {
+		return domain.BodyContent{}, p.fetchErr
+	}
+	return domain.BodyContent{Raw: append([]byte(nil), p.raw...), Complete: true}, nil
 }
 func (p *fakeProvider) Mutate(ctx context.Context, providerID string, m domain.Mutation) error {
 	p.mu.Lock()

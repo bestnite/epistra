@@ -951,12 +951,6 @@ func (a *adapter) FetchRaw(ctx context.Context, providerID string) ([]byte, erro
 	return nil, domain.Errorf(domain.ErrNotFound, "message not found")
 }
 
-// FetchAttachment is intentionally unsupported: the reader fetches the raw
-// message once and extracts MIME parts locally, avoiding extra provider calls.
-func (a *adapter) FetchAttachment(ctx context.Context, providerID, partID string) ([]byte, string, error) {
-	return nil, "", domain.Errorf(domain.ErrUnsupported, "imap attachment fetch is unsupported; fetch the raw message instead")
-}
-
 func (a *adapter) storeFlags(sess *imapSession, set imap.UIDSet, op imap.StoreFlagsOp, flags ...imap.Flag) error {
 	cmd := sess.client.Store(set, &imap.StoreFlags{Op: op, Silent: true, Flags: flags}, nil)
 	if err := cmd.Close(); err != nil {

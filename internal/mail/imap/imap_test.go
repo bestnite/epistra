@@ -677,8 +677,8 @@ func TestFetchRawPeeksValidityAndAttachmentUnsupported(t *testing.T) {
 	if _, err := p.FetchRaw(ctx, "not-a-valid-id!"); !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("malformed id err = %v", err)
 	}
-	if _, _, err := p.FetchAttachment(ctx, pid, "p1"); !errors.Is(err, domain.ErrUnsupported) {
-		t.Fatalf("FetchAttachment err = %v", err)
+	if _, _, err := p.FetchAttachment(ctx, pid, "p1"); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("FetchAttachment invalid section err = %v", err)
 	}
 }
 

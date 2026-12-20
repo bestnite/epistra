@@ -18,6 +18,7 @@
   import ComposePage from '$lib/pages/ComposePage.svelte';
   import SettingsPage from '$lib/pages/SettingsPage.svelte';
   import { startBrowserNotificationWatcher, stopBrowserNotificationWatcher } from '$lib/browser-notifications';
+  import StatusDock from '$lib/components/StatusDock.svelte';
 
   let bootstrapped = $state(false);
   let openLoop = $state(false);
@@ -150,6 +151,9 @@
     <NotFoundPage />
   {/if}
 
+  {#if bootstrapped && app.session.authenticated && !isPublic && !app.session.needsSetup}
+    <StatusDock />
+  {/if}
   <FreshAuthDialog />
   <ToastHost />
 </Tooltip.Provider>

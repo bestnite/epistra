@@ -28,7 +28,13 @@ type messageContent struct {
 	san          *sanitizedMessage
 	plainText    string
 	attachments  []Attachment
-	size         int64
+	partial      bool
+	// extraAttachments are omitted provider attachments represented in the
+	// display list but absent from raw. attachmentRefs maps their public
+	// PartID to the provider-opaque retrieval identifier.
+	extraAttachments []persistedAttachment
+	attachmentRefs   map[string]string
+	size             int64
 }
 
 func contentMemorySize(c *messageContent) int64 {
@@ -41,6 +47,9 @@ func contentMemorySize(c *messageContent) int64 {
 	}
 	if c.san != nil {
 		size += int64(len(c.san.HTML) + len(c.san.SimplifiedHTML) + len(c.san.PlainFromHTML))
+	}
+	for _, att := range c.extraAttachments {
+		size += int64(len(att.Ref) + len(att.Filename) + len(att.ContentType) + 128)
 	}
 	return size
 }

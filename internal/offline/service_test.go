@@ -1,0 +1,198 @@
+package offline
+
+import (
+	"context"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+
+	"mail/internal/domain"
+	"mail/internal/events"
+	"mail/internal/store"
+)
+
+type archiveProvider struct {
+	domain.Provider
+	folders map[string][]domain.MessageMeta
+}
+
+func (p *archiveProvider) Kind() string { return "imap" }
+func (p *archiveProvider) ListFolders(ctx context.Context) ([]domain.Folder, error) {
+	return []domain.Folder{
+		{ID: "f-inbox", Name: "Inbox", ProviderID: "INBOX", Role: domain.FolderInbox},
+		{ID: "f-archive", Name: "Archive", ProviderID: "Archive", Role: domain.FolderArchive},
+		{ID: "f-junk", Name: "Junk", ProviderID: "Junk", Role: domain.FolderJunk},
+		{ID: "f-trash", Name: "Trash", ProviderID: "Trash", Role: domain.FolderTrash},
+	}, nil
+}
+func (p *archiveProvider) ListFolderPage(ctx context.Context, folderID, pageToken string, limit int) (domain.MessagePage, error) {
+	return domain.MessagePage{Messages: append([]domain.MessageMeta(nil), p.folders[folderID]...)}, nil
+}
+func (p *archiveProvider) Close() error { return nil }
+
+type archiveProviders struct{ p domain.Provider }
+
+func (a archiveProviders) ForMailbox(ctx context.Context, mb *domain.Mailbox) (domain.Provider, error) {
+	return a.p, nil
+}
+
+type archiveSettings struct{}
+
+func (archiveSettings) Bool(ctx context.Context, mailboxID, key string) (bool, error) {
+	return true, nil
+}
+
+type archivePrefetcher struct {
+	mu    sync.Mutex
+	calls []string
+}
+
+func (p *archivePrefetcher) Prefetch(ctx context.Context, mailboxID, messageID, providerID string) (int64, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.calls = append(p.calls, messageID)
+	return 42, nil
+}
+
+func openOfflineStore(t *testing.T) domain.Store {
+	t.Helper()
+	st, err := store.OpenSQLite(context.Background(), filepath.Join(t.TempDir(), "mail.db"), 1)
+	if err != nil {
+		t.Fatalf("OpenSQLite: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	if err := store.Migrate(context.Background(), st); err != nil {
+		t.Fatalf("Migrate: %v", err)
+	}
+	return st
+}
+
+func TestArchiveExcludesJunkTrashPreservesFoldersAndRetention(t *testing.T) {
+	ctx := context.Background()
+	st := openOfflineStore(t)
+	now := time.Now().UTC()
+	mb := &domain.Mailbox{
+		ID: "mb1", Name: "Test", Email: "owner@example.com", Provider: domain.ProviderIMAP,
+		State: domain.MailboxActive, CreatedAt: now,
+	}
+	if err := st.Mailboxes().CreateMailbox(ctx, mb); err != nil {
+		t.Fatalf("CreateMailbox: %v", err)
+	}
+	// m1 already exists with a second folder; archiving INBOX must merge, not
+	// overwrite, its membership.
+	existing := &domain.MessageMeta{
+		ID: domain.MessageID("mb1", "m1"), MailboxID: "mb1", ProviderID: "m1",
+		Subject: "existing", FolderIDs: []string{"Archive"}, CachedAt: now,
+	}
+	if err := st.Messages().UpsertMessage(ctx, existing); err != nil {
+		t.Fatalf("UpsertMessage: %v", err)
+	}
+	prov := &archiveProvider{folders: map[string][]domain.MessageMeta{
+		"INBOX": {
+			{ProviderID: "m1", Subject: "existing"},
+			{ProviderID: "m2", Subject: "inbox"},
+		},
+		"Archive": {{ProviderID: "m3", Subject: "archive"}},
+		"Junk":    {{ProviderID: "j1", Subject: "junk"}},
+		"Trash":   {{ProviderID: "t1", Subject: "trash"}},
+	}}
+	prefetch := &archivePrefetcher{}
+	svc := New(Options{
+		Store: st, Settings: archiveSettings{}, Providers: archiveProviders{p: prov},
+		Prefetcher: prefetch, Events: events.New(), Now: func() time.Time { return now },
+	})
+	if err := svc.Start(ctx, "mb1"); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	svc.tick(ctx)
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		progress, err := svc.Progress(ctx, "mb1")
+		if err != nil {
+			t.Fatalf("Progress: %v", err)
+		}
+		if progress != nil && progress.EnumerationDone {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("enumeration did not complete: %+v", progress)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	for i := 0; i < 10; i++ {
+		svc.tick(ctx)
+		progress, _ := svc.Progress(ctx, "mb1")
+		if progress != nil && progress.Status == domain.ArchiveDone {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	progress, err := svc.Progress(ctx, "mb1")
+	if err != nil {
+		t.Fatalf("Progress: %v", err)
+	}
+	if progress == nil || progress.Status != domain.ArchiveDone || progress.Total != 3 || progress.Processed != 3 || progress.Bytes != 126 {
+		t.Fatalf("archive progress = %+v", progress)
+	}
+	prefetch.mu.Lock()
+	calls := append([]string(nil), prefetch.calls...)
+	prefetch.mu.Unlock()
+	if len(calls) != 3 {
+		t.Fatalf("prefetch calls = %v", calls)
+	}
+	for _, id := range []string{"m1", "m2", "m3"} {
+		if _, err := st.Messages().GetMessage(ctx, domain.MessageID("mb1", id)); err != nil {
+			t.Fatalf("archived message %s missing: %v", id, err)
+		}
+	}
+	if _, err := st.Messages().GetMessage(ctx, domain.MessageID("mb1", "j1")); err == nil {
+		t.Fatal("Junk message was archived")
+	}
+	if _, err := st.Messages().GetMessage(ctx, domain.MessageID("mb1", "t1")); err == nil {
+		t.Fatal("Trash message was archived")
+	}
+	merged, err := st.Messages().GetMessage(ctx, domain.MessageID("mb1", "m1"))
+	if err != nil {
+		t.Fatalf("GetMessage m1: %v", err)
+	}
+	hasArchive, hasInbox := false, false
+	for _, f := range merged.FolderIDs {
+		if f == "Archive" {
+			hasArchive = true
+		}
+		if f == "INBOX" {
+			hasInbox = true
+		}
+	}
+	if !hasArchive || !hasInbox {
+		t.Fatalf("merged folder ids = %v", merged.FolderIDs)
+	}
+	// Archive metadata must survive the ordinary metadata retention prune.
+	if _, err := st.Messages().PruneMessages(ctx, "mb1", now.Add(time.Hour)); err != nil {
+		t.Fatalf("PruneMessages: %v", err)
+	}
+	if _, err := st.Messages().GetMessage(ctx, domain.MessageID("mb1", "m1")); err != nil {
+		t.Fatalf("archived metadata was pruned: %v", err)
+	}
+	// Re-running the archive is idempotent.
+	if err := svc.Start(ctx, "mb1"); err != nil {
+		t.Fatalf("Start retry: %v", err)
+	}
+	svc.tick(ctx)
+	deadline = time.Now().Add(3 * time.Second)
+	for {
+		progress, _ := svc.Progress(ctx, "mb1")
+		if progress != nil && progress.EnumerationDone {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("second enumeration did not complete: %+v", progress)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	counts, err := st.(domain.ContentQueueStore).ContentJobs().CountContentJobs(ctx, "mb1", domain.ContentSourceArchive)
+	if err != nil || counts.Total != 3 {
+		t.Fatalf("idempotent archive jobs = %+v, err=%v", counts, err)
+	}
+}

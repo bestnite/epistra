@@ -23,12 +23,15 @@ import (
 	"mail/internal/compose"
 	"mail/internal/crypto"
 	"mail/internal/domain"
+	"mail/internal/events"
 	"mail/internal/files"
 	"mail/internal/mail/factory"
 	"mail/internal/mail/oauth"
 	"mail/internal/notifications"
+	"mail/internal/offline"
 	"mail/internal/outbound"
 	"mail/internal/reader"
+	"mail/internal/realtime"
 	"mail/internal/settings"
 	"mail/internal/store"
 	mailsync "mail/internal/sync"
@@ -55,6 +58,9 @@ type Core struct {
 	Sync     *mailsync.Scheduler
 	Notify   *notifications.Engine
 	Files    *files.Store
+	Events   *events.Broker
+	Offline  *offline.Service
+	Realtime *realtime.Service
 
 	bgCancel context.CancelFunc
 	bgWG     sync.WaitGroup
@@ -85,7 +91,8 @@ type Runtime struct {
 	closed    bool
 	paused    atomic.Bool
 
-	opMu sync.Mutex // serializes Core swaps and mutating maintenance operations
+	opMu   sync.Mutex // serializes Core swaps and mutating maintenance operations
+	events *events.Broker
 
 	// requestGate isolates maintenance operations that swap storage or keys
 	// from in-flight API requests. Normal API requests hold a shared lock for
@@ -143,6 +150,7 @@ func NewRuntime(ctx context.Context, opts Options) (*Runtime, error) {
 		startedAt:      time.Now().UTC(),
 		bs:             bootstrap.NewStore(dir),
 		setupValidated: make(map[string]*setupValidationRecord),
+		events:         events.New(),
 	}
 	r.policy = outbound.NewPolicy(func() []bootstrap.AllowEntry {
 		p, err := r.bs.Load()
@@ -293,6 +301,8 @@ func (r *Runtime) assembleCore(profile *bootstrap.Profile, st domain.Store, ciph
 		DraftCreator:   composeSvc,
 		OneClickPoster: poster,
 		CacheFiles:     readerCacheFiles,
+		ImageFiles:     readerCacheFiles,
+		ImageClient:    r.policy.PublicHTTPSClient(r.timeout),
 	})
 	vapid := notifications.NewVAPIDKeyManager(
 		st.Meta(),
@@ -320,16 +330,44 @@ func (r *Runtime) assembleCore(profile *bootstrap.Profile, st domain.Store, ciph
 	if err != nil {
 		return nil, err
 	}
+	offlineSvc := offline.New(offline.Options{
+		Store:      st,
+		Settings:   set,
+		Providers:  fac,
+		Prefetcher: readerSvc,
+		Events:     r.events,
+		Paused:     r.Paused,
+	})
 	scheduler, err := mailsync.New(mailsync.Options{
 		Store:         st,
 		Settings:      set,
 		Providers:     fac,
 		Notifications: notifyEngine,
+		Prefetcher:    offlineSvc,
+		Events:        r.events,
 		Paused:        r.Paused,
 	})
 	if err != nil {
 		return nil, err
 	}
+	realtimeSvc := realtime.New(realtime.Options{
+		Store:     st,
+		Providers: fac,
+		Trigger: func(ctx context.Context, mailboxID string) error {
+			// TriggerInbox waits for an already-running check instead of
+			// dropping the hint; if it coalesced into that run, start one
+			// fresh check afterwards so mail that arrived during the run is
+			// still picked up immediately.
+			res, err := scheduler.TriggerInbox(ctx, mailboxID)
+			if err == nil && res.Coalesced {
+				_, err = scheduler.TriggerInbox(ctx, mailboxID)
+			}
+			return err
+		},
+		Events:        r.events,
+		PublicBaseURL: r.publicBaseURL,
+		Paused:        r.Paused,
+	})
 	return &Core{
 		Store:    st,
 		Cipher:   cipher,
@@ -342,6 +380,9 @@ func (r *Runtime) assembleCore(profile *bootstrap.Profile, st domain.Store, ciph
 		Sync:     scheduler,
 		Notify:   notifyEngine,
 		Files:    fs,
+		Events:   r.events,
+		Offline:  offlineSvc,
+		Realtime: realtimeSvc,
 	}, nil
 }
 
@@ -377,7 +418,7 @@ func (r *Runtime) startCoreWorkers(core *Core) {
 	bgCtx, cancel := context.WithCancel(r.baseCtx)
 	core.bgCancel = cancel
 	maintenance := newMaintenanceWorker(r, core)
-	core.bgWG.Add(3)
+	core.bgWG.Add(5)
 	go func() {
 		defer core.bgWG.Done()
 		core.Sync.Run(bgCtx)
@@ -389,6 +430,14 @@ func (r *Runtime) startCoreWorkers(core *Core) {
 	go func() {
 		defer core.bgWG.Done()
 		maintenance.Run(bgCtx)
+	}()
+	go func() {
+		defer core.bgWG.Done()
+		core.Offline.Run(bgCtx)
+	}()
+	go func() {
+		defer core.bgWG.Done()
+		core.Realtime.Run(bgCtx)
 	}()
 }
 

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"mail/internal/domain"
+	"mail/internal/events"
 	"mail/internal/notifications"
 	"mail/internal/settings"
 )
@@ -51,12 +52,20 @@ type ArrivalProcessor interface {
 	ProcessArrival(ctx context.Context, st notifications.Store, mailbox *domain.Mailbox, msg *domain.MessageMeta, opts notifications.ArrivalOptions) (*domain.ArrivalRecord, error)
 }
 
+// ContentEnqueuer schedules durable display-body prefetch work inside the
+// sync transaction. *offline.Service satisfies it.
+type ContentEnqueuer interface {
+	EnqueueArrival(ctx context.Context, st domain.Store, mb *domain.Mailbox, m *domain.MessageMeta) error
+}
+
 // Options configures a Scheduler.
 type Options struct {
 	Store         Store
 	Settings      Settings
 	Providers     Providers
 	Notifications ArrivalProcessor
+	Prefetcher    ContentEnqueuer
+	Events        *events.Broker
 	Clock         func() time.Time
 	// Jitter adjusts a computed retry delay; nil adds up to 20% random jitter.
 	Jitter func(delay time.Duration) time.Duration
@@ -520,6 +529,9 @@ func (s *Scheduler) finishRun(mailboxID string, st *runState, err error) {
 		delete(s.runs, mailboxID)
 	}
 	s.runsMu.Unlock()
+	if s.opts.Events != nil {
+		s.opts.Events.Publish("mailbox-changed", map[string]any{"mailboxId": mailboxID, "reason": "sync-finished"})
+	}
 	close(st.done)
 }
 

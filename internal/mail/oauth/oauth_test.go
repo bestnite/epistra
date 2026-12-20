@@ -246,7 +246,7 @@ func TestCallbackURLAndAuthorizationURLs(t *testing.T) {
 	if q.Get("response_type") != "code" || q.Get("code_challenge_method") != "S256" {
 		t.Fatalf("gmail response/pkce params = %v", q)
 	}
-	if q.Get("scope") != "openid email https://www.googleapis.com/auth/gmail.modify" ||
+	if q.Get("scope") != "openid email https://www.googleapis.com/auth/gmail.modify https://mail.google.com/" ||
 		q.Get("access_type") != "offline" || q.Get("prompt") != "consent" || q.Get("include_granted_scopes") != "true" {
 		t.Fatalf("gmail scope params = %v", q)
 	}

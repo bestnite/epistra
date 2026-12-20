@@ -591,6 +591,8 @@ func TestFetchRawAndUnsupportedAttachment(t *testing.T) {
 			jsonReply(http.StatusNotFound, `{"error":{"code":404,"message":"Requested entity was not found.","status":"NOT_FOUND"}}`)(w, r)
 		case r.URL.Path == "/gmail/v1/users/me/messages/bad":
 			jsonReply(http.StatusOK, `{"id":"bad","raw":"!!!not-base64!!!"}`)(w, r)
+		case r.URL.Path == "/gmail/v1/users/me/messages/m1/attachments/1":
+			jsonReply(http.StatusOK, fmt.Sprintf(`{"data":"%s","size":3}`, base64.RawURLEncoding.EncodeToString([]byte("abc"))))(w, r)
 		default:
 			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
 			http.NotFound(w, r)
@@ -610,8 +612,8 @@ func TestFetchRawAndUnsupportedAttachment(t *testing.T) {
 	if _, err := p.FetchRaw(context.Background(), "bad"); err == nil {
 		t.Fatal("FetchRaw accepted invalid base64")
 	}
-	if _, _, err := p.FetchAttachment(context.Background(), "m1", "1"); !errors.Is(err, domain.ErrUnsupported) {
-		t.Fatalf("FetchAttachment error = %v, want ErrUnsupported", err)
+	if data, _, err := p.FetchAttachment(context.Background(), "m1", "1"); err != nil || string(data) != "abc" {
+		t.Fatalf("FetchAttachment = %q, %v", data, err)
 	}
 	reqs := srv.requests()
 	assertBearer(t, reqs)

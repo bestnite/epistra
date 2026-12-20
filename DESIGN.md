@@ -7,8 +7,11 @@
 - One local password, no registration. Connecting a mailbox never creates a user or signs anyone into the web app.
 - Three connection types: Gmail via OAuth and the Gmail API, Outlook via OAuth and Microsoft Graph, and a manually configured IMAP/SMTP pair.
 - Read and organize messages. Compose in a WYSIWYG rich-text editor or in plain text. Support reply, reply all, forward, Cc/Bcc, signatures, inline images and file attachments. Resume drafts in either mode from another browser signed into this app. Do not synchronize drafts to provider clients.
-- Keep recent message lists locally and fetch older results from providers. Keep opened message bodies in a persistent server-side cache. Do not store message bodies in browser storage or build a full-text local body index.
+- Keep recent message lists locally and fetch older results from providers. Keep opened and prefetched display bodies and privacy-permitted images in a persistent private server-side cache. Do not store message bodies in browser storage or build a full-text local body index.
 - Check for new mail on the server every **five minutes by default**, even with no browser open. Allow a global interval and individual mailbox overrides.
+- Use provider push channels for faster checks: IMAP IDLE for IMAP and Gmail, Microsoft Graph change notifications with a lifecycle webhook for Outlook. Deliver server hints over same-origin SSE. Polling remains the required fallback when push is unavailable, and Gmail reauthorization requests the full `https://mail.google.com/` scope for IMAP access.
+- Prefetch the display body of new arrivals automatically when enabled. For a newly added mailbox, download history by default across all folders except Junk and Trash when enabled; existing mailboxes have an explicit manual action. Never download ordinary attachment payloads as part of prefetch or history download. Remote images are cached only under the current persistent privacy policy; one-time grants never trigger background fetches.
+- Show a persistent, accessible global download bar with phase, processed/total counts, bytes, per-mailbox and per-folder details, failure reasons and pause/resume controls. Progress is durable on the server, streams over SSE and falls back to polling.
 - Configure multiple ntfy and generic outgoing webhook destinations. Filter, route or mute new-mail alerts by rule. Preview the result before enabling a rule.
 - **Web UI configuration is mandatory.** Every configurable application setting must have an editable web control or a complete web workflow. No setting may require editing a file, setting an environment variable, using a CLI, calling an API directly or modifying the database. This includes first-run, advanced, security, storage and restart-required settings.
 - **Pure Go backend, no cgo.** All backend features must work with `CGO_ENABLED=0`, including both database drivers and all direct and transitive dependencies used by the application.
@@ -18,7 +21,7 @@
 
 Everything below is a proposed way to deliver that scope. Defaults other than the five-minute interval are starting values, not fixed requirements.
 
-**Out of scope:** multi-user administration, shared/delegated mailboxes, contacts or calendar sync, additional provider types, permanent deletion, automatic mail-moving rules, offline replicas, native clients and provider push subscriptions (Gmail `users.watch` / Graph change notifications). Browser Web Push is an owner-configured notification destination, not a provider push subscription; page-open browser notifications use the existing polling cadence. [Gofer](https://github.com/cristianadrielbraun/gofer/tree/HEAD/internal/mail) is a reference for separating mail providers, not a code dependency or a feature checklist.
+**Out of scope:** multi-user administration, shared/delegated mailboxes, contacts or calendar sync, additional provider types, permanent deletion, automatic mail-moving rules, offline replicas and native clients. Browser Web Push is an owner-configured notification destination, not a provider push subscription; page-open browser notifications use the existing polling cadence. [Gofer](https://github.com/cristianadrielbraun/gofer/tree/HEAD/internal/mail) is a reference for separating mail providers, not a code dependency or a feature checklist.
 
 ## 2. What the owner can do
 
@@ -120,7 +123,7 @@ When several manual methods exist, preserve their advertised order. Never switch
 | Area | Proposed initial behavior | Editable scope |
 | --- | --- | --- |
 | Appearance | System theme, compact density, reading pane on wide screens, 50 rows per page, relative time for recent mail | Global: language, theme, density, layout, page size, date format, relative time toggle, time zone |
-| Background checks | Every 5 minutes, Inbox only; manual refresh available | Global and mailbox: interval; mailbox: pause and resume. Advanced: scan overlap and reconciliation interval |
+| Background checks | Every 5 minutes, Inbox only; provider push when available; manual refresh available | Global and mailbox: interval; mailbox: pause and resume; global: prefetch new bodies and archive on first add. Advanced: scan overlap and reconciliation interval |
 | Recent lists | Keep 30 days of metadata; non-Inbox folders refresh on access | Global and mailbox: retention in days, clear or rebuild cache |
 | Reading | Sanitized HTML, mark read after 2 seconds | Global and mailbox: HTML, simplified HTML or text; read delay or manual only |
 | Privacy | Block remote content, warn about suspicious links, never send receipts | Global and mailbox: image default, exceptions by key, receipt policy and whether to ask before opening every external link |

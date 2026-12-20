@@ -1,0 +1,626 @@
+// Package offline owns durable body-prefetch jobs and the full-history
+// archive. It downloads display bodies and privacy-permitted images only;
+// attachment payloads are never part of either queue.
+package offline
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"sync"
+	"time"
+
+	"mail/internal/domain"
+	"mail/internal/events"
+	"mail/internal/settings"
+)
+
+// Enqueuer is implemented by Service and consumed by the sync scheduler.
+type Enqueuer interface {
+	EnqueueArrival(ctx context.Context, st domain.Store, mb *domain.Mailbox, m *domain.MessageMeta) error
+}
+
+type ProviderSource interface {
+	ForMailbox(ctx context.Context, mb *domain.Mailbox) (domain.Provider, error)
+}
+
+type Prefetcher interface {
+	Prefetch(ctx context.Context, mailboxID, messageID, providerID string) (int64, error)
+}
+
+type Settings interface {
+	Bool(ctx context.Context, mailboxID, key string) (bool, error)
+}
+
+type Options struct {
+	Store      domain.Store
+	Settings   Settings
+	Providers  ProviderSource
+	Prefetcher Prefetcher
+	Events     *events.Broker
+	Paused     func() bool
+	Now        func() time.Time
+	Tick       time.Duration
+}
+
+type Service struct {
+	opts Options
+	now  func() time.Time
+
+	mu         sync.Mutex
+	enumActive map[string]bool
+	enumCancel map[string]context.CancelFunc
+	autoSince  time.Time
+	enumWG     sync.WaitGroup
+}
+
+func New(opts Options) *Service {
+	s := &Service{opts: opts, now: time.Now, enumActive: map[string]bool{}, enumCancel: map[string]context.CancelFunc{}}
+	if opts.Now != nil {
+		s.now = opts.Now
+	}
+	if opts.Tick <= 0 {
+		s.opts.Tick = time.Second
+	}
+	return s
+}
+
+func (s *Service) queue(st domain.Store) domain.ContentQueueRepo {
+	cq, ok := st.(domain.ContentQueueStore)
+	if !ok {
+		return nil
+	}
+	return cq.ContentJobs()
+}
+
+func (s *Service) metaKey(mailboxID string) string { return "offline.archive.state." + mailboxID }
+
+func (s *Service) loadState(ctx context.Context, mailboxID string) (*domain.ArchiveState, error) {
+	raw, err := s.opts.Store.Meta().Get(ctx, s.metaKey(mailboxID))
+	if err != nil {
+		if errors.Is(err, domain.ErrNotFound) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var st domain.ArchiveState
+	if json.Unmarshal([]byte(raw), &st) != nil || st.Status == "" {
+		return nil, nil
+	}
+	return &st, nil
+}
+
+func (s *Service) saveState(ctx context.Context, mailboxID string, st *domain.ArchiveState) error {
+	if st == nil {
+		return nil
+	}
+	st.UpdatedAt = s.now().UTC()
+	raw, err := json.Marshal(st)
+	if err != nil {
+		return err
+	}
+	return s.opts.Store.Meta().Set(ctx, s.metaKey(mailboxID), string(raw))
+}
+
+func (s *Service) emit(mailboxID, reason string) {
+	if s.opts.Events == nil {
+		return
+	}
+	s.opts.Events.Publish("mailbox-changed", map[string]any{"mailboxId": mailboxID, "reason": reason})
+}
+
+func (s *Service) paused() bool {
+	return s.opts.Paused != nil && s.opts.Paused()
+}
+
+// Run reconciles auto-start candidates, drives archive enumeration and
+// processes due content jobs until ctx is canceled.
+func (s *Service) Run(ctx context.Context) {
+	if s == nil || s.opts.Store == nil {
+		return
+	}
+	if cq := s.queue(s.opts.Store); cq != nil {
+		_ = cq.ResetRunningContentJobs(ctx)
+	}
+	// Only mailboxes created after this service started are auto-archived;
+	// pre-existing mailboxes get the manual action instead.
+	s.autoSince = s.now().UTC()
+	timer := time.NewTimer(s.opts.Tick)
+	defer timer.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			s.enumWG.Wait()
+			return
+		case <-timer.C:
+			s.tick(ctx)
+			timer.Reset(s.opts.Tick)
+		}
+	}
+}
+
+func (s *Service) tick(ctx context.Context) {
+	if s.paused() {
+		return
+	}
+	cq := s.queue(s.opts.Store)
+	if cq == nil {
+		return
+	}
+	mailboxes, err := s.opts.Store.Mailboxes().ListMailboxes(ctx)
+	if err != nil {
+		return
+	}
+	since := s.autoSince
+	for i := range mailboxes {
+		mb := &mailboxes[i]
+		if mb.State != domain.MailboxActive {
+			continue
+		}
+		st, _ := s.loadState(ctx, mb.ID)
+		if st == nil {
+			enabled, _ := s.opts.Settings.Bool(ctx, mb.ID, settings.KeyArchiveOnAdd)
+			if enabled && !mb.CreatedAt.IsZero() && !mb.CreatedAt.Before(since) {
+				st = &domain.ArchiveState{Status: domain.ArchiveEnumerating, StartedAt: s.now().UTC()}
+				_ = s.saveState(ctx, mb.ID, st)
+				s.emit(mb.ID, "archive-started")
+			}
+		}
+		if st != nil {
+			s.driveArchive(ctx, mb, st)
+		}
+		s.processJobs(ctx, mb, st, cq)
+	}
+}
+
+func (s *Service) driveArchive(ctx context.Context, mb *domain.Mailbox, st *domain.ArchiveState) {
+	switch st.Status {
+	case domain.ArchivePaused, domain.ArchiveDone, domain.ArchiveFailed:
+		return
+	case domain.ArchiveEnumerating:
+		if st.EnumerationDone {
+			st.Status = domain.ArchiveRunning
+			_ = s.saveState(ctx, mb.ID, st)
+			return
+		}
+		if !st.NextAttemptAt.IsZero() && s.now().Before(st.NextAttemptAt) {
+			return
+		}
+		s.mu.Lock()
+		if s.enumActive[mb.ID] {
+			s.mu.Unlock()
+			return
+		}
+		enumCtx, cancel := context.WithCancel(ctx)
+		s.enumActive[mb.ID] = true
+		s.enumCancel[mb.ID] = cancel
+		s.mu.Unlock()
+		mbCopy := *mb
+		s.enumWG.Add(1)
+		go func() {
+			defer s.enumWG.Done()
+			err := s.enumerate(enumCtx, &mbCopy)
+			s.mu.Lock()
+			delete(s.enumActive, mb.ID)
+			delete(s.enumCancel, mb.ID)
+			s.mu.Unlock()
+			if enumCtx.Err() != nil {
+				return
+			}
+			cur, _ := s.loadState(context.Background(), mb.ID)
+			if cur == nil || cur.Status != domain.ArchiveEnumerating {
+				return
+			}
+			if err != nil {
+				cur.LastError = category(err)
+				cur.Status = domain.ArchiveFailed
+				cur.NextAttemptAt = time.Time{}
+				_ = s.saveState(context.Background(), mb.ID, cur)
+				s.emit(mb.ID, "archive-failed")
+				return
+			}
+			cur.EnumerationDone = true
+			cur.Status = domain.ArchiveRunning
+			cur.NextAttemptAt = time.Time{}
+			cur.LastError = ""
+			if cq := s.queue(s.opts.Store); cq != nil {
+				if counts, cerr := cq.CountContentJobs(context.Background(), mb.ID, domain.ContentSourceArchive); cerr == nil && counts.Pending == 0 {
+					cur.Status = domain.ArchiveDone
+					cur.FinishedAt = s.now().UTC()
+				}
+			}
+			_ = s.saveState(context.Background(), mb.ID, cur)
+			s.emit(mb.ID, "archive-enumerated")
+		}()
+	}
+}
+
+func (s *Service) enumerate(ctx context.Context, mb *domain.Mailbox) error {
+	cq := s.queue(s.opts.Store)
+	if cq == nil {
+		return domain.Errorf(domain.ErrUnsupported, "content queue unavailable")
+	}
+	prov, err := s.opts.Providers.ForMailbox(ctx, mb)
+	if err != nil || prov == nil {
+		return domain.Errorf(domain.ErrUnavailable, "mail provider unavailable")
+	}
+	defer prov.Close()
+	folders, err := prov.ListFolders(ctx)
+	if err != nil {
+		return err
+	}
+	if len(folders) > 0 {
+		cleaned := make([]domain.Folder, 0, len(folders))
+		for i := range folders {
+			f := folders[i]
+			if strings.TrimSpace(f.ProviderID) == "" {
+				continue
+			}
+			if f.ID == "" {
+				f.ID = domain.NewID("fld")
+			}
+			f.MailboxID = mb.ID
+			cleaned = append(cleaned, f)
+		}
+		if err := s.opts.Store.Folders().ReplaceFolders(ctx, mb.ID, cleaned); err != nil {
+			return err
+		}
+		folders = cleaned
+	}
+	for _, folder := range folders {
+		if folder.Role == domain.FolderJunk || folder.Role == domain.FolderTrash {
+			continue
+		}
+		pageToken := ""
+		seenTokens := map[string]bool{}
+		for pages := 0; pages < 10000; pages++ {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			page, perr := prov.ListFolderPage(ctx, folder.ProviderID, pageToken, 50)
+			if perr != nil {
+				return perr
+			}
+			if len(page.Messages) > 0 {
+				if err := s.storeArchivePage(ctx, mb, &folder, page.Messages, cq); err != nil {
+					return err
+				}
+				s.emit(mb.ID, "archive-progress")
+			}
+			if strings.TrimSpace(page.NextPageToken) == "" {
+				break
+			}
+			if seenTokens[page.NextPageToken] {
+				return domain.Errorf(domain.ErrUnavailable, "archive pagination loop")
+			}
+			seenTokens[page.NextPageToken] = true
+			pageToken = page.NextPageToken
+		}
+	}
+	return nil
+}
+
+func (s *Service) storeArchivePage(ctx context.Context, mb *domain.Mailbox, folder *domain.Folder, msgs []domain.MessageMeta, cq domain.ContentQueueRepo) error {
+	return s.opts.Store.InTx(ctx, func(st domain.Store) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if _, err := st.Mailboxes().GetMailbox(ctx, mb.ID); err != nil {
+			if errors.Is(err, domain.ErrNotFound) {
+				return nil
+			}
+			return err
+		}
+		txq := s.queue(st)
+		if txq == nil {
+			txq = cq
+		}
+		for i := range msgs {
+			m := msgs[i]
+			if strings.TrimSpace(m.ProviderID) == "" {
+				continue
+			}
+			m.MailboxID = mb.ID
+			m.ID = domain.MessageID(mb.ID, m.ProviderID)
+			if len(m.FolderIDs) == 0 {
+				m.FolderIDs = []string{folder.ProviderID}
+			}
+			existing, gerr := st.Messages().GetMessageByProviderID(ctx, mb.ID, m.ProviderID)
+			if gerr != nil && !errors.Is(gerr, domain.ErrNotFound) {
+				return gerr
+			}
+			if existing == nil {
+				m.CachedAt = s.now().UTC()
+				if err := st.Messages().UpsertMessage(ctx, &m); err != nil {
+					return err
+				}
+			} else {
+				folders := append([]string{}, existing.FolderIDs...)
+				folders = append(folders, m.FolderIDs...)
+				folders = append(folders, folder.ProviderID)
+				if err := st.Messages().SetFolderMembership(ctx, existing.ID, dedupe(folders)); err != nil {
+					return err
+				}
+			}
+			_, err := txq.EnqueueContentJob(ctx, &domain.ContentJob{
+				MailboxID: mb.ID, MessageID: m.ID, ProviderID: m.ProviderID,
+				FolderID: folder.ProviderID, Source: domain.ContentSourceArchive,
+				State: domain.ContentJobPending, NextAttemptAt: s.now().UTC(), CreatedAt: s.now().UTC(),
+			})
+			if err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func dedupe(in []string) []string {
+	seen := map[string]bool{}
+	out := make([]string, 0, len(in))
+	for _, v := range in {
+		v = strings.TrimSpace(v)
+		if v == "" || seen[v] {
+			continue
+		}
+		seen[v] = true
+		out = append(out, v)
+	}
+	return out
+}
+
+func (s *Service) processJobs(ctx context.Context, mb *domain.Mailbox, st *domain.ArchiveState, cq domain.ContentQueueRepo) {
+	if s.opts.Prefetcher == nil {
+		return
+	}
+	now := s.now().UTC()
+	jobs, err := cq.ListDueContentJobs(ctx, mb.ID, now, 16)
+	if err != nil {
+		return
+	}
+	processed := 0
+	for i := range jobs {
+		if processed >= 4 {
+			break
+		}
+		job := jobs[i]
+		if job.Source == domain.ContentSourceArchive {
+			if st == nil || st.Status != domain.ArchiveRunning {
+				continue
+			}
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		processed++
+		attempts := job.Attempts + 1
+		_ = cq.FinishContentJob(ctx, job.ID, domain.ContentJobRunning, attempts, job.Bytes, job.LastError, time.Time{})
+		n, perr := s.opts.Prefetcher.Prefetch(ctx, mb.ID, job.MessageID, job.ProviderID)
+		if perr == nil {
+			_ = cq.FinishContentJob(ctx, job.ID, domain.ContentJobDone, attempts, n, "", time.Time{})
+			s.emit(mb.ID, "content-progress")
+			s.maybeFinishArchive(ctx, mb.ID, cq)
+			continue
+		}
+		cat := category(perr)
+		permanent := errors.Is(perr, domain.ErrTooLarge) || errors.Is(perr, domain.ErrInvalid) ||
+			errors.Is(perr, domain.ErrUnsupported) || errors.Is(perr, domain.ErrUnauthorized) || attempts >= 3
+		if permanent {
+			_ = cq.FinishContentJob(ctx, job.ID, domain.ContentJobFailed, attempts, job.Bytes, cat, time.Time{})
+		} else {
+			delay := time.Minute * time.Duration(1<<uint(attempts-1))
+			if errors.Is(perr, domain.ErrRateLimited) {
+				delay = 5 * time.Minute
+			}
+			_ = cq.FinishContentJob(ctx, job.ID, domain.ContentJobPending, attempts, job.Bytes, cat, s.now().UTC().Add(delay))
+		}
+		s.emit(mb.ID, "content-progress")
+		s.maybeFinishArchive(ctx, mb.ID, cq)
+	}
+}
+
+func (s *Service) maybeFinishArchive(ctx context.Context, mailboxID string, cq domain.ContentQueueRepo) {
+	st, _ := s.loadState(ctx, mailboxID)
+	if st == nil || st.Status != domain.ArchiveRunning || !st.EnumerationDone {
+		return
+	}
+	counts, err := cq.CountContentJobs(ctx, mailboxID, domain.ContentSourceArchive)
+	if err != nil || counts.Pending > 0 {
+		return
+	}
+	st.Status = domain.ArchiveDone
+	st.FinishedAt = s.now().UTC()
+	if counts.Failed > 0 {
+		st.Status = domain.ArchiveFailed
+		st.LastError = "partial_failure"
+	}
+	_ = s.saveState(ctx, mailboxID, st)
+	s.emit(mailboxID, "archive-done")
+}
+
+func category(err error) string {
+	switch {
+	case errors.Is(err, domain.ErrUnauthorized):
+		return "unauthorized"
+	case errors.Is(err, domain.ErrRateLimited):
+		return "rate_limited"
+	case errors.Is(err, domain.ErrTooLarge):
+		return "too_large"
+	case errors.Is(err, domain.ErrInvalid):
+		return "invalid"
+	case errors.Is(err, domain.ErrUnsupported):
+		return "unsupported"
+	case errors.Is(err, domain.ErrNotFound):
+		return "not_found"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timeout"
+	default:
+		return "unavailable"
+	}
+}
+
+// EnqueueArrival inserts an arrival prefetch job inside the caller's sync
+// transaction. The caller has already checked the mailbox preference.
+func (s *Service) EnqueueArrival(ctx context.Context, st domain.Store, mb *domain.Mailbox, m *domain.MessageMeta) error {
+	if s == nil || st == nil || mb == nil || m == nil {
+		return nil
+	}
+	cq := s.queue(st)
+	if cq == nil {
+		return nil
+	}
+	folderID := ""
+	if len(m.FolderIDs) > 0 {
+		folderID = m.FolderIDs[0]
+	}
+	_, err := cq.EnqueueContentJob(ctx, &domain.ContentJob{
+		MailboxID: mb.ID, MessageID: m.ID, ProviderID: m.ProviderID, FolderID: folderID,
+		Source: domain.ContentSourceArrival, State: domain.ContentJobPending,
+		NextAttemptAt: s.now().UTC(), CreatedAt: s.now().UTC(),
+	})
+	return err
+}
+
+// Progress returns the persisted archive snapshot for one mailbox.
+func (s *Service) Progress(ctx context.Context, mailboxID string) (*domain.ArchiveProgress, error) {
+	st, err := s.loadState(ctx, mailboxID)
+	if err != nil || st == nil {
+		return nil, err
+	}
+	cq := s.queue(s.opts.Store)
+	if cq == nil {
+		return nil, nil
+	}
+	counts, err := cq.CountContentJobs(ctx, mailboxID, domain.ContentSourceArchive)
+	if err != nil {
+		return nil, err
+	}
+	progress := &domain.ArchiveProgress{
+		Status: st.Status, EnumerationDone: st.EnumerationDone,
+		Total: counts.Total, Processed: counts.Done, Failed: counts.Failed,
+		Pending: counts.Pending, Bytes: counts.Bytes, LastError: st.LastError,
+		StartedAt: st.StartedAt, UpdatedAt: st.UpdatedAt, FinishedAt: st.FinishedAt,
+	}
+	if folders, ferr := cq.ArchiveFolderCounts(ctx, mailboxID, domain.ContentSourceArchive); ferr == nil {
+		names := map[string]string{}
+		if list, lerr := s.opts.Store.Folders().ListFolders(ctx, mailboxID); lerr == nil {
+			for _, f := range list {
+				names[f.ProviderID] = f.Name
+			}
+		}
+		for i := range folders {
+			folders[i].Name = names[folders[i].FolderID]
+			if folders[i].Name == "" {
+				folders[i].Name = folders[i].FolderID
+			}
+		}
+		progress.Folders = folders
+	}
+	if failed, ferr := cq.ListFailedContentJobs(ctx, mailboxID, domain.ContentSourceArchive, 20); ferr == nil {
+		for _, job := range failed {
+			progress.Failures = append(progress.Failures, domain.ArchiveFailure{
+				MessageID: job.MessageID, FolderID: job.FolderID, Error: job.LastError,
+			})
+		}
+	}
+	return progress, nil
+}
+
+// Start begins or retries the full-history archive for one active mailbox.
+func (s *Service) Start(ctx context.Context, mailboxID string) error {
+	mb, err := s.opts.Store.Mailboxes().GetMailbox(ctx, mailboxID)
+	if err != nil {
+		return err
+	}
+	if mb.State != domain.MailboxActive {
+		return domain.Errorf(domain.ErrConflict, "mailbox is not active")
+	}
+	st, err := s.loadState(ctx, mailboxID)
+	if err != nil {
+		return err
+	}
+	if st != nil && (st.Status == domain.ArchiveEnumerating || st.Status == domain.ArchiveRunning) {
+		return nil
+	}
+	if st == nil {
+		st = &domain.ArchiveState{StartedAt: s.now().UTC()}
+	}
+	st.Status = domain.ArchiveEnumerating
+	st.EnumerationDone = false
+	st.NextAttemptAt = time.Time{}
+	st.LastError = ""
+	st.FinishedAt = time.Time{}
+	if err := s.saveState(ctx, mailboxID, st); err != nil {
+		return err
+	}
+	if cq := s.queue(s.opts.Store); cq != nil {
+		_, _ = cq.RetryFailedContentJobs(ctx, mailboxID, domain.ContentSourceArchive)
+	}
+	s.emit(mailboxID, "archive-started")
+	return nil
+}
+
+func (s *Service) Pause(ctx context.Context, mailboxID string) error {
+	st, err := s.loadState(ctx, mailboxID)
+	if err != nil {
+		return err
+	}
+	if st == nil {
+		return domain.Errorf(domain.ErrNotFound, "archive not found")
+	}
+	if st.Status == domain.ArchiveDone || st.Status == domain.ArchiveFailed {
+		return domain.Errorf(domain.ErrConflict, "archive is not running")
+	}
+	st.Status = domain.ArchivePaused
+	s.mu.Lock()
+	if cancel := s.enumCancel[mailboxID]; cancel != nil {
+		cancel()
+	}
+	s.mu.Unlock()
+	if err := s.saveState(ctx, mailboxID, st); err != nil {
+		return err
+	}
+	s.emit(mailboxID, "archive-paused")
+	return nil
+}
+
+func (s *Service) Resume(ctx context.Context, mailboxID string) error {
+	st, err := s.loadState(ctx, mailboxID)
+	if err != nil {
+		return err
+	}
+	if st == nil {
+		return domain.Errorf(domain.ErrNotFound, "archive not found")
+	}
+	if st.Status != domain.ArchivePaused {
+		return nil
+	}
+	if st.EnumerationDone {
+		st.Status = domain.ArchiveRunning
+	} else {
+		st.Status = domain.ArchiveEnumerating
+	}
+	st.NextAttemptAt = time.Time{}
+	if err := s.saveState(ctx, mailboxID, st); err != nil {
+		return err
+	}
+	s.emit(mailboxID, "archive-resumed")
+	return nil
+}
+
+// OnMailboxRemoved cancels an in-flight enumeration and deletes queued jobs
+// and archive state for the mailbox.
+func (s *Service) OnMailboxRemoved(ctx context.Context, mailboxID string) {
+	s.mu.Lock()
+	if cancel := s.enumCancel[mailboxID]; cancel != nil {
+		cancel()
+	}
+	delete(s.enumActive, mailboxID)
+	delete(s.enumCancel, mailboxID)
+	s.mu.Unlock()
+	if cq := s.queue(s.opts.Store); cq != nil {
+		_ = cq.DeleteContentJobsByMailbox(ctx, mailboxID)
+	}
+	_ = s.opts.Store.Meta().Delete(ctx, s.metaKey(mailboxID))
+}

@@ -1,7 +1,7 @@
 package store
 
 // SchemaVersion is the latest schema version known to this binary.
-const SchemaVersion int64 = 3
+const SchemaVersion int64 = 4
 
 type migration struct {
 	Version    int64
@@ -325,6 +325,30 @@ var migrations = []migration{
 		Version: 3,
 		Statements: []string{
 			`ALTER TABLE destinations ADD COLUMN client_id TEXT NOT NULL DEFAULT ''`,
+		},
+	},
+	{
+		Version: 4,
+		Statements: []string{
+			`CREATE TABLE IF NOT EXISTS content_jobs (
+				id TEXT PRIMARY KEY,
+				mailbox_id TEXT NOT NULL,
+				message_id TEXT NOT NULL,
+				provider_id TEXT NOT NULL,
+				folder_id TEXT NOT NULL DEFAULT '',
+				source TEXT NOT NULL,
+				state TEXT NOT NULL,
+				attempts BIGINT NOT NULL DEFAULT 0,
+				bytes BIGINT NOT NULL DEFAULT 0,
+				last_error TEXT NOT NULL DEFAULT '',
+				next_attempt_at BIGINT NOT NULL DEFAULT 0,
+				created_at BIGINT NOT NULL,
+				updated_at BIGINT NOT NULL,
+				finished_at BIGINT NOT NULL DEFAULT 0,
+				UNIQUE(mailbox_id, message_id, source)
+			)`,
+			`CREATE INDEX IF NOT EXISTS idx_content_jobs_due ON content_jobs(mailbox_id, state, next_attempt_at, id)`,
+			`CREATE INDEX IF NOT EXISTS idx_content_jobs_source ON content_jobs(mailbox_id, source, state)`,
 		},
 	},
 }

@@ -40,6 +40,8 @@ type Config struct {
 	HTTPClient  *http.Client
 	TokenSource func(ctx context.Context) (string, error)
 	Now         func() time.Time
+	IMAPHost    string
+	IMAPPort    int
 }
 
 // Provider is a Gmail API adapter. It is safe for concurrent use when its
@@ -52,6 +54,8 @@ type Provider struct {
 	tokenSource  func(ctx context.Context) (string, error)
 	now          func() time.Time
 	maxSendBytes int64
+	imapHost     string
+	imapPort     int
 }
 
 var _ domain.Provider = (*Provider)(nil)
@@ -79,6 +83,8 @@ func New(cfg Config) domain.Provider {
 		tokenSource:  cfg.TokenSource,
 		now:          nowFn,
 		maxSendBytes: maxSendBytes,
+		imapHost:     cfg.IMAPHost,
+		imapPort:     cfg.IMAPPort,
 	}
 }
 

@@ -102,6 +102,11 @@ type Config struct {
 	MaxInlineImageBytes  int64
 	MaxInlineImagePixels int
 	CacheFiles           ContentFileStore
+	// ImageFiles stores privacy-permitted remote images fetched during body
+	// prefetch. ImageClient must enforce the public-HTTPS network policy.
+	ImageFiles    ContentFileStore
+	ImageClient   *http.Client
+	ImageMaxBytes int64
 }
 
 // ReasonError wraps a sentinel error with a stable machine-readable reason.
@@ -213,6 +218,7 @@ type RemoteImage struct {
 	Blocked bool   `json:"blocked"`
 	Reason  string `json:"reason,omitempty"`
 	Alt     string `json:"alt,omitempty"`
+	Cached  bool   `json:"cached,omitempty"`
 }
 
 // Link is one sanitized external link. The HTML carries only

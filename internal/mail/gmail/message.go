@@ -23,6 +23,11 @@ type gmailPart struct {
 	Filename string        `json:"filename"`
 	Headers  []gmailHeader `json:"headers"`
 	Parts    []gmailPart   `json:"parts"`
+	Body     struct {
+		Size         int64  `json:"size"`
+		Data         string `json:"data"`
+		AttachmentID string `json:"attachmentId"`
+	} `json:"body"`
 }
 
 type gmailMessage struct {

@@ -669,9 +669,15 @@ func (s *Scheduler) runIncremental(ctx context.Context, mb *domain.Mailbox, prov
 				}
 				return s.recordFailure(ctx, mb.ID, inbox.ProviderID, now, interval, "settings_unavailable", 0, false)
 			}
+			prefetchBodies := false
+			if s.opts.Prefetcher != nil {
+				if v, perr := s.opts.Settings.Bool(ctx, mb.ID, settings.KeyPrefetchNewBodies); perr == nil {
+					prefetchBodies = v
+				}
+			}
 			err := s.store.InTx(ctx, func(st domain.Store) error {
 				for i := range events {
-					if err := s.applyIncrementalEvent(ctx, st, mb, inbox, now, overlap, previousSuccess, settingsSnap, &events[i]); err != nil {
+					if err := s.applyIncrementalEvent(ctx, st, mb, inbox, now, overlap, previousSuccess, settingsSnap, prefetchBodies, &events[i]); err != nil {
 						return err
 					}
 				}
@@ -800,7 +806,7 @@ func (s *Scheduler) applyBaselineEvent(ctx context.Context, st domain.Store, mb 
 	}
 }
 
-func (s *Scheduler) applyIncrementalEvent(ctx context.Context, st domain.Store, mb *domain.Mailbox, inbox *domain.Folder, now time.Time, overlap time.Duration, previousSuccess time.Time, settingsSnap *notifications.ArrivalSettings, ev *domain.SyncEvent) error {
+func (s *Scheduler) applyIncrementalEvent(ctx context.Context, st domain.Store, mb *domain.Mailbox, inbox *domain.Folder, now time.Time, overlap time.Duration, previousSuccess time.Time, settingsSnap *notifications.ArrivalSettings, prefetchBodies bool, ev *domain.SyncEvent) error {
 	switch ev.Kind {
 	case domain.SyncEventBaseline:
 		return s.applyBaselineEvent(ctx, st, mb, inbox, now, ev)
@@ -815,7 +821,7 @@ func (s *Scheduler) applyIncrementalEvent(ctx context.Context, st domain.Store, 
 		if err := st.Messages().UpsertMessage(ctx, m); err != nil {
 			return err
 		}
-		_, err := s.opts.Notifications.ProcessArrival(ctx, st, mb, m, notifications.ArrivalOptions{
+		rec, err := s.opts.Notifications.ProcessArrival(ctx, st, mb, m, notifications.ArrivalOptions{
 			Kind:     "arrival",
 			Reason:   ev.Reason,
 			Now:      now,
@@ -823,7 +829,15 @@ func (s *Scheduler) applyIncrementalEvent(ctx context.Context, st domain.Store, 
 			Overlap:  overlap,
 			Settings: settingsSnap,
 		})
-		return err
+		if err != nil {
+			return err
+		}
+		if rec != nil && rec.Kind == "arrival" && s.opts.Prefetcher != nil && prefetchBodies {
+			if eerr := s.opts.Prefetcher.EnqueueArrival(ctx, st, mb, m); eerr != nil {
+				return eerr
+			}
+		}
+		return nil
 	default:
 		return s.applyCacheOnlyEvent(ctx, st, mb, inbox, now, ev)
 	}

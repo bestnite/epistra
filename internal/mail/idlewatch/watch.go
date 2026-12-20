@@ -1,0 +1,210 @@
+// Package idlewatch holds a dedicated IMAP connection in IDLE on INBOX and
+// calls notify whenever the selected mailbox's message count changes.
+package idlewatch
+
+import (
+	"context"
+	"crypto/tls"
+	"errors"
+	"fmt"
+	"net"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"github.com/emersion/go-imap/v2"
+	"github.com/emersion/go-imap/v2/imapclient"
+
+	"mail/internal/domain"
+)
+
+type Config struct {
+	Host      string
+	Port      int
+	TLSMode   string // "tls" or "starttls"
+	Username  string
+	Password  string
+	Token     func(context.Context) (string, error)
+	TLSConfig *tls.Config
+	Dial      func(ctx context.Context, network, address string) (net.Conn, error)
+}
+
+type xoauth2 struct {
+	username string
+	token    string
+}
+
+func (x *xoauth2) Start() (string, []byte, error) {
+	if strings.TrimSpace(x.username) == "" || strings.TrimSpace(x.token) == "" {
+		return "", nil, errors.New("missing xoauth2 credentials")
+	}
+	initial := "user=" + x.username + "\x01auth=Bearer " + x.token + "\x01\x01"
+	return "XOAUTH2", []byte(initial), nil
+}
+
+func (x *xoauth2) Next(challenge []byte) ([]byte, error) {
+	// A server error challenge is answered with an empty response so the
+	// tagged NO arrives normally and is mapped to ErrUnauthorized.
+	return []byte{}, nil
+}
+
+func normalize(err error) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	var ie *imap.Error
+	if errors.As(err, &ie) {
+		text := strings.ToLower(ie.Text)
+		switch {
+		case strings.Contains(text, "idle"), strings.Contains(text, "not supported"),
+			strings.Contains(text, "unknown command"):
+			return domain.Errorf(domain.ErrUnsupported, "imap idle is unsupported")
+		case strings.Contains(text, "auth"), strings.Contains(text, "login"),
+			strings.Contains(text, "credentials"):
+			return domain.Errorf(domain.ErrUnauthorized, "imap authentication failed")
+		}
+	}
+	return domain.Errorf(domain.ErrUnavailable, "imap idle connection failed")
+}
+
+// WatchInbox blocks until ctx is canceled or the connection fails. notify is
+// invoked from the IMAP reader goroutine and must not block.
+func WatchInbox(ctx context.Context, cfg Config, notify func()) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if strings.TrimSpace(cfg.Host) == "" || cfg.Port <= 0 || cfg.Port > 65535 {
+		return fmt.Errorf("%w: invalid imap host", domain.ErrInvalid)
+	}
+	if cfg.TLSMode == "" {
+		cfg.TLSMode = "tls"
+	}
+	if cfg.TLSMode != "tls" && cfg.TLSMode != "starttls" {
+		return fmt.Errorf("%w: invalid imap tls mode", domain.ErrInvalid)
+	}
+	if cfg.Password == "" && cfg.Token == nil {
+		return fmt.Errorf("%w: imap credentials are required", domain.ErrInvalid)
+	}
+	dialCtx, cancelDial := context.WithTimeout(ctx, 20*time.Second)
+	var conn net.Conn
+	var err error
+	address := net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.Port))
+	if cfg.Dial != nil {
+		conn, err = cfg.Dial(dialCtx, "tcp", address)
+	} else {
+		d := &net.Dialer{Timeout: 20 * time.Second, KeepAlive: 30 * time.Second}
+		conn, err = d.DialContext(dialCtx, "tcp", address)
+	}
+	cancelDial()
+	if err != nil {
+		return domain.Errorf(domain.ErrUnavailable, "imap connection failed")
+	}
+	stopConn := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stopConn()
+
+	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12, ServerName: cfg.Host}
+	if cfg.TLSConfig != nil {
+		tlsCfg = cfg.TLSConfig.Clone()
+		if tlsCfg.ServerName == "" {
+			tlsCfg.ServerName = cfg.Host
+		}
+		if tlsCfg.MinVersion == 0 || tlsCfg.MinVersion < tls.VersionTLS12 {
+			tlsCfg.MinVersion = tls.VersionTLS12
+		}
+		tlsCfg.InsecureSkipVerify = false
+	}
+
+	var armed atomic.Bool
+	var last atomic.Uint32
+	options := &imapclient.Options{
+		TLSConfig: tlsCfg,
+		UnilateralDataHandler: &imapclient.UnilateralDataHandler{
+			Mailbox: func(data *imapclient.UnilateralDataMailbox) {
+				if data == nil || data.NumMessages == nil || !armed.Load() {
+					return
+				}
+				n := *data.NumMessages
+				prev := last.Swap(n)
+				if n != prev && notify != nil {
+					notify()
+				}
+			},
+		},
+	}
+	var client *imapclient.Client
+	if cfg.TLSMode == "tls" {
+		tlsConn := tls.Client(conn, tlsCfg)
+		hsCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		err = tlsConn.HandshakeContext(hsCtx)
+		cancel()
+		if err != nil {
+			_ = conn.Close()
+			return domain.Errorf(domain.ErrUnavailable, "imap TLS handshake failed")
+		}
+		client = imapclient.New(tlsConn, options)
+	} else {
+		client, err = imapclient.NewStartTLS(conn, options)
+		if err != nil {
+			_ = conn.Close()
+			return domain.Errorf(domain.ErrUnavailable, "imap STARTTLS failed")
+		}
+	}
+	defer func() {
+		_ = client.Close()
+		_ = conn.Close()
+	}()
+	if err := client.WaitGreeting(); err != nil {
+		return normalize(err)
+	}
+	if cfg.Token != nil {
+		tok, terr := cfg.Token(ctx)
+		if terr != nil {
+			return terr
+		}
+		if authErr := client.Authenticate(&xoauth2{username: cfg.Username, token: tok}); authErr != nil {
+			return domain.Errorf(domain.ErrUnauthorized, "imap authentication failed")
+		}
+	} else if loginErr := client.Login(cfg.Username, cfg.Password).Wait(); loginErr != nil {
+		return domain.Errorf(domain.ErrUnauthorized, "imap authentication failed")
+	}
+	caps, capErr := client.Capability().Wait()
+	if capErr != nil {
+		return normalize(capErr)
+	}
+	if caps == nil || (!caps.Has(imap.CapIdle) && !caps.Has(imap.CapIMAP4rev2)) {
+		return domain.Errorf(domain.ErrUnsupported, "imap idle is unsupported")
+	}
+	selected, err := client.Select("INBOX", &imap.SelectOptions{ReadOnly: true}).Wait()
+	if err != nil {
+		return normalize(err)
+	}
+	if selected != nil {
+		last.Store(selected.NumMessages)
+	}
+	armed.Store(true)
+	for {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		idleCmd, idleErr := client.Idle()
+		if idleErr != nil {
+			return normalize(idleErr)
+		}
+		done := make(chan error, 1)
+		go func() { done <- idleCmd.Wait() }()
+		select {
+		case <-ctx.Done():
+			_ = idleCmd.Close()
+			<-done
+			return ctx.Err()
+		case waitErr := <-done:
+			if waitErr != nil {
+				return normalize(waitErr)
+			}
+		}
+	}
+}

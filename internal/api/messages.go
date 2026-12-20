@@ -15,7 +15,6 @@ import (
 
 	"mail/internal/app"
 	"mail/internal/domain"
-	"mail/internal/mimeparse"
 	"mail/internal/reader"
 )
 
@@ -631,35 +630,33 @@ func (s *Server) handleMessageAttachment(w http.ResponseWriter, r *http.Request)
 		WriteAPIError(w, APIError(http.StatusUnprocessableEntity, "invalid_part_id", "invalid attachment identifier"))
 		return
 	}
-	_, providerID, prov, opCtx, cancel, err := s.lookupMessageProvider(r.Context(), core, messageID)
+	if _, _, err := domain.ParseMessageID(messageID); err != nil {
+		WriteAPIError(w, APIError(http.StatusNotFound, "not_found", "message not found"))
+		return
+	}
+	mailboxID, _, _ := domain.ParseMessageID(messageID)
+	if mb, merr := loadMailbox(r.Context(), core, mailboxID); merr != nil {
+		WriteAPIError(w, merr)
+		return
+	} else if mb.State == domain.MailboxNeedsReauth {
+		WriteAPIError(w, APIError(http.StatusConflict, "reauthorization_required", "mailbox requires reauthorization"))
+		return
+	}
+	if core.Reader == nil {
+		WriteAPIError(w, APIError(http.StatusServiceUnavailable, "unavailable", "reader is unavailable"))
+		return
+	}
+	data, contentType, filename, err := core.Reader.Attachment(r.Context(), messageID, partID)
 	if err != nil {
-		WriteAPIError(w, err)
-		return
-	}
-	defer cancel()
-	defer prov.Close()
-	raw, err := prov.FetchRaw(opCtx, providerID)
-	if err != nil {
-		WriteAPIError(w, mapMailProviderError(err))
-		return
-	}
-	if int64(len(raw)) > mailMaxRawBytes {
-		WriteAPIError(w, APIError(http.StatusRequestEntityTooLarge, "too_large", "message is too large"))
-		return
-	}
-	opts := mimeparse.DefaultOptions()
-	opts.MaxRawBytes = mailMaxRawBytes
-	data, contentType, filename, _, partErr := mimeparse.PartBytesWithOptions(raw, partID, opts)
-	if partErr != nil {
 		switch {
-		case errors.Is(partErr, domain.ErrNotFound):
+		case errors.Is(err, domain.ErrNotFound):
 			WriteAPIError(w, APIError(http.StatusNotFound, "not_found", "attachment not found"))
-		case errors.Is(partErr, domain.ErrTooLarge):
+		case errors.Is(err, domain.ErrTooLarge):
 			WriteAPIError(w, APIError(http.StatusRequestEntityTooLarge, "too_large", "attachment is too large"))
-		case errors.Is(partErr, domain.ErrInvalid):
+		case errors.Is(err, domain.ErrInvalid):
 			WriteAPIError(w, APIError(http.StatusUnprocessableEntity, "invalid_attachment", "attachment is invalid"))
 		default:
-			WriteAPIError(w, MapError(partErr))
+			WriteAPIError(w, MapError(err))
 		}
 		return
 	}
@@ -679,6 +676,43 @@ func (s *Server) handleMessageAttachment(w http.ResponseWriter, r *http.Request)
 	h.Set("Content-Disposition", disposition+`; filename="`+safeName+`"`)
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Cache-Control", "no-store")
+	h.Set("Referrer-Policy", "no-referrer")
+	h.Set("Content-Security-Policy", "default-src 'none'; sandbox")
+	h.Set("Content-Length", strconv.Itoa(len(data)))
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(data)
+}
+
+// handleRemoteImage serves a prefetched remote image after re-checking the
+// current persistent privacy policy and the authenticated session.
+func (s *Server) handleRemoteImage(w http.ResponseWriter, r *http.Request) {
+	sess, core, ok := s.rawAuthWeb(w, r)
+	if !ok {
+		return
+	}
+	messageID := chi.URLParam(r, "id")
+	imageID, err := strconv.Atoi(chi.URLParam(r, "imageId"))
+	if err != nil || imageID <= 0 {
+		WriteAPIError(w, APIError(http.StatusNotFound, "not_found", "image not found"))
+		return
+	}
+	if core.Reader == nil {
+		WriteAPIError(w, APIError(http.StatusServiceUnavailable, "unavailable", "reader is unavailable"))
+		return
+	}
+	data, contentType, err := core.Reader.CachedRemoteImage(r.Context(), sess.ID, messageID, imageID)
+	if err != nil {
+		if errors.Is(err, domain.ErrNotFound) {
+			WriteAPIError(w, APIError(http.StatusNotFound, "not_found", "image not found"))
+			return
+		}
+		WriteAPIError(w, MapError(err))
+		return
+	}
+	h := w.Header()
+	h.Set("Content-Type", contentType)
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Cache-Control", "private, no-store")
 	h.Set("Referrer-Policy", "no-referrer")
 	h.Set("Content-Security-Policy", "default-src 'none'; sandbox")
 	h.Set("Content-Length", strconv.Itoa(len(data)))
@@ -718,5 +752,6 @@ func init() {
 	registerRawMount(func(r chi.Router, s *Server) {
 		r.Get("/api/messages/{id}/eml", s.handleMessageEML)
 		r.Get("/api/messages/{id}/attachments/{partId}", s.handleMessageAttachment)
+		r.Get("/api/messages/{id}/remote-images/{imageId}", s.handleRemoteImage)
 	})
 }
