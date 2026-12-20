@@ -400,6 +400,7 @@ type mailboxView struct {
 	InitialSync       bool                  `json:"initialSync,omitempty"`
 	Folders           []domain.Folder       `json:"folders"`
 	Sync              []syncStateView       `json:"sync"`
+	Progress          *domain.SyncProgress  `json:"progress,omitempty"`
 }
 
 func buildMailboxView(ctx context.Context, core *app.Core, mb *domain.Mailbox) (*mailboxView, error) {
@@ -468,6 +469,9 @@ func buildMailboxView(ctx context.Context, core *app.Core, mb *domain.Mailbox) (
 	view.PossibleGap = possibleGap
 	view.GapNote = gapNote
 	view.InitialSync = inbox == nil || !inbox.BaselineDone
+	if core.Sync != nil {
+		view.Progress = core.Sync.Progress(mb.ID)
+	}
 	return view, nil
 }
 

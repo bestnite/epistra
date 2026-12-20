@@ -2239,6 +2239,7 @@ export interface components {
             nextRunAt?: string;
             ok: boolean;
             possibleGap?: boolean;
+            progress?: components["schemas"]["SyncProgress"];
             provider?: string;
             providerAccountId?: string;
             /** Format: int64 */
@@ -2277,6 +2278,7 @@ export interface components {
             mailboxId: string;
             paused: boolean;
             possibleGap: boolean;
+            progress?: components["schemas"]["SyncProgress"];
             states: components["schemas"]["SyncStateView"][] | null;
         };
         MailboxTestBody: {
@@ -2304,6 +2306,7 @@ export interface components {
             /** Format: date-time */
             nextRunAt?: string;
             possibleGap: boolean;
+            progress?: components["schemas"]["SyncProgress"];
             provider: string;
             providerAccountId?: string;
             /** Format: int64 */
@@ -3151,7 +3154,9 @@ export interface components {
             /** Format: date-time */
             nextRunAt?: string;
             possibleGap?: boolean;
+            progress?: components["schemas"]["SyncProgress"];
             provider: string;
+            running: boolean;
             state: string;
         };
         StatusNotifications: {
@@ -3174,6 +3179,19 @@ export interface components {
             syncStates: components["schemas"]["ApiStatusSyncStateView"][] | null;
             version: string;
             workersPaused: boolean;
+        };
+        SyncProgress: {
+            /** Format: int64 */
+            pages: number;
+            phase: string;
+            /** Format: int64 */
+            processed: number;
+            /** Format: date-time */
+            startedAt: string;
+            /** Format: int64 */
+            total?: number;
+            /** Format: date-time */
+            updatedAt: string;
         };
         SyncStateView: {
             baselineDone: boolean;

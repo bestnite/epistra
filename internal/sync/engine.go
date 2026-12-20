@@ -36,6 +36,7 @@ func (e *categoryError) RetryAfter() time.Duration { return e.retryAfter }
 // holds the caller's single-flight slot and acquires the shared throttle lease
 // for the mailbox's upstream host around all provider calls.
 func (s *Scheduler) execMailboxRun(ctx context.Context, mb *domain.Mailbox) error {
+	s.startProgress(mb.ID)
 	now := s.clock()
 	interval, err := s.interval(ctx, mb.ID)
 	if err != nil {
@@ -77,14 +78,26 @@ func (s *Scheduler) execMailboxRun(ctx context.Context, mb *domain.Mailbox) erro
 		return s.runRebuild(ctx, mb, provider, inbox, interval, now, "inbox_changed", 0)
 	}
 	if state == nil || state.Cursor == "" {
+		s.beginProgress(mb.ID, ProgressBaseline, inboxTotal(inbox))
 		return s.runBaseline(ctx, mb, provider, inbox, interval, now, state)
 	}
 	if !state.BaselineDone {
 		// A boundary was persisted before an interrupted baseline listing.
 		// Resume silently from that captured boundary without recapturing it.
+		s.beginProgress(mb.ID, ProgressBaseline, inboxTotal(inbox))
 		return s.runBaselinePages(ctx, mb, provider, inbox, interval, now, state, 0)
 	}
+	s.beginProgress(mb.ID, ProgressIncremental, 0)
 	return s.runIncremental(ctx, mb, provider, inbox, interval, now, state)
+}
+
+// inboxTotal returns the provider-reported inbox size when it is known,
+// otherwise zero so the API omits the progress denominator.
+func inboxTotal(inbox *domain.Folder) int {
+	if inbox == nil || !inbox.CountsKnown || inbox.TotalCount <= 0 {
+		return 0
+	}
+	return inbox.TotalCount
 }
 
 func findInboxState(states []domain.SyncState) *domain.SyncState {
@@ -465,6 +478,7 @@ func (s *Scheduler) runBaselinePages(ctx context.Context, mb *domain.Mailbox, pr
 				return s.recordFailure(ctx, mb.ID, inbox.ProviderID, now, interval, "apply_failed", 0, false)
 			}
 		}
+		s.advanceProgress(mb.ID, len(res.Events), 1)
 		if res.Done {
 			break
 		}
@@ -518,6 +532,7 @@ func (s *Scheduler) runBaselinePages(ctx context.Context, mb *domain.Mailbox, pr
 // captures a fresh boundary and rebuilds silently. The arrival ledger is kept
 // so replaying old messages never produces alerts.
 func (s *Scheduler) runRebuild(ctx context.Context, mb *domain.Mailbox, provider domain.Provider, inbox *domain.Folder, interval time.Duration, now time.Time, note string, depth int) error {
+	s.beginProgress(mb.ID, ProgressRebuild, inboxTotal(inbox))
 	note = sanitizedReason(note, "rebuild_requested")
 	err := s.store.InTx(ctx, func(st domain.Store) error {
 		if err := st.Messages().DeleteMessagesByMailbox(ctx, mb.ID); err != nil {
@@ -668,6 +683,7 @@ func (s *Scheduler) runIncremental(ctx context.Context, mb *domain.Mailbox, prov
 				return s.recordFailure(ctx, mb.ID, inbox.ProviderID, now, interval, "apply_failed", 0, false)
 			}
 		}
+		s.advanceProgress(mb.ID, len(res.Events), 1)
 		if !res.Done {
 			next := res.NextPageToken
 			if next == "" {

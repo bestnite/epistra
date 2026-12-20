@@ -9,12 +9,14 @@
   } from '$lib/i18n/index.svelte';
   import { app } from '$lib/state.svelte';
   import { router } from '$lib/router.svelte';
+  import { announceSyncStarted, onSyncStarted } from '$lib/sync-bus';
   import { copyText, formatDate as fmtDate } from '$lib/utils';
   import Button from '$lib/components/ui/Button.svelte';
   import IconButton from '$lib/components/ui/IconButton.svelte';
   import Input from '$lib/components/ui/Input.svelte';
   import Select from '$lib/components/ui/Select.svelte';
   import Checkbox from '$lib/components/ui/Checkbox.svelte';
+  import SyncProgress from '$lib/components/SyncProgress.svelte';
   import Switch from '$lib/components/ui/Switch.svelte';
   import Badge from '$lib/components/ui/Badge.svelte';
   import Dialog from '$lib/components/ui/Dialog.svelte';
@@ -114,6 +116,7 @@
   const SYNC_POLL_TIMEOUT_MS = 120000;
   let syncPollTimer: ReturnType<typeof setTimeout> | undefined;
   let syncPollSeq = 0;
+  let stopSyncEvents: (() => void) | undefined;
   const tlsOptions = $derived([
     { value: 'tls', label: t('settings.connections.tlsImplicit') },
     { value: 'starttls', label: t('settings.connections.tlsStarttls') }
@@ -158,25 +161,35 @@
     if (oauth || q.get('connected') || q.get('error')) router.replaceQuery({}, '/settings/connections');
     void (async () => {
       await loadAll();
-      if (!oauthSuccess) return;
+      if (!oauthSuccess) {
+        if (mailboxSyncBusy(mailboxes)) pollMailboxSync();
+        return;
+      }
       const target = oauthMailbox ? mailboxes.find((m) => m.id === oauthMailbox) : undefined;
       if (oauthMailbox) {
         // A freshly connected mailbox waits for its silent baseline; a
         // reconnected mailbox already has a previous lastSuccessAt, so watch
         // for the immediate trigger to record a new attempt instead.
         const watchAttempt = Boolean(target && !target.initialSync && target.lastSuccessAt);
-        pollMailboxSync(
-          oauthMailbox,
-          watchAttempt && target ? { lastAttemptAt: target.lastAttemptAt, lastSuccessAt: target.lastSuccessAt } : undefined,
-          SYNC_POLL_TIMEOUT_MS
-        );
-      } else {
+        const since = watchAttempt && target
+          ? { lastAttemptAt: target.lastAttemptAt, lastSuccessAt: target.lastSuccessAt }
+          : undefined;
+        if (since || mailboxSyncBusy(mailboxes, oauthMailbox)) {
+          pollMailboxSync(oauthMailbox, since, SYNC_POLL_TIMEOUT_MS);
+        }
+      } else if (mailboxSyncBusy(mailboxes)) {
         pollMailboxSync(undefined, undefined, SYNC_POLL_TIMEOUT_MS);
       }
     })();
+    stopSyncEvents = onSyncStarted(() => {
+      void refreshMailboxes().then(() => {
+        if (mailboxSyncBusy(mailboxes)) pollMailboxSync();
+      });
+    });
   });
 
   onDestroy(() => {
+    stopSyncEvents?.();
     stopSyncPolling();
   });
 
@@ -224,11 +237,12 @@
     await onChanged?.();
   }
 
-  function mailboxSyncPending(
+  function mailboxSyncBusy(
     list: MailboxView[],
     targetId?: string,
     since?: { lastAttemptAt?: string; lastSuccessAt?: string }
   ): boolean {
+    if (list.some((m) => Boolean(m.progress))) return true;
     if (list.some((m) => m.state === 'active' && !m.lastError && (m.initialSync || !m.lastSuccessAt))) return true;
     if (!targetId || !since) return false;
     const target = list.find((m) => m.id === targetId);
@@ -251,7 +265,7 @@
   ) {
     stopSyncPolling();
     const seq = syncPollSeq;
-    const deadline = Date.now() + timeoutMs;
+    let deadline = Date.now() + timeoutMs;
     const tick = async () => {
       if (seq !== syncPollSeq) return;
       try {
@@ -262,10 +276,13 @@
         // Keep the last list and retry until the deadline.
       }
       if (seq !== syncPollSeq) return;
-      if (!mailboxSyncPending(mailboxes, targetId, since)) {
+      if (!mailboxSyncBusy(mailboxes, targetId, since)) {
         await onChanged?.();
         return;
       }
+      // A baseline may run for many minutes; keep polling as long as the
+      // server reports concrete progress.
+      if (mailboxes.some((m) => m.progress)) deadline = Date.now() + timeoutMs;
       if (Date.now() >= deadline) return;
       syncPollTimer = setTimeout(() => {
         syncPollTimer = undefined;
@@ -361,8 +378,13 @@
         await api.mailboxes.resume(m.id);
         app.toast({ title: t('settings.connections.resume'), variant: 'success', duration: 1800 });
       } else if (action === 'refresh') {
-        await api.mailboxes.refresh(m.id);
-        app.toast({ title: t('sidebar.refresh'), variant: 'success', duration: 1800 });
+        const since = { lastAttemptAt: m.lastAttemptAt, lastSuccessAt: m.lastSuccessAt };
+        const res = await api.mailboxes.refresh(m.id);
+        announceSyncStarted();
+        await refreshMailboxes();
+        if (res.coalesced || mailboxSyncBusy(mailboxes, m.id, since)) {
+          pollMailboxSync(m.id, since, SYNC_POLL_TIMEOUT_MS);
+        }
       } else {
         const res = await api.mailboxes.reconnect(m.id);
         if (res?.authorizeUrl) {
@@ -811,7 +833,11 @@
                     <h3 class="truncate text-sm font-semibold">{m.name}</h3>
                     <Badge variant="outline">{providerName(m.provider)}</Badge>
                     <Badge variant={m.state === 'active' ? 'success' : m.state === 'error' ? 'destructive' : 'warning'}>{mailboxStateLabel(m.state)}</Badge>
-                    {#if m.initialSync || !m.lastSuccessAt}<Badge variant="outline">{t('settings.connections.initialSyncStarting')}</Badge>{/if}
+                    {#if m.progress}
+                      <Badge variant="outline">{t('settings.connections.syncing')}</Badge>
+                    {:else if m.initialSync || !m.lastSuccessAt}
+                      <Badge variant="outline">{t('settings.connections.initialSyncStarting')}</Badge>
+                    {/if}
                     {#if m.possibleGap}<Badge variant="warning">{t('settings.connections.gap')}</Badge>{/if}
                     {#if !m.hasCredential}<Badge variant="destructive">{t('settings.connections.passwordRequired')}</Badge>{/if}
                   </div>
@@ -820,6 +846,9 @@
                     <div class="flex gap-1"><dt>{t('settings.connections.lastSuccess', { time: fmt(m.lastSuccessAt) })}</dt></div>
                     <div class="flex gap-1"><dt>{t('settings.connections.nextCheck', { time: fmt(m.nextRunAt) })}</dt></div>
                   </dl>
+                  {#if m.progress}
+                    <div class="mt-2"><SyncProgress mailbox={m} /></div>
+                  {/if}
                   {#if m.lastError}<p class="mt-1 flex items-start gap-1 text-xs text-destructive"><CircleAlert class="mt-0.5 size-3.5 shrink-0" aria-hidden="true" /><span>{errorCategory(m.lastError)} · <span class="break-all">{m.lastError}</span></span></p>{/if}
                   {#if m.possibleGap}<p class="mt-1 flex items-start gap-1 text-xs text-warning-fg"><TriangleAlert class="mt-0.5 size-3.5 shrink-0" aria-hidden="true" /><span>{m.gapNote || t('settings.connections.gap')}</span></p>{/if}
                 </div>
@@ -836,8 +865,8 @@
                   <IconButton label={t('settings.connections.reconnect')} size="sm" disabled={Boolean(busy)} onclick={() => reconnectMailbox(m)}>
                     {#if busy === 'reconnect'}<LoaderCircle class="size-3.5 animate-spin" aria-hidden="true" />{:else}<RotateCw class="size-3.5" aria-hidden="true" />{/if}
                   </IconButton>
-                  <IconButton label={t('sidebar.refresh')} size="sm" disabled={Boolean(busy)} onclick={() => mailboxAction(m, 'refresh')}>
-                    {#if busy === 'refresh'}<LoaderCircle class="size-3.5 animate-spin" aria-hidden="true" />{:else}<RefreshCw class="size-3.5" aria-hidden="true" />{/if}
+                  <IconButton label={m.progress ? t('sidebar.refreshing') : t('sidebar.refresh')} size="sm" disabled={Boolean(busy) || Boolean(m.progress)} onclick={() => mailboxAction(m, 'refresh')}>
+                    {#if busy === 'refresh' || m.progress}<LoaderCircle class="size-3.5 animate-spin" aria-hidden="true" />{:else}<RefreshCw class="size-3.5" aria-hidden="true" />{/if}
                   </IconButton>
                   <IconButton label={t('settings.connections.clearCache')} size="sm" disabled={Boolean(busy)} onclick={() => askClearCache(m)}>
                     {#if busy === 'clear-cache'}<LoaderCircle class="size-3.5 animate-spin" aria-hidden="true" />{:else}<Eraser class="size-3.5" aria-hidden="true" />{/if}

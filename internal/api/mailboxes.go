@@ -746,6 +746,7 @@ type mailboxReconnectBody struct {
 	InitialSync       bool                   `json:"initialSync,omitempty"`
 	Folders           []domain.Folder        `json:"folders,omitempty"`
 	Sync              []syncStateView        `json:"sync,omitempty"`
+	Progress          *domain.SyncProgress   `json:"progress,omitempty"`
 }
 
 type mailboxReconnectOutput struct {
@@ -765,6 +766,7 @@ func reconnectBodyFromView(view *mailboxView, authorizeURL string) mailboxReconn
 		InitialSync:   view.InitialSync,
 		Folders:       view.Folders,
 		Sync:          view.Sync,
+		Progress:      view.Progress,
 	}
 	body.ID = view.ID
 	body.Name = view.Name
@@ -880,7 +882,7 @@ func (s *Server) handleMailboxRefresh(ctx context.Context, in *mailboxIDInput) (
 	if s.RT.Paused() {
 		return nil, APIError(http.StatusConflict, "workers_paused", "background workers are paused")
 	}
-	res, err := core.Sync.TriggerInbox(ctx, in.ID)
+	res, err := core.Sync.StartInbox(ctx, in.ID)
 	if err != nil {
 		return nil, MapError(err)
 	}
@@ -898,10 +900,11 @@ func (s *Server) handleMailboxRefresh(ctx context.Context, in *mailboxIDInput) (
 
 type mailboxSyncOutput struct {
 	Body struct {
-		MailboxID   string          `json:"mailboxId"`
-		States      []syncStateView `json:"states"`
-		Paused      bool            `json:"paused"`
-		PossibleGap bool            `json:"possibleGap"`
+		MailboxID   string               `json:"mailboxId"`
+		States      []syncStateView      `json:"states"`
+		Paused      bool                 `json:"paused"`
+		PossibleGap bool                 `json:"possibleGap"`
+		Progress    *domain.SyncProgress `json:"progress,omitempty"`
 	}
 }
 
@@ -931,6 +934,9 @@ func (s *Server) handleMailboxSync(ctx context.Context, in *mailboxGetInput) (*m
 	out.Body.States = views
 	out.Body.Paused = s.RT.Paused()
 	out.Body.PossibleGap = possibleGap
+	if core.Sync != nil {
+		out.Body.Progress = core.Sync.Progress(mb.ID)
+	}
 	return out, nil
 }
 

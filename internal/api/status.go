@@ -19,17 +19,19 @@ type statusDatabase struct {
 }
 
 type statusMailbox struct {
-	ID            string     `json:"id"`
-	Name          string     `json:"name"`
-	Provider      string     `json:"provider"`
-	Email         string     `json:"email"`
-	State         string     `json:"state"`
-	LastSuccessAt *time.Time `json:"lastSuccessAt,omitempty"`
-	LastAttemptAt *time.Time `json:"lastAttemptAt,omitempty"`
-	NextRunAt     *time.Time `json:"nextRunAt,omitempty"`
-	LastError     string     `json:"lastError,omitempty"`
-	PossibleGap   bool       `json:"possibleGap,omitempty"`
-	GapNote       string     `json:"gapNote,omitempty"`
+	ID            string               `json:"id"`
+	Name          string               `json:"name"`
+	Provider      string               `json:"provider"`
+	Email         string               `json:"email"`
+	State         string               `json:"state"`
+	LastSuccessAt *time.Time           `json:"lastSuccessAt,omitempty"`
+	LastAttemptAt *time.Time           `json:"lastAttemptAt,omitempty"`
+	NextRunAt     *time.Time           `json:"nextRunAt,omitempty"`
+	LastError     string               `json:"lastError,omitempty"`
+	PossibleGap   bool                 `json:"possibleGap,omitempty"`
+	GapNote       string               `json:"gapNote,omitempty"`
+	Running       bool                 `json:"running"`
+	Progress      *domain.SyncProgress `json:"progress,omitempty"`
 }
 
 // apiStatusSyncStateView is the sanitized checkpoint view exposed by the API. Provider
@@ -183,6 +185,8 @@ func (s *Server) handleStatus(ctx context.Context, in *struct {
 			}
 			view.PossibleGap = ms.PossibleGap
 			view.GapNote = ms.GapNote
+			view.Running = ms.Running
+			view.Progress = ms.Progress
 		}
 		if inboxState != nil {
 			if view.LastSuccessAt == nil {

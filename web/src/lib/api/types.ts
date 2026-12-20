@@ -105,6 +105,7 @@ export interface MailboxView extends Mailbox {
   folders?: Folder[];
   sync?: SyncState[];
   initialSync?: boolean;
+  progress?: SyncProgress;
 }
 
 export interface Draft {
@@ -643,6 +644,15 @@ export interface SyncState {
   updatedAt?: string;
 }
 
+export interface SyncProgress {
+  phase: 'preparing' | 'baseline' | 'incremental' | 'rebuild' | string;
+  processed: number;
+  pages: number;
+  total?: number;
+  startedAt: string;
+  updatedAt: string;
+}
+
 export interface CacheStats {
   messages: number;
   messageBytes: number;
@@ -674,6 +684,8 @@ export interface StatusMailbox {
   lastError?: string;
   possibleGap?: boolean;
   gapNote?: string;
+  running?: boolean;
+  progress?: SyncProgress;
 }
 
 export interface StatusResponse {

@@ -4,6 +4,7 @@
   import { t, localizeError, folderRoleLabel } from '$lib/i18n/index.svelte';
   import { app, saveScroll, readScroll } from '$lib/state.svelte';
   import { router } from '$lib/router.svelte';
+  import { announceSyncStarted, onSyncStarted } from '$lib/sync-bus';
   import { cn, formatDate } from '$lib/utils';
   import MailSidebar from '$lib/components/MailSidebar.svelte';
   import ReaderPane from '$lib/components/ReaderPane.svelte';
@@ -13,6 +14,7 @@
   import Badge from '$lib/components/ui/Badge.svelte';
   import Dialog from '$lib/components/ui/Dialog.svelte';
   import ScrollArea from '$lib/components/ui/ScrollArea.svelte';
+  import SyncProgress from '$lib/components/SyncProgress.svelte';
   import Skeleton from '$lib/components/ui/Skeleton.svelte';
   import HintTip from '$lib/components/ui/HintTip.svelte';
   import Banner from '$lib/components/ui/Banner.svelte';
@@ -27,7 +29,7 @@
   // Upper bound on provider pages scanned in one "load older" action while a filter matches nothing.
   const OLDER_SCAN_PAGE_CAP = 10;
   const NORMAL_REFRESH_MS = 30000;
-  const INITIAL_SYNC_REFRESH_MS = 2000;
+  const SYNC_ACTIVE_REFRESH_MS = 2000;
 
   let mailboxes = $state<MailboxView[]>([]);
   let status = $state<StatusResponse | null>(null);
@@ -110,6 +112,22 @@
   const showReader = $derived(!singlePane || Boolean(selectedId));
   const showList = $derived(!singlePane || !selectedId);
   const sidebarVisible = $derived(!singlePane && !sidebarCollapsed && !sidebarDrawer);
+  const activeSync = $derived(mailboxes.filter((m) => Boolean(m.progress)));
+  const pendingInitial = $derived(
+    status?.workersPaused
+      ? []
+      : mailboxes.filter((m) => m.state === 'active' && !m.lastError && (m.initialSync || !m.lastSuccessAt))
+  );
+  const listSyncing = $derived(
+    selectedMailbox
+      ? Boolean(selectedMailbox.progress) || pendingInitial.some((m) => m.id === selectedMailbox.id)
+      : activeSync.length > 0 || pendingInitial.length > 0
+  );
+  const syncBusy = $derived(refreshing || listSyncing);
+  const syncNotices = $derived.by(() => {
+    const scoped = selectedMailbox ? [selectedMailbox] : mailboxes;
+    return scoped.filter((m) => Boolean(m.progress) || pendingInitial.some((p) => p.id === m.id));
+  });
 
   function folderDisplayName(f: Folder): string {
     if (f.role && ['inbox', 'sent', 'drafts', 'trash', 'junk', 'archive'].includes(f.role)) return folderRoleLabel(f.role);
@@ -169,6 +187,12 @@
     const onVis = () => { if (!document.hidden) void silentRefresh().then(scheduleRefresh); };
     window.addEventListener('focus', onFocus);
     document.addEventListener('visibilitychange', onVis);
+    const stopSyncEvents = onSyncStarted(() => {
+      if (refreshDisposed) return;
+      void loadMailboxesAndStatus(false).then(() => {
+        if (!refreshDisposed) scheduleRefresh();
+      });
+    });
 
     const onKey = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
@@ -204,6 +228,7 @@
       window.removeEventListener('focus', onFocus);
       document.removeEventListener('visibilitychange', onVis);
       window.removeEventListener('keydown', onKey);
+      stopSyncEvents();
       refreshDisposed = true;
       if (refreshTimer) clearTimeout(refreshTimer);
       refreshTimer = null;
@@ -280,22 +305,29 @@
   }
 
   function hasPendingInitialSync(): boolean {
-    return mailboxes.some((m) => m.state === 'active' && !m.lastError && (m.initialSync || !m.lastSuccessAt));
+    return pendingInitial.length > 0;
+  }
+
+  function hasActiveSync(): boolean {
+    return mailboxes.some((m) => Boolean(m.progress));
+  }
+
+  function needsSyncPolling(): boolean {
+    return hasActiveSync() || hasPendingInitialSync();
   }
 
   async function scheduledRefresh() {
     if (loadingMore || loadingOlder) return;
-    const wasPending = hasPendingInitialSync();
-    if (!wasPending) {
+    if (!needsSyncPolling()) {
       await silentRefresh();
       return;
     }
-    // While a first sync is running, only poll mailbox state; don't reload the
+    // While a sync is running, only poll mailbox state; don't reload the
     // message list every couple of seconds.
     await loadMailboxesAndStatus(false);
-    if (hasPendingInitialSync()) return;
-    // The first sync just completed: refresh folders and the message list once
-    // so newly synced data appears without waiting for the 30s cadence.
+    if (needsSyncPolling()) return;
+    // The sync just completed: refresh folders and the message list once so
+    // newly synced data appears without waiting for the 30s cadence.
     await loadMailboxesAndStatus(false);
     await loadMessages(true, false, false);
   }
@@ -303,7 +335,7 @@
   function scheduleRefresh() {
     if (refreshDisposed) return;
     if (refreshTimer) clearTimeout(refreshTimer);
-    const delay = hasPendingInitialSync() ? INITIAL_SYNC_REFRESH_MS : NORMAL_REFRESH_MS;
+    const delay = needsSyncPolling() ? SYNC_ACTIVE_REFRESH_MS : NORMAL_REFRESH_MS;
     refreshTimer = setTimeout(async () => {
       refreshTimer = null;
       if (!document.hidden) await scheduledRefresh();
@@ -480,22 +512,23 @@
   }
 
   async function manualRefresh() {
-    if (refreshing) return;
+    if (refreshing || listSyncing) return;
     refreshing = true;
     try {
       const ids = mailboxId ? [mailboxId] : mailboxes.map((m) => m.id);
-      if (!ids.length) {
-        await loadMailboxesAndStatus(false);
-        await loadMessages(true);
-        return;
-      }
-      const results = await Promise.allSettled(ids.map((id) => api.mailboxes.refresh(id)));
+      const results = ids.length
+        ? await Promise.allSettled(ids.map((id) => api.mailboxes.refresh(id)))
+        : [];
       const failed = results.filter((r) => r.status === 'rejected').length;
+      if (results.some((r) => r.status === 'fulfilled')) announceSyncStarted();
       await loadMailboxesAndStatus(false);
-      await loadMessages(true);
       if (failed > 0) {
         app.toast({ title: t('list.errorTitle'), description: `${failed}/${ids.length}`, variant: 'warning' });
       }
+      // The refresh endpoint starts the run and returns immediately; the
+      // message list is reloaded once polling sees the run finish.
+      if (!needsSyncPolling()) await loadMessages(true);
+      scheduleRefresh();
     } finally {
       refreshing = false;
     }
@@ -730,6 +763,7 @@
       onresumeWorkers={resumeWorkers}
       oncollapse={toggleCollapse}
       onrefresh={manualRefresh}
+      syncing={syncBusy}
     />
   {/if}
 
@@ -758,6 +792,7 @@
           onlogout={logout}
           onresumeWorkers={resumeWorkers}
           onrefresh={manualRefresh}
+          syncing={syncBusy}
         />
       </div>
     </div>
@@ -778,13 +813,21 @@
         <h1 class="pane-title" title={listSubtitle}>{listTitle}</h1>
         <span class="count-label">{t('list.count', { count: messages.length })}</span>
         <span class="head-spacer"></span>
-        <IconButton label={t('sidebar.refresh')} onclick={manualRefresh} disabled={refreshing}>
-          <RefreshCw class={cn('size-4', refreshing && 'animate-spin')} aria-hidden="true" />
+        <IconButton label={syncBusy ? t('sidebar.refreshing') : t('sidebar.refresh')} onclick={manualRefresh} disabled={syncBusy}>
+          <RefreshCw class={cn('size-4', syncBusy && 'animate-spin')} aria-hidden="true" />
         </IconButton>
         <IconButton label={t('sidebar.compose')} onclick={() => router.navigate(composeHref)}>
           <Pencil class="size-4" aria-hidden="true" />
         </IconButton>
       </header>
+
+      {#if syncNotices.length > 0}
+        <div class="sync-notices">
+          {#each syncNotices as m (m.id)}
+            <SyncProgress mailbox={m} showName={unified} />
+          {/each}
+        </div>
+      {/if}
 
       <div class="list-tools">
         <form class="search-box" role="search" onsubmit={(e) => { e.preventDefault(); submitQuickSearch(); }}>

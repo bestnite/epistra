@@ -397,6 +397,16 @@ export const zhCN = {
   'sidebar.mailboxActive': '同步正常',
   'sidebar.selectMailbox': '查看邮箱 {name}',
 
+  // Sync progress
+  'sync.preparing': '正在准备同步…',
+  'sync.waiting': '等待同步…',
+  'sync.baseline': '首次同步：已同步 {processed} 封',
+  'sync.baselineTotal': '首次同步：已同步 {processed} / {total} 封',
+  'sync.incremental': '正在检查新邮件…',
+  'sync.incrementalProcessed': '正在检查新邮件：已处理 {processed} 封',
+  'sync.rebuild': '正在重建邮件缓存：已处理 {processed} 封',
+  'sync.rebuildTotal': '正在重建邮件缓存：已处理 {processed} / {total} 封',
+
   // Message list
   'list.titleUnified': '统一收件箱',
   'list.titleFolder': '{folder}',
@@ -1777,6 +1787,7 @@ export const zhCN = {
   'settings.connections.initialSync': '初始同步进度：{progress}',
   'settings.connections.initialSyncStarting': '正在准备初始同步',
   'settings.connections.initialSyncDone': '初始同步已完成',
+  'settings.connections.syncing': '同步中',
   'settings.connections.pause': '暂停邮箱',
   'settings.connections.resume': '恢复邮箱',
   'settings.connections.reconnectAction': '重新连接并立即同步',

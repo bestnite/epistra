@@ -706,6 +706,40 @@
   .status-dot { width: 7px; height: 7px; border-radius: 999px; background: var(--success); flex: 0 0 auto; }
   .status-dot.warn { background: var(--warning); }
   .status-dot.error { background: var(--destructive); }
+  .sync-notices {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    padding: 0.5rem 0.75rem;
+    border-bottom: 1px solid var(--border);
+  }
+  .sync-progress { display: flex; flex-direction: column; gap: 0.35rem; min-width: 0; }
+  .sync-progress-head {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    min-width: 0;
+    font-size: 0.75rem;
+    line-height: 1.35;
+    color: var(--muted-foreground);
+  }
+  .sync-progress-percent { flex: 0 0 auto; font-variant-numeric: tabular-nums; color: var(--foreground); }
+  .sync-progress-track { height: 4px; overflow: hidden; border-radius: 999px; background: var(--muted); }
+  .sync-progress-fill { height: 100%; border-radius: inherit; background: var(--primary); transition: width 0.3s ease; }
+  .sync-progress-indeterminate {
+    width: 35%;
+    height: 100%;
+    border-radius: inherit;
+    background: var(--primary);
+    animation: sync-progress-slide 1.2s ease-in-out infinite;
+  }
+  @keyframes sync-progress-slide {
+    from { transform: translateX(-100%); }
+    to { transform: translateX(300%); }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .sync-progress-indeterminate { width: 100%; animation: none; opacity: 0.4; }
+  }
   .sidebar-warning {
     margin: 0 0.75rem 0.5rem;
     padding: 0.5rem 0.625rem;

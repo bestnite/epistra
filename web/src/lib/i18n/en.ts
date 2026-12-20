@@ -399,6 +399,16 @@ export const en: Record<MessageKey, string> = {
   'sidebar.mailboxActive': 'Sync healthy',
   'sidebar.selectMailbox': 'View mailbox {name}',
 
+  // Sync progress
+  'sync.preparing': 'Preparing to sync…',
+  'sync.waiting': 'Waiting to sync…',
+  'sync.baseline': 'Initial sync: {processed} synced',
+  'sync.baselineTotal': 'Initial sync: {processed} of {total} synced',
+  'sync.incremental': 'Checking for new mail…',
+  'sync.incrementalProcessed': 'Checking for new mail: {processed} processed',
+  'sync.rebuild': 'Rebuilding mail cache: {processed} processed',
+  'sync.rebuildTotal': 'Rebuilding mail cache: {processed} of {total} processed',
+
   // Message list
   'list.titleUnified': 'Unified Inbox',
   'list.titleFolder': '{folder}',
@@ -1779,6 +1789,7 @@ export const en: Record<MessageKey, string> = {
   'settings.connections.initialSync': 'Initial sync progress: {progress}',
   'settings.connections.initialSyncStarting': 'Preparing initial sync',
   'settings.connections.initialSyncDone': 'Initial sync complete',
+  'settings.connections.syncing': 'Syncing',
   'settings.connections.pause': 'Pause mailbox',
   'settings.connections.resume': 'Resume mailbox',
   'settings.connections.reconnectAction': 'Reconnect and sync now',

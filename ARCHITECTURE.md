@@ -613,7 +613,7 @@ opaque notification token and redirect to a validated local SPA route
 
 ### 6.2 Connections and mailboxes
 
-- `GET /api/connections` → `{providers:{gmail:{configured, clientId, hasSecret, callbackUrl}, graph:{...}}, mailboxes:[MailboxView]}`. `MailboxView` = Mailbox + `hasCredential`, `lastSuccessAt`, `nextRunAt`, `possibleGap`, `folders`.
+- `GET /api/connections` → `{providers:{gmail:{configured, clientId, hasSecret, callbackUrl}, graph:{...}}, mailboxes:[MailboxView]}`. `MailboxView` = Mailbox + `hasCredential`, `lastSuccessAt`, `nextRunAt`, `possibleGap`, `folders`, `sync`, `initialSync`, `progress?`.
 - `PUT /api/connections/{provider}` `{clientId, clientSecret?}` (fresh auth when changing secret) → `{provider, configured, callbackUrl}`; empty clientSecret keeps existing; `DELETE /api/connections/{provider}` clears client ID and secret.
 - `POST /api/connections/{provider}/authorize` `{mailboxId?}` → `{authorizeUrl}` (single-use OAuth state bound to session; mailboxId reconnects existing mailbox).
 - `GET /api/oauth/callback/{provider}?code=&state=&error=` → browser redirect to `/settings/connections?oauth=success|error&mailbox=<id>` (local route only).
@@ -624,8 +624,9 @@ opaque notification token and redirect to a validated local SPA route
 - `GET /api/mailboxes/{id}` → `MailboxView`.
 - `PATCH /api/mailboxes/{id}` `{name?, displayName?, sortOrder?, sentPolicy?, sentFolderId?, folderMapping?}` → updates identity/folders.
 - `DELETE /api/mailboxes/{id}` → 409 `{status:409, title:"mailbox_busy", detail, unresolvedAttempts, draftCount}` when unresolved send attempt or local draft remains; otherwise deletes credentials/config/cache/queued alerts/mailbox-scoped rules+settings/attempts history while leaving provider mail untouched. `{ok:true}`.
-- `POST /api/mailboxes/{id}/pause` → state paused, stops background checks. `POST .../resume` → active, recompute due time. `POST .../reconnect` → clears error, triggers immediate sync (for OAuth needing reauth returns authorize URL via `/api/connections/.../authorize` instead). `POST .../clear-cache` → deletes cached metadata for mailbox without replaying alerts. `POST .../refresh` → coalesced manual inbox check `{started:true}`.
-- `GET /api/mailboxes/{id}/sync` → `{mailboxId, states:[SyncState], paused, possibleGap}`.
+- `POST /api/mailboxes/{id}/pause` → state paused, stops background checks. `POST .../resume` → active, recompute due time. `POST .../reconnect` → clears error, triggers immediate sync (for OAuth needing reauth returns authorize URL via `/api/connections/.../authorize` instead). `POST .../clear-cache` → deletes cached metadata for mailbox without replaying alerts. `POST .../refresh` → starts a coalesced manual inbox check and returns `{started, coalesced, skipped, reason?}` without waiting for the provider; the run continues if the page closes.
+- `SyncProgress` = `{phase:"preparing"|"baseline"|"incremental"|"rebuild", processed, pages, total?, startedAt, updatedAt}`. It is transient, present on `MailboxView.progress` / `/api/status` / `/api/mailboxes/{id}/sync` only while that mailbox's run is in flight, and cleared when the run finishes. `total` is the provider-reported inbox size when known.
+- `GET /api/mailboxes/{id}/sync` → `{mailboxId, states:[SyncState], paused, possibleGap, progress?}`.
 - `GET /api/mailboxes/{id}/folders` → `{folders:[Folder], countsKnown}`.
 - `GET /api/mailboxes/{id}/folders/{folderId}/older?pageToken=&limit=` → provider page `MessagePage` directly; may cache metadata silently (no alerts, no read-marking).
 
@@ -716,7 +717,7 @@ opaque notification token and redirect to a validated local SPA route
 - `DELETE /api/notifications/rules/{id}`; `PUT /api/notifications/rules/order` `{ids:[...]}` full permutation.
 - `POST /api/notifications/rules/preview` `{rule?: RuleInput, event:{mailboxId, from?, listId?, subject?, receivedAt?, unread?}, destinationIds?}` → `{decision, decidingRule?, wouldBeOverriddenBy?, selectedDestinations:[{id,name,privacyMax,allowedFields,title,body}], skippedTargets:[{id,name,reason}], payloadPreview}`. Dry run only; no delivery/job/ledger writes.
 - `GET /api/notifications/jobs?mailboxId=&destinationId=&status=&limit=` → `{jobs:[JobView]}` (sanitized errors/payload); `POST /api/notifications/jobs/{id}/replay` `{confirm:true}` → revalidates current destination/permissions and re-queues terminal failed/canceled job to the same destination (creates/reuses same event+destination; if destination config changed, privacy intersected; never to a different endpoint). `POST /api/notifications/jobs/{id}/cancel` optional. `GET /api/notifications/events?mailboxId=&limit=` → arrival ledger.
-- `GET /api/status` → `{version, startedAt, setupComplete, database:{engine,healthy}, workersPaused, mailboxes:[{id,name,provider,email,state,lastSuccessAt,lastAttemptAt,nextRunAt,lastError,possibleGap,gapNote}], syncStates:[...], cache:CacheStats, notifications:{pendingJobs,failedJobs}, pendingListener?}`.
+- `GET /api/status` → `{version, startedAt, setupComplete, database:{engine,healthy}, workersPaused, mailboxes:[{id,name,provider,email,state,lastSuccessAt,lastAttemptAt,nextRunAt,lastError,possibleGap,gapNote,running,progress?}], syncStates:[...], cache:CacheStats, notifications:{pendingJobs,failedJobs}, pendingListener?}`.
 - `POST /api/maintenance/pause-workers` / `POST /api/maintenance/resume-workers` → pause/resume background sync, retention and notification dispatch (and outbound work). `{workersPaused:true}`; UI disables/indicates paused.
 - `POST /api/maintenance/clear-cache` `{mailboxId?}` → clears recent metadata / folders; keeps drafts, uploads, arrival ledger, attempts, settings. `{cleared:int64}`.
 - `POST /api/maintenance/rebuild-cache` `{mailboxId?}` → clears metadata and resets baseline cursor so a fresh baseline is taken without replaying old alerts; flags possible gap where needed. `{rebuilding:true}`.

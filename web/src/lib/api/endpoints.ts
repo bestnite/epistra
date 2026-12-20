@@ -147,8 +147,8 @@ export const api = {
     resume: (id: string) => POST<{ ok?: boolean }>(`/api/mailboxes/${enc(id)}/resume`),
     reconnect: (id: string) => POST<{ authorizeUrl?: string; ok?: boolean }>(`/api/mailboxes/${enc(id)}/reconnect`),
     clearCache: (id: string) => POST<{ cleared?: number; ok?: boolean }>(`/api/mailboxes/${enc(id)}/clear-cache`),
-    refresh: (id: string) => POST<{ started: boolean }>(`/api/mailboxes/${enc(id)}/refresh`),
-    sync: (id: string) => GET<{ mailboxId: string; states: import('./types').SyncState[]; paused: boolean; possibleGap: boolean }>(`/api/mailboxes/${enc(id)}/sync`),
+    refresh: (id: string) => POST<{ started: boolean; coalesced?: boolean; skipped?: boolean; reason?: string }>(`/api/mailboxes/${enc(id)}/refresh`),
+    sync: (id: string) => GET<{ mailboxId: string; states: import('./types').SyncState[]; paused: boolean; possibleGap: boolean; progress?: import('./types').SyncProgress }>(`/api/mailboxes/${enc(id)}/sync`),
     folders: (id: string) => GET<{ folders: Folder[]; countsKnown: boolean }>(`/api/mailboxes/${enc(id)}/folders`),
     folderOlder: (id: string, folderId: string, pageToken?: string, limit?: number) =>
       GET<MessagePage>(`/api/mailboxes/${enc(id)}/folders/${enc(folderId)}/older`, { pageToken, limit })

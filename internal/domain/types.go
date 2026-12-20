@@ -347,6 +347,19 @@ type SyncState struct {
 	UpdatedAt     time.Time `json:"updatedAt"`
 }
 
+// SyncProgress is the transient progress of one in-flight sync run. It is
+// exposed while a run is active and disappears once the run finishes.
+// Processed and Pages count the current run; Total is the provider-reported
+// inbox size when known and zero otherwise.
+type SyncProgress struct {
+	Phase     string    `json:"phase"` // preparing, baseline, incremental, rebuild
+	Processed int       `json:"processed"`
+	Pages     int       `json:"pages"`
+	Total     int       `json:"total,omitempty"`
+	StartedAt time.Time `json:"startedAt"`
+	UpdatedAt time.Time `json:"updatedAt"`
+}
+
 // Setting is one row of the versioned preference store. Scope is "global" or
 // "mailbox"; OwnerID is "global" or a mailbox id.
 type Setting struct {

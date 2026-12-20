@@ -8,7 +8,7 @@
   import IconButton from '$lib/components/ui/IconButton.svelte';
   import {
     Inbox, Send, FileText, Trash2, ShieldAlert, Archive, Folder as FolderIcon, Mail, Pencil, Settings,
-    LogOut, Sun, Moon, RefreshCw, PanelLeftClose, X, Pause, TriangleAlert, Clock
+    LogOut, Sun, Moon, RefreshCw, PanelLeftClose, X, Pause, TriangleAlert, Clock, LoaderCircle
   } from '@lucide/svelte';
 
   let {
@@ -21,6 +21,7 @@
     dateFormat = 'yyyy-MM-dd HH:mm',
     timeZone = '',
     mobile = false,
+    syncing = false,
     onclose,
     oncollapse,
     onunified,
@@ -43,6 +44,7 @@
     dateFormat: string;
     timeZone: string;
     mobile?: boolean;
+    syncing?: boolean;
     onclose?: () => void;
     oncollapse?: () => void;
     onunified: () => void;
@@ -257,22 +259,22 @@
     {#if selectedMailbox}
       <div class="sync-card" title={syncTitle(selectedMailbox)}>
         <span class={cn('status-dot', stateDotClass(selectedMailbox.state))} aria-hidden="true"></span>
-        <span class="sync-label">{mailboxStateLabel(selectedMailbox.state)}</span>
+        <span class="sync-label">{syncing ? t('sidebar.refreshing') : mailboxStateLabel(selectedMailbox.state)}</span>
         <span class="sync-time truncate">{lastSuccessText(selectedMailbox)}</span>
         {#if onrefresh}
-          <IconButton label={t('sidebar.refresh')} size="sm" onclick={onrefresh}>
-            <RefreshCw class="size-3.5" aria-hidden="true" />
+          <IconButton label={syncing ? t('sidebar.refreshing') : t('sidebar.refresh')} size="sm" disabled={syncing} onclick={onrefresh}>
+            {#if syncing}<LoaderCircle class="size-3.5 animate-spin" aria-hidden="true" />{:else}<RefreshCw class="size-3.5" aria-hidden="true" />{/if}
           </IconButton>
         {/if}
       </div>
     {:else}
       <div class="sync-card" title={gapMailboxes.map((m) => `${m.name}: ${t('sidebar.possibleGap', { note: m.gapNote || '' })}`).join('\n') || undefined}>
         <span class={cn('status-dot', problemMailboxes.length > 0 || gapMailboxes.length > 0 ? 'warn' : '')} aria-hidden="true"></span>
-        <span class="sync-label">{problemMailboxes.length === 0 && gapMailboxes.length === 0 ? mailboxStateLabel('active') : t('sidebar.syncStatus')}</span>
+        <span class="sync-label">{syncing ? t('sidebar.refreshing') : (problemMailboxes.length === 0 && gapMailboxes.length === 0 ? mailboxStateLabel('active') : t('sidebar.syncStatus'))}</span>
         {#if onrefresh}
           <span class="spacer"></span>
-          <IconButton label={t('sidebar.refresh')} size="sm" onclick={onrefresh}>
-            <RefreshCw class="size-3.5" aria-hidden="true" />
+          <IconButton label={syncing ? t('sidebar.refreshing') : t('sidebar.refresh')} size="sm" disabled={syncing} onclick={onrefresh}>
+            {#if syncing}<LoaderCircle class="size-3.5 animate-spin" aria-hidden="true" />{:else}<RefreshCw class="size-3.5" aria-hidden="true" />{/if}
           </IconButton>
         {/if}
       </div>

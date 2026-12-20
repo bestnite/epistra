@@ -86,10 +86,19 @@ type Scheduler struct {
 }
 
 type runState struct {
-	done    chan struct{}
-	err     error
-	waiters int
+	done     chan struct{}
+	err      error
+	waiters  int
+	progress *domain.SyncProgress
 }
+
+// Progress phases reported while a mailbox run is in flight.
+const (
+	ProgressPreparing   = "preparing"
+	ProgressBaseline    = "baseline"
+	ProgressIncremental = "incremental"
+	ProgressRebuild     = "rebuild"
+)
 
 // New builds a Scheduler. Store, Settings, Providers and Notifications are
 // required.
@@ -344,28 +353,27 @@ type TriggerResult struct {
 	Reason    string `json:"reason,omitempty"`
 }
 
-// TriggerInbox runs an immediate Inbox check for one active mailbox. If a run
-// (scheduled or manual) is already in flight for that mailbox, the call waits
-// for it and reports coalesced instead of starting an overlapping check.
-func (s *Scheduler) TriggerInbox(ctx context.Context, mailboxID string) (TriggerResult, error) {
+// prepareTrigger validates the mailbox and pause state shared by the
+// synchronous and fire-and-forget Inbox triggers.
+func (s *Scheduler) prepareTrigger(ctx context.Context, mailboxID string) (*domain.Mailbox, TriggerResult, error) {
 	res := TriggerResult{MailboxID: mailboxID}
 	if strings.TrimSpace(mailboxID) == "" {
-		return res, domain.NewFieldError("mailboxId", "mailboxId is required")
+		return nil, res, domain.NewFieldError("mailboxId", "mailboxId is required")
 	}
 	if err := ctx.Err(); err != nil {
-		return res, err
+		return nil, res, err
 	}
 	if s.isPaused() {
 		res.Skipped = true
 		res.Reason = "paused"
-		return res, nil
+		return nil, res, nil
 	}
 	if err := s.refreshLimits(ctx); err != nil {
-		return res, err
+		return nil, res, err
 	}
 	mb, err := s.store.Mailboxes().GetMailbox(ctx, mailboxID)
 	if err != nil {
-		return res, err
+		return nil, res, err
 	}
 	if !isActive(mb) {
 		res.Skipped = true
@@ -373,7 +381,18 @@ func (s *Scheduler) TriggerInbox(ctx context.Context, mailboxID string) (Trigger
 		if res.Reason == "" {
 			res.Reason = "inactive"
 		}
-		return res, nil
+		return mb, res, nil
+	}
+	return mb, res, nil
+}
+
+// TriggerInbox runs an immediate Inbox check for one active mailbox. If a run
+// (scheduled or manual) is already in flight for that mailbox, the call waits
+// for it and reports coalesced instead of starting an overlapping check.
+func (s *Scheduler) TriggerInbox(ctx context.Context, mailboxID string) (TriggerResult, error) {
+	mb, res, err := s.prepareTrigger(ctx, mailboxID)
+	if err != nil || res.Skipped {
+		return res, err
 	}
 	run, leader := s.beginRun(mailboxID)
 	if !leader {
@@ -397,6 +416,7 @@ func (s *Scheduler) TriggerInbox(ctx context.Context, mailboxID string) (Trigger
 		}
 	}
 	res.Started = true
+	s.startProgress(mailboxID)
 	err = s.execMailboxRun(ctx, mb)
 	s.finishRun(mailboxID, run, err)
 	if err != nil {
@@ -405,6 +425,30 @@ func (s *Scheduler) TriggerInbox(ctx context.Context, mailboxID string) (Trigger
 		}
 		return res, err
 	}
+	return res, nil
+}
+
+// StartInbox begins an immediate Inbox check without waiting for it to finish.
+// The run keeps its own background context so closing the triggering page does
+// not cancel a long baseline; other pages observe it through Progress and
+// Status until finishRun clears the run.
+func (s *Scheduler) StartInbox(ctx context.Context, mailboxID string) (TriggerResult, error) {
+	mb, res, err := s.prepareTrigger(ctx, mailboxID)
+	if err != nil || res.Skipped {
+		return res, err
+	}
+	run, leader := s.beginRun(mailboxID)
+	if !leader {
+		res.Coalesced = true
+		return res, nil
+	}
+	res.Started = true
+	s.startProgress(mailboxID)
+	mbCopy := *mb
+	go func() {
+		err := s.execMailboxRun(context.Background(), &mbCopy)
+		s.finishRun(mailboxID, run, err)
+	}()
 	return res, nil
 }
 
@@ -459,21 +503,83 @@ func (s *Scheduler) isRunning(mailboxID string) bool {
 	return ok
 }
 
+// startProgress marks the mailbox's single-flight slot as an actual sync run.
+// It is idempotent so callers can record the preparing phase before launching
+// a goroutine and execMailboxRun can keep that start timestamp.
+func (s *Scheduler) startProgress(mailboxID string) {
+	now := s.clock()
+	s.runsMu.Lock()
+	defer s.runsMu.Unlock()
+	run, ok := s.runs[mailboxID]
+	if !ok || run.progress != nil {
+		return
+	}
+	run.progress = &domain.SyncProgress{
+		Phase:     ProgressPreparing,
+		StartedAt: now,
+		UpdatedAt: now,
+	}
+}
+
+// beginProgress switches the in-flight run to a phase with a fresh counter.
+func (s *Scheduler) beginProgress(mailboxID, phase string, total int) {
+	now := s.clock()
+	s.runsMu.Lock()
+	defer s.runsMu.Unlock()
+	run, ok := s.runs[mailboxID]
+	if !ok || run.progress == nil {
+		return
+	}
+	run.progress.Phase = phase
+	run.progress.Processed = 0
+	run.progress.Pages = 0
+	run.progress.Total = total
+	run.progress.UpdatedAt = now
+}
+
+// advanceProgress adds one completed page to the in-flight run's counters.
+func (s *Scheduler) advanceProgress(mailboxID string, processed, pages int) {
+	now := s.clock()
+	s.runsMu.Lock()
+	defer s.runsMu.Unlock()
+	run, ok := s.runs[mailboxID]
+	if !ok || run.progress == nil {
+		return
+	}
+	run.progress.Processed += processed
+	run.progress.Pages += pages
+	run.progress.UpdatedAt = now
+}
+
+// Progress returns a copy of the in-flight sync progress for one mailbox, or
+// nil when no sync run is active.
+func (s *Scheduler) Progress(mailboxID string) *domain.SyncProgress {
+	s.runsMu.Lock()
+	defer s.runsMu.Unlock()
+	run, ok := s.runs[mailboxID]
+	if !ok || run.progress == nil {
+		return nil
+	}
+	cp := *run.progress
+	return &cp
+}
+
 // MailboxStatus is a sanitized view of one mailbox's scheduling state. Cursors
 // and provider identifiers are deliberately omitted.
 type MailboxStatus struct {
-	MailboxID                string    `json:"mailboxId"`
-	State                    string    `json:"state"`
-	Running                  bool      `json:"running"`
-	EffectiveIntervalSeconds int       `json:"effectiveIntervalSeconds"`
-	NextRunAt                time.Time `json:"nextRunAt,omitempty"`
-	LastSuccessAt            time.Time `json:"lastSuccessAt,omitempty"`
-	LastAttemptAt            time.Time `json:"lastAttemptAt,omitempty"`
-	FailureCount             int       `json:"failureCount"`
-	LastError                string    `json:"lastError,omitempty"`
-	BaselineDone             bool      `json:"baselineDone"`
-	PossibleGap              bool      `json:"possibleGap,omitempty"`
-	GapNote                  string    `json:"gapNote,omitempty"`
+	MailboxID                string               `json:"mailboxId"`
+	State                    string               `json:"state"`
+	Running                  bool                 `json:"running"`
+	EffectiveIntervalSeconds int                  `json:"effectiveIntervalSeconds"`
+	NextRunAt                time.Time            `json:"nextRunAt,omitempty"`
+	LastSuccessAt            time.Time            `json:"lastSuccessAt,omitempty"`
+	LastAttemptAt            time.Time            `json:"lastAttemptAt,omitempty"`
+	FailureCount             int                  `json:"failureCount"`
+	LastError                string               `json:"lastError,omitempty"`
+	BaselineDone             bool                 `json:"baselineDone"`
+	PossibleGap              bool                 `json:"possibleGap,omitempty"`
+	GapNote                  string               `json:"gapNote,omitempty"`
+	Progress                 *domain.SyncProgress `json:"progress,omitempty"`
 }
 
 // Status reports effective intervals, due times and sanitized failure info for
@@ -499,6 +605,7 @@ func (s *Scheduler) Status(ctx context.Context) ([]MailboxStatus, error) {
 			State:                    string(mb.State),
 			Running:                  s.isRunning(mb.ID),
 			EffectiveIntervalSeconds: int(interval / time.Second),
+			Progress:                 s.Progress(mb.ID),
 		}
 		if st != nil {
 			ms.NextRunAt = st.NextRunAt
