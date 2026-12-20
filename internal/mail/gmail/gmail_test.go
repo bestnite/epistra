@@ -657,6 +657,8 @@ func TestMutateEndpointsAndBodies(t *testing.T) {
 		{domain.Mutation{Op: "flag"}, "/gmail/v1/users/me/messages/m1/modify", []string{"STARRED"}, nil, false},
 		{domain.Mutation{Op: "unflag"}, "/gmail/v1/users/me/messages/m1/modify", nil, []string{"STARRED"}, false},
 		{domain.Mutation{Op: "archive"}, "/gmail/v1/users/me/messages/m1/modify", nil, []string{"INBOX"}, false},
+		{domain.Mutation{Op: "junk"}, "/gmail/v1/users/me/messages/m1/modify", []string{"SPAM"}, []string{"INBOX"}, false},
+		{domain.Mutation{Op: "not_junk"}, "/gmail/v1/users/me/messages/m1/modify", []string{"INBOX"}, []string{"SPAM"}, false},
 		{domain.Mutation{Op: "trash"}, "/gmail/v1/users/me/messages/m1/trash", nil, nil, true},
 		{domain.Mutation{Op: "move", FolderID: "Label_9"}, "/gmail/v1/users/me/messages/m1/modify", []string{"Label_9"}, []string{"INBOX"}, false},
 		{domain.Mutation{Op: "move", FolderID: "INBOX"}, "/gmail/v1/users/me/messages/m1/modify", []string{"INBOX"}, nil, false},
@@ -1149,7 +1151,7 @@ func TestCapabilities(t *testing.T) {
 		t.Fatalf("Capabilities: %v", err)
 	}
 	want := domain.CapabilitySet{
-		Provider: "gmail", Labels: true, Move: true, Archive: true, Trash: true, Flags: true,
+		Provider: "gmail", Labels: true, Move: true, Archive: true, Trash: true, Junk: true, Flags: true,
 		Search: true, BodySearch: true, OneClickUnsubscribe: true, ReadReceipts: true,
 		RawDownload: true, MaxSendBytes: 25 << 20,
 	}

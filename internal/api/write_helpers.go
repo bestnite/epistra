@@ -19,7 +19,11 @@ type wrDraftBody struct {
 	To               []domain.Address `json:"to,omitempty"`
 	Cc               []domain.Address `json:"cc,omitempty"`
 	Bcc              []domain.Address `json:"bcc,omitempty"`
+	FromName         string           `json:"fromName,omitempty"`
+	FromEmail        string           `json:"fromEmail,omitempty"`
 	ReplyTo          string           `json:"replyTo,omitempty"`
+	Priority         string           `json:"priority,omitempty"`
+	RequestReceipt   bool             `json:"requestReceipt,omitempty"`
 	InReplyTo        string           `json:"inReplyTo,omitempty"`
 	References       string           `json:"references,omitempty"`
 	BodyHTML         string           `json:"bodyHtml,omitempty"`
@@ -40,7 +44,11 @@ func (b wrDraftBody) toInput() compose.DraftInput {
 		To:               b.To,
 		Cc:               b.Cc,
 		Bcc:              b.Bcc,
+		FromName:         b.FromName,
+		FromEmail:        b.FromEmail,
 		ReplyTo:          b.ReplyTo,
+		Priority:         b.Priority,
+		RequestReceipt:   b.RequestReceipt,
 		InReplyTo:        b.InReplyTo,
 		References:       b.References,
 		BodyHTML:         b.BodyHTML,
@@ -64,7 +72,11 @@ type wrDraftUpdateBody struct {
 	To               []domain.Address `json:"to,omitempty"`
 	Cc               []domain.Address `json:"cc,omitempty"`
 	Bcc              []domain.Address `json:"bcc,omitempty"`
+	FromName         string           `json:"fromName,omitempty"`
+	FromEmail        string           `json:"fromEmail,omitempty"`
 	ReplyTo          string           `json:"replyTo,omitempty"`
+	Priority         string           `json:"priority,omitempty"`
+	RequestReceipt   bool             `json:"requestReceipt,omitempty"`
 	InReplyTo        string           `json:"inReplyTo,omitempty"`
 	References       string           `json:"references,omitempty"`
 	BodyHTML         string           `json:"bodyHtml,omitempty"`
@@ -85,7 +97,11 @@ func (b wrDraftUpdateBody) toInput() compose.DraftInput {
 		To:               b.To,
 		Cc:               b.Cc,
 		Bcc:              b.Bcc,
+		FromName:         b.FromName,
+		FromEmail:        b.FromEmail,
 		ReplyTo:          b.ReplyTo,
+		Priority:         b.Priority,
+		RequestReceipt:   b.RequestReceipt,
 		InReplyTo:        b.InReplyTo,
 		References:       b.References,
 		BodyHTML:         b.BodyHTML,

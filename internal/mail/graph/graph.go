@@ -101,6 +101,7 @@ func (p *Provider) Capabilities(ctx context.Context) (domain.CapabilitySet, erro
 		Move:                true,
 		Archive:             true,
 		Trash:               true,
+		Junk:                true,
 		Flags:               true,
 		Search:              true,
 		BodySearch:          true,

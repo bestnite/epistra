@@ -229,6 +229,13 @@ func (s *Service) buildOutgoingMessage(ctx context.Context, mb *domain.Mailbox, 
 	if err != nil {
 		return nil, &domain.ValidationError{Fields: []domain.FieldError{{Field: "mailboxId", Message: "mailbox sender address is not valid"}}}
 	}
+	if from, err = applyDraftFrom(from, draft); err != nil {
+		return nil, err
+	}
+	priority, priorityOK := normalizePriority(draft.Priority)
+	if !priorityOK {
+		return nil, &domain.ValidationError{Fields: []domain.FieldError{{Field: "priority", Message: `must be "normal", "high" or "low"`}}}
+	}
 
 	// Resolve every referenced upload first. Referenced inline images come from
 	// the HTML data-upload-id attributes plus InlineUploadIDs; attachments from
@@ -404,6 +411,21 @@ func (s *Service) buildOutgoingMessage(ctx context.Context, mb *domain.Mailbox, 
 			return nil, &domain.ValidationError{Fields: []domain.FieldError{{Field: "replyTo", Message: "invalid address"}}}
 		}
 		headers = append(headers, headerKV{"Reply-To", formatAddress(parsed)})
+	}
+	if draft.RequestReceipt {
+		headers = append(headers, headerKV{"Disposition-Notification-To", formatAddress(from)})
+	}
+	switch priority {
+	case "high":
+		headers = append(headers,
+			headerKV{"X-Priority", "1 (Highest)"},
+			headerKV{"Importance", "High"},
+		)
+	case "low":
+		headers = append(headers,
+			headerKV{"X-Priority", "5 (Lowest)"},
+			headerKV{"Importance", "Low"},
+		)
 	}
 	headers = append(headers, headerKV{"Subject", encodeHeaderText(sanitizeHeaderText(draft.Subject))})
 	headers = append(headers, headerKV{"Date", now.UTC().Format(time.RFC1123Z)})

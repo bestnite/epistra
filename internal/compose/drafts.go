@@ -24,7 +24,11 @@ type DraftInput struct {
 	To               []domain.Address
 	Cc               []domain.Address
 	Bcc              []domain.Address
+	FromName         string
+	FromEmail        string
 	ReplyTo          string
+	Priority         string
+	RequestReceipt   bool
 	InReplyTo        string
 	References       string
 	BodyHTML         string
@@ -87,6 +91,12 @@ func (s *Service) buildDraft(ctx context.Context, mailboxID, id string, version 
 		fe.add("mode", `must be "rich" or "plain"`)
 	}
 	validateHeaderValue(fe, "subject", in.Subject)
+	fromName := validateDraftFromName(fe, in.FromName)
+	fromEmail := validateDraftFromEmail(fe, in.FromEmail)
+	priority, priorityOK := normalizePriority(in.Priority)
+	if !priorityOK {
+		fe.add("priority", `must be "normal", "high" or "low"`)
+	}
 	if hasHeaderControl(in.ReplyTo) {
 		fe.add("replyTo", "must not contain control characters or line breaks")
 	}
@@ -186,7 +196,11 @@ func (s *Service) buildDraft(ctx context.Context, mailboxID, id string, version 
 		To:               to,
 		Cc:               cc,
 		Bcc:              bcc,
+		FromName:         fromName,
+		FromEmail:        fromEmail,
 		ReplyTo:          replyTo,
+		Priority:         priority,
+		RequestReceipt:   in.RequestReceipt,
 		InReplyTo:        inReplyTo,
 		References:       references,
 		BodyHTML:         in.BodyHTML,
@@ -692,6 +706,11 @@ func (s *Service) validateDraftForSend(ctx context.Context, d *domain.Draft) err
 		fe.add("mode", `must be "rich" or "plain"`)
 	}
 	validateHeaderValue(fe, "subject", d.Subject)
+	validateDraftFromName(fe, d.FromName)
+	validateDraftFromEmail(fe, d.FromEmail)
+	if _, ok := normalizePriority(d.Priority); !ok {
+		fe.add("priority", `must be "normal", "high" or "low"`)
+	}
 	if hasHeaderControl(d.ReplyTo) || hasHeaderControl(d.InReplyTo) || hasHeaderControl(d.References) {
 		fe.add("headers", "must not contain control characters or line breaks")
 	}
@@ -758,4 +777,61 @@ func (s *Service) validateDraftForSend(ctx context.Context, d *domain.Draft) err
 		}
 	}
 	return nil
+}
+
+// normalizePriority validates and normalizes a compose priority option. The
+// empty value behaves like "normal".
+func normalizePriority(raw string) (string, bool) {
+	p := strings.ToLower(strings.TrimSpace(raw))
+	switch p {
+	case "", "normal", "high", "low":
+		return p, true
+	}
+	return "", false
+}
+
+func validateDraftFromName(fe *fieldErrors, raw string) string {
+	if hasHeaderControl(raw) {
+		fe.add("fromName", "must not contain control characters or line breaks")
+		return ""
+	}
+	return strings.TrimSpace(raw)
+}
+
+func validateDraftFromEmail(fe *fieldErrors, raw string) string {
+	if hasHeaderControl(raw) {
+		fe.add("fromEmail", "must not contain control characters or line breaks")
+		return ""
+	}
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	parsed, err := domain.ParseAddress(trimmed)
+	if err != nil || parsed.Name != "" || strings.ContainsAny(trimmed, "<>") {
+		fe.add("fromEmail", "invalid address")
+		return ""
+	}
+	return parsed.Email
+}
+
+// applyDraftFrom applies draft-level sender overrides onto the mailbox default
+// address. Empty overrides inherit the mailbox identity.
+func applyDraftFrom(from domain.Address, draft *domain.Draft) (domain.Address, error) {
+	if draft == nil {
+		return from, nil
+	}
+	fe := &fieldErrors{}
+	name := validateDraftFromName(fe, draft.FromName)
+	email := validateDraftFromEmail(fe, draft.FromEmail)
+	if fe.len() > 0 {
+		return domain.Address{}, fe.err()
+	}
+	if name != "" {
+		from.Name = name
+	}
+	if email != "" {
+		from.Email = email
+	}
+	return from, nil
 }

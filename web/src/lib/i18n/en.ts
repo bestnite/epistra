@@ -1,4 +1,7 @@
 import type { MessageKey } from './zh-CN';
+import { searchEn } from './search-extra';
+import { actionsEn } from './actions-extra';
+import { composeEn } from './compose-extra';
 
 export const en: Record<MessageKey, string> = {
   // Common
@@ -2023,4 +2026,7 @@ export const en: Record<MessageKey, string> = {
   'settings.security.passkeyDeleteConfirm': 'Remove passkey',
   'settings.security.passkeyDeletedToast': 'Passkey removed',
   'settings.security.passkeyDeleteFailed': 'Could not remove passkey: {reason}',
+  ...searchEn,
+  ...actionsEn,
+  ...composeEn,
 };

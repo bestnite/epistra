@@ -1,7 +1,7 @@
 package store
 
 // SchemaVersion is the latest schema version known to this binary.
-const SchemaVersion int64 = 1
+const SchemaVersion int64 = 2
 
 type migration struct {
 	Version    int64
@@ -311,5 +311,14 @@ var migrations = []migration{
 	{
 		Version:    1,
 		Statements: append(append([]string{}, baseSchema...), indexSchema...),
+	},
+	{
+		Version: 2,
+		Statements: []string{
+			`ALTER TABLE drafts ADD COLUMN from_name TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE drafts ADD COLUMN from_email TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE drafts ADD COLUMN priority TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE drafts ADD COLUMN request_receipt INTEGER NOT NULL DEFAULT 0`,
+		},
 	},
 }

@@ -780,9 +780,10 @@ func testDrafts(t *testing.T, s *Store) {
 	ctx := testCtx(t)
 	d := &domain.Draft{
 		ID: "dr1", MailboxID: "mb1", Version: 1, Mode: "rich", Subject: "Hello",
-		To:      []domain.Address{{Name: "Bob", Email: "bob@example.com"}},
-		Cc:      []domain.Address{},
-		Bcc:     nil,
+		To:       []domain.Address{{Name: "Bob", Email: "bob@example.com"}},
+		Cc:       []domain.Address{},
+		Bcc:      nil,
+		FromName: "Alice Sender", FromEmail: "sender@example.com",
 		ReplyTo: "reply@example.com", InReplyTo: "<in@example.com>",
 		References: "<ref@example.com>", BodyHTML: "<p>hi</p>", BodyText: "hi",
 		QuoteHTML: "<blockquote>q</blockquote>", QuoteText: "q",
@@ -791,6 +792,8 @@ func testDrafts(t *testing.T, s *Store) {
 		Status:           "draft",
 		SignatureAuto:    true,
 		UnsubscribeDraft: false,
+		Priority:         "high",
+		RequestReceipt:   true,
 		CreatedAt:        at(10), UpdatedAt: at(11),
 	}
 	noErr(t, s.Drafts().CreateDraft(ctx, d))
@@ -818,6 +821,10 @@ func testDrafts(t *testing.T, s *Store) {
 	upd.Version = 2
 	upd.Subject = "Updated"
 	upd.Bcc = []domain.Address{{Email: "bcc@example.com"}}
+	upd.FromName = "Bob Sender"
+	upd.FromEmail = "bob@example.com"
+	upd.Priority = "low"
+	upd.RequestReceipt = false
 	upd.UpdatedAt = at(20)
 	noErr(t, s.Drafts().UpdateDraft(ctx, &upd, 1))
 	got, err = s.Drafts().GetDraft(ctx, "dr1")

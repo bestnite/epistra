@@ -228,7 +228,7 @@ type messagesMutateOutput struct {
 
 func validMutationOp(op string) bool {
 	switch op {
-	case "read", "unread", "flag", "unflag", "archive", "trash", "move", "add_label", "remove_label":
+	case "read", "unread", "flag", "unflag", "archive", "trash", "junk", "not_junk", "move", "add_label", "remove_label":
 		return true
 	}
 	return false
@@ -236,6 +236,24 @@ func validMutationOp(op string) bool {
 
 func mutationNeedsFolder(op string) bool {
 	return op == "move" || op == "add_label" || op == "remove_label"
+}
+
+func mutationSupported(caps domain.CapabilitySet, op string) bool {
+	switch op {
+	case "read", "unread", "flag", "unflag":
+		return caps.Flags
+	case "archive":
+		return caps.Archive
+	case "trash":
+		return caps.Trash
+	case "junk", "not_junk":
+		return caps.Junk
+	case "move":
+		return caps.Move
+	case "add_label", "remove_label":
+		return caps.Labels
+	}
+	return false
 }
 
 func (s *Server) handleMessagesMutate(ctx context.Context, in *messagesMutateInput) (*messagesMutateOutput, error) {
@@ -368,20 +386,7 @@ func (s *Server) mutateOneMessage(ctx context.Context, core *app.Core, id, op, f
 		}
 		return res
 	}
-	supported := false
-	switch op {
-	case "read", "unread", "flag", "unflag":
-		supported = caps.Flags
-	case "archive":
-		supported = caps.Archive
-	case "trash":
-		supported = caps.Trash
-	case "move":
-		supported = caps.Move
-	case "add_label", "remove_label":
-		supported = caps.Labels
-	}
-	if !supported {
+	if !mutationSupported(caps, op) {
 		res.Error = "unsupported"
 		res.Unsupported = true
 		return res
@@ -413,7 +418,7 @@ func (s *Server) mutateOneMessage(ctx context.Context, core *app.Core, id, op, f
 			}
 			_ = core.Store.Messages().UpdateFlags(ctx, id, unread, flagged)
 		}
-	case "archive", "trash", "move", "remove_label":
+	case "archive", "trash", "junk", "not_junk", "move", "remove_label":
 		_ = core.Store.Messages().DeleteMessage(ctx, id)
 	case "add_label":
 		// Retain the row; membership will refresh on the next sync.

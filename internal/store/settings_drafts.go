@@ -70,16 +70,18 @@ func (r *settingRepo) DeleteOwner(ctx context.Context, ownerID string) error {
 type draftRepo struct{ s *Store }
 
 const draftCols = `id, mailbox_id, version, mode, subject, to_json, cc_json, bcc_json,
-	reply_to, in_reply_to, "references", body_html, body_text, quote_html, quote_text,
+	from_name, from_email, priority, request_receipt, reply_to, in_reply_to,
+	"references", body_html, body_text, quote_html, quote_text,
 	inline_upload_ids_json, attachment_ids_json, status, signature_auto,
 	unsubscribe_draft, created_at, updated_at`
 
 func scanDraft(row rowScanner) (*domain.Draft, error) {
 	var d domain.Draft
-	var version, sigAuto, unsubDraft, createdAt, updatedAt int64
+	var version, sigAuto, unsubDraft, requestReceipt, createdAt, updatedAt int64
 	var toJSON, ccJSON, bccJSON, inlineJSON, attachJSON string
 	err := row.Scan(&d.ID, &d.MailboxID, &version, &d.Mode, &d.Subject,
-		&toJSON, &ccJSON, &bccJSON, &d.ReplyTo, &d.InReplyTo, &d.References,
+		&toJSON, &ccJSON, &bccJSON, &d.FromName, &d.FromEmail, &d.Priority,
+		&requestReceipt, &d.ReplyTo, &d.InReplyTo, &d.References,
 		&d.BodyHTML, &d.BodyText, &d.QuoteHTML, &d.QuoteText, &inlineJSON,
 		&attachJSON, &d.Status, &sigAuto, &unsubDraft, &createdAt, &updatedAt)
 	if err != nil {
@@ -88,6 +90,7 @@ func scanDraft(row rowScanner) (*domain.Draft, error) {
 	d.Version = version
 	d.SignatureAuto = intBool(sigAuto)
 	d.UnsubscribeDraft = intBool(unsubDraft)
+	d.RequestReceipt = intBool(requestReceipt)
 	d.CreatedAt = fromMS(createdAt)
 	d.UpdatedAt = fromMS(updatedAt)
 	if d.To, err = parseSlice[domain.Address](toJSON); err != nil {
@@ -134,12 +137,14 @@ func (r *draftRepo) CreateDraft(ctx context.Context, d *domain.Draft) error {
 	}
 	_, err = r.s.exec(ctx, `INSERT INTO drafts (
 		id, mailbox_id, version, mode, subject, to_json, cc_json, bcc_json,
-		reply_to, in_reply_to, "references", body_html, body_text, quote_html,
-		quote_text, inline_upload_ids_json, attachment_ids_json, status,
-		signature_auto, unsubscribe_draft, created_at, updated_at
-	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		from_name, from_email, priority, request_receipt, reply_to, in_reply_to,
+		"references", body_html, body_text, quote_html, quote_text,
+		inline_upload_ids_json, attachment_ids_json, status, signature_auto,
+		unsubscribe_draft, created_at, updated_at
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		d.ID, d.MailboxID, d.Version, d.Mode, d.Subject, toJSON, ccJSON, bccJSON,
-		d.ReplyTo, d.InReplyTo, d.References, d.BodyHTML, d.BodyText, d.QuoteHTML,
+		d.FromName, d.FromEmail, d.Priority, boolInt(d.RequestReceipt), d.ReplyTo,
+		d.InReplyTo, d.References, d.BodyHTML, d.BodyText, d.QuoteHTML,
 		d.QuoteText, inlineJSON, attachJSON, d.Status, boolInt(d.SignatureAuto),
 		boolInt(d.UnsubscribeDraft), ms(d.CreatedAt), ms(d.UpdatedAt))
 	return mapWriteError("create draft", err)
@@ -207,12 +212,14 @@ func (r *draftRepo) UpdateDraft(ctx context.Context, d *domain.Draft, expectedVe
 	res, err := r.s.exec(ctx, `UPDATE drafts SET
 		mailbox_id = ?,
 		version = ?, mode = ?, subject = ?, to_json = ?, cc_json = ?, bcc_json = ?,
+		from_name = ?, from_email = ?, priority = ?, request_receipt = ?,
 		reply_to = ?, in_reply_to = ?, "references" = ?, body_html = ?, body_text = ?,
 		quote_html = ?, quote_text = ?, inline_upload_ids_json = ?,
 		attachment_ids_json = ?, status = ?, signature_auto = ?,
 		unsubscribe_draft = ?, updated_at = ?
 		WHERE id = ? AND version = ?`,
-		d.MailboxID, d.Version, d.Mode, d.Subject, toJSON, ccJSON, bccJSON, d.ReplyTo,
+		d.MailboxID, d.Version, d.Mode, d.Subject, toJSON, ccJSON, bccJSON,
+		d.FromName, d.FromEmail, d.Priority, boolInt(d.RequestReceipt), d.ReplyTo,
 		d.InReplyTo, d.References, d.BodyHTML, d.BodyText, d.QuoteHTML,
 		d.QuoteText, inlineJSON, attachJSON, d.Status, boolInt(d.SignatureAuto),
 		boolInt(d.UnsubscribeDraft), ms(d.UpdatedAt), d.ID, expectedVersion)

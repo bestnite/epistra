@@ -23,7 +23,10 @@ type searchLocalInput struct {
 	FolderRole string `query:"folderRole"`
 	From       string `query:"from"`
 	To         string `query:"to"`
+	Cc         string `query:"cc"`
 	Subject    string `query:"subject"`
+	Attachment bool   `query:"attachment"`
+	Match      string `query:"match"`
 	Since      string `query:"since"`
 	Before     string `query:"before"`
 	Unread     bool   `query:"unread"`
@@ -63,41 +66,96 @@ func localAddressNeedle(raw string, emailOnly bool) (needle string, parsed bool)
 	return strings.ToLower(s), false
 }
 
-func localMetaMatches(m domain.MessageMeta, from, to, subject string, fromParsed, toParsed bool, since, before time.Time) bool {
-	if from != "" {
-		fromAddr := strings.ToLower(m.FromAddress)
-		match := strings.Contains(fromAddr, from)
-		if !match && !fromParsed {
-			match = strings.Contains(strings.ToLower(m.FromName), from)
+type localSearchFilter struct {
+	from          string
+	to            string
+	cc            string
+	subject       string
+	text          string
+	fromParsed    bool
+	toParsed      bool
+	ccParsed      bool
+	since         time.Time
+	before        time.Time
+	unreadOnly    bool
+	flaggedOnly   bool
+	hasAttachment bool
+	matchAny      bool
+}
+
+func localAddrMatches(addrs []domain.Address, needle string, parsed bool) bool {
+	for _, addr := range addrs {
+		if strings.Contains(strings.ToLower(addr.Email), needle) {
+			return true
 		}
-		if !match {
+		if !parsed && strings.Contains(strings.ToLower(addr.Name), needle) {
+			return true
+		}
+	}
+	return false
+}
+
+func localTextMatches(m domain.MessageMeta, needle string) bool {
+	if strings.Contains(strings.ToLower(m.Subject), needle) ||
+		strings.Contains(strings.ToLower(m.FromName), needle) ||
+		strings.Contains(strings.ToLower(m.FromAddress), needle) ||
+		strings.Contains(strings.ToLower(m.Snippet), needle) {
+		return true
+	}
+	return localAddrMatches(m.To, needle, false) || localAddrMatches(m.Cc, needle, false)
+}
+
+func localMetaMatches(m domain.MessageMeta, f localSearchFilter) bool {
+	if f.unreadOnly && !m.Unread {
+		return false
+	}
+	if f.flaggedOnly && !m.Flagged {
+		return false
+	}
+	if f.hasAttachment && !m.HasAttachments {
+		return false
+	}
+	if !f.since.IsZero() && m.ReceivedAt.Before(f.since) {
+		return false
+	}
+	if !f.before.IsZero() && m.ReceivedAt.After(f.before) {
+		return false
+	}
+	textChecks := make([]bool, 0, 5)
+	if f.from != "" {
+		match := strings.Contains(strings.ToLower(m.FromAddress), f.from)
+		if !match && !f.fromParsed {
+			match = strings.Contains(strings.ToLower(m.FromName), f.from)
+		}
+		textChecks = append(textChecks, match)
+	}
+	if f.to != "" {
+		textChecks = append(textChecks, localAddrMatches(m.To, f.to, f.toParsed))
+	}
+	if f.cc != "" {
+		textChecks = append(textChecks, localAddrMatches(m.Cc, f.cc, f.ccParsed))
+	}
+	if f.subject != "" {
+		textChecks = append(textChecks, strings.Contains(strings.ToLower(m.Subject), f.subject))
+	}
+	if f.text != "" {
+		textChecks = append(textChecks, localTextMatches(m, f.text))
+	}
+	if len(textChecks) == 0 {
+		return true
+	}
+	if f.matchAny {
+		for _, ok := range textChecks {
+			if ok {
+				return true
+			}
+		}
+		return false
+	}
+	for _, ok := range textChecks {
+		if !ok {
 			return false
 		}
-	}
-	if to != "" {
-		match := false
-		for _, addr := range m.To {
-			if strings.Contains(strings.ToLower(addr.Email), to) {
-				match = true
-				break
-			}
-			if !toParsed && strings.Contains(strings.ToLower(addr.Name), to) {
-				match = true
-				break
-			}
-		}
-		if !match {
-			return false
-		}
-	}
-	if subject != "" && !strings.Contains(strings.ToLower(m.Subject), subject) {
-		return false
-	}
-	if !since.IsZero() && m.ReceivedAt.Before(since) {
-		return false
-	}
-	if !before.IsZero() && m.ReceivedAt.After(before) {
-		return false
 	}
 	return true
 }
@@ -133,6 +191,7 @@ func (s *Server) handleSearchLocal(ctx context.Context, in *searchLocalInput) (*
 	text := strings.TrimSpace(in.Q)
 	fromRaw := strings.TrimSpace(in.From)
 	toRaw := strings.TrimSpace(in.To)
+	ccRaw := strings.TrimSpace(in.Cc)
 	subjectRaw := strings.TrimSpace(in.Subject)
 	var fields []domain.FieldError
 	checkField := func(field, value string) {
@@ -145,9 +204,18 @@ func (s *Server) handleSearchLocal(ctx context.Context, in *searchLocalInput) (*
 	checkField("q", text)
 	checkField("from", fromRaw)
 	checkField("to", toRaw)
+	checkField("cc", ccRaw)
 	checkField("subject", subjectRaw)
 	if folderID != "" && mailboxID == "" {
 		fields = append(fields, domain.FieldError{Field: "folderId", Message: "folderId requires mailboxId"})
+	}
+	matchAny := false
+	switch strings.ToLower(strings.TrimSpace(in.Match)) {
+	case "", "all":
+	case "any":
+		matchAny = true
+	default:
+		fields = append(fields, domain.FieldError{Field: "match", Message: "match is invalid"})
 	}
 	role := strings.ToLower(strings.TrimSpace(in.FolderRole))
 	if role != "" && role != "all" && !mailValidFolderRole(role) {
@@ -200,7 +268,29 @@ func (s *Server) handleSearchLocal(ctx context.Context, in *searchLocalInput) (*
 
 	fromNeedle, fromParsed := localAddressNeedle(fromRaw, false)
 	toNeedle, toParsed := localAddressNeedle(toRaw, true)
+	ccNeedle, ccParsed := localAddressNeedle(ccRaw, true)
 	subjectNeedle := searchTextNeedle(subjectRaw)
+	textNeedle := searchTextNeedle(text)
+	filter := localSearchFilter{
+		from:          fromNeedle,
+		to:            toNeedle,
+		cc:            ccNeedle,
+		subject:       subjectNeedle,
+		text:          textNeedle,
+		fromParsed:    fromParsed,
+		toParsed:      toParsed,
+		ccParsed:      ccParsed,
+		since:         since,
+		before:        before,
+		unreadOnly:    in.Unread,
+		flaggedOnly:   in.Flagged,
+		hasAttachment: in.Attachment,
+		matchAny:      matchAny,
+	}
+	searchPrefilter := ""
+	if !matchAny {
+		searchPrefilter = text
+	}
 
 	roleFilter := domain.FolderRole("")
 	if role != "" && role != "all" {
@@ -223,7 +313,7 @@ func (s *Server) handleSearchLocal(ctx context.Context, in *searchLocalInput) (*
 			FolderRole:  roleFilter,
 			UnreadOnly:  in.Unread,
 			FlaggedOnly: in.Flagged,
-			Search:      text,
+			Search:      searchPrefilter,
 			BeforeTime:  scanTime,
 			BeforeID:    scanID,
 			Limit:       pageLimit,
@@ -237,7 +327,7 @@ func (s *Server) handleSearchLocal(ctx context.Context, in *searchLocalInput) (*
 		}
 		for _, m := range rows {
 			scanned++
-			if localMetaMatches(m, fromNeedle, toNeedle, subjectNeedle, fromParsed, toParsed, since, before) {
+			if localMetaMatches(m, filter) {
 				matched = append(matched, m)
 				if len(matched) > limit {
 					break
@@ -291,15 +381,18 @@ func (s *Server) handleSearchLocal(ctx context.Context, in *searchLocalInput) (*
 }
 
 type providerSearchQuery struct {
-	From        string `json:"from,omitempty"`
-	To          string `json:"to,omitempty"`
-	Subject     string `json:"subject,omitempty"`
-	Text        string `json:"text,omitempty"`
-	Body        bool   `json:"body,omitempty"`
-	Since       string `json:"since,omitempty"`
-	Before      string `json:"before,omitempty"`
-	UnreadOnly  bool   `json:"unreadOnly,omitempty"`
-	FlaggedOnly bool   `json:"flaggedOnly,omitempty"`
+	From          string `json:"from,omitempty"`
+	To            string `json:"to,omitempty"`
+	Cc            string `json:"cc,omitempty"`
+	Subject       string `json:"subject,omitempty"`
+	Text          string `json:"text,omitempty"`
+	Body          bool   `json:"body,omitempty"`
+	HasAttachment bool   `json:"hasAttachment,omitempty"`
+	MatchAny      bool   `json:"matchAny,omitempty"`
+	Since         string `json:"since,omitempty"`
+	Before        string `json:"before,omitempty"`
+	UnreadOnly    bool   `json:"unreadOnly,omitempty"`
+	FlaggedOnly   bool   `json:"flaggedOnly,omitempty"`
 }
 
 type providerSearchMailbox struct {
@@ -449,6 +542,7 @@ func (s *Server) handleSearchProviders(ctx context.Context, in *searchProvidersI
 	query := body.Query
 	query.From = strings.TrimSpace(query.From)
 	query.To = strings.TrimSpace(query.To)
+	query.Cc = strings.TrimSpace(query.Cc)
 	query.Subject = strings.TrimSpace(query.Subject)
 	query.Text = strings.TrimSpace(query.Text)
 	checkQueryField := func(field, value string) {
@@ -458,6 +552,7 @@ func (s *Server) handleSearchProviders(ctx context.Context, in *searchProvidersI
 	}
 	checkQueryField("from", query.From)
 	checkQueryField("to", query.To)
+	checkQueryField("cc", query.Cc)
 	checkQueryField("subject", query.Subject)
 	checkQueryField("text", query.Text)
 	since, _, sinceErr := parseSearchTime(query.Since, false)
@@ -572,18 +667,21 @@ func (s *Server) handleSearchProviders(ctx context.Context, in *searchProvidersI
 					}
 				}
 				page, err := prov.Search(opCtx, domain.SearchQuery{
-					MailboxID:   mb.ID,
-					From:        query.From,
-					To:          query.To,
-					Subject:     query.Subject,
-					Text:        query.Text,
-					Body:        query.Body,
-					Since:       since,
-					Before:      before,
-					UnreadOnly:  query.UnreadOnly,
-					FlaggedOnly: query.FlaggedOnly,
-					Limit:       limit,
-					PageToken:   req.PageToken,
+					MailboxID:     mb.ID,
+					From:          query.From,
+					To:            query.To,
+					Cc:            query.Cc,
+					Subject:       query.Subject,
+					Text:          query.Text,
+					Body:          query.Body,
+					HasAttachment: query.HasAttachment,
+					MatchAny:      query.MatchAny,
+					Since:         since,
+					Before:        before,
+					UnreadOnly:    query.UnreadOnly,
+					FlaggedOnly:   query.FlaggedOnly,
+					Limit:         limit,
+					PageToken:     req.PageToken,
 				})
 				if err != nil {
 					return providerSearchErrorGroup(mb.ID, name, err, opCtx)

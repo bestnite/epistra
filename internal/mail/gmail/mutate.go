@@ -40,6 +40,10 @@ func (p *Provider) Mutate(ctx context.Context, providerID string, m domain.Mutat
 		return p.doPOSTJSON(ctx, gmailMessagePath(id, "/modify"), nil, modifyRequest{RemoveLabelIDs: []string{"STARRED"}}, nil)
 	case "archive":
 		return p.doPOSTJSON(ctx, gmailMessagePath(id, "/modify"), nil, modifyRequest{RemoveLabelIDs: []string{"INBOX"}}, nil)
+	case "junk":
+		return p.doPOSTJSON(ctx, gmailMessagePath(id, "/modify"), nil, modifyRequest{AddLabelIDs: []string{"SPAM"}, RemoveLabelIDs: []string{"INBOX"}}, nil)
+	case "not_junk":
+		return p.doPOSTJSON(ctx, gmailMessagePath(id, "/modify"), nil, modifyRequest{AddLabelIDs: []string{"INBOX"}, RemoveLabelIDs: []string{"SPAM"}}, nil)
 	case "move":
 		if folderID == "" {
 			return fmt.Errorf("%w: move requires a destination folder", domain.ErrInvalid)

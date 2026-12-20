@@ -19,14 +19,17 @@
   import Skeleton from '$lib/components/ui/Skeleton.svelte';
   import HintTip from '$lib/components/ui/HintTip.svelte';
   import Banner from '$lib/components/ui/Banner.svelte';
+  import MessageContextMenu, { type ContextMenuItem } from '$lib/components/MessageContextMenu.svelte';
   import {
     Menu, Pencil, Search, RefreshCw, PanelLeftClose, PanelLeftOpen, Inbox, Mail, MailOpen, Star,
     StarOff, Archive, Trash2, Paperclip, TriangleAlert, LoaderCircle, X, CheckCircle2,
-    FolderSearch, Settings, WifiOff, CheckCheck
+    FolderSearch, Settings, WifiOff, CheckCheck, MoreHorizontal, Reply, ReplyAll, Forward,
+    FolderInput, ShieldX, ShieldCheck
   } from '@lucide/svelte';
 
   type Filter = 'all' | 'unread' | 'flagged';
-  type BatchOp = 'read' | 'unread' | 'flag' | 'unflag' | 'archive' | 'trash';
+  type BatchOp = 'read' | 'unread' | 'flag' | 'unflag' | 'archive' | 'trash' | 'junk';
+  type SingleOp = 'read' | 'unread' | 'flag' | 'unflag' | 'archive' | 'trash' | 'junk' | 'not_junk' | 'move';
   // Upper bound on provider pages scanned in one "load older" action while a filter matches nothing.
   const OLDER_SCAN_PAGE_CAP = 10;
   const NORMAL_REFRESH_MS = 30000;
@@ -53,6 +56,20 @@
   let batchBusy = $state(false);
   let batchResult = $state<{ open: boolean; ok: number; failed: { id: string; label: string; reason: string }[] }>({ open: false, ok: 0, failed: [] });
 
+  let menuOpen = $state(false);
+  let menuX = $state(0);
+  let menuY = $state(0);
+  let menuMessage = $state<MessageRow | null>(null);
+  let menuTrigger = $state.raw<HTMLElement | null>(null);
+
+  let moveOpen = $state(false);
+  let moveMessage = $state<MessageRow | null>(null);
+  let moveFolders = $state<Folder[]>([]);
+  let moveLoading = $state(false);
+  let moveError = $state('');
+  let moveBusy = $state('');
+  let moveSeq = 0;
+
   let listViewport = $state<HTMLDivElement | null>(null);
   let mobileSidebarOpen = $state(false);
   let sidebarCollapsed = $state(false);
@@ -69,6 +86,7 @@
   let listSeq = 0;
   let mailSeq = 0;
   let lastContextKey = '';
+  let lastMenuHref = '';
   let restorePending: number | null = null;
   let prevSelected: string | null = null;
   let refreshTimer: ReturnType<typeof setTimeout> | null = null;
@@ -129,6 +147,76 @@
   const syncNotices = $derived.by(() => {
     const scoped = selectedMailbox ? [selectedMailbox] : mailboxes;
     return scoped.filter((m) => Boolean(m.progress) || Boolean(m.running) || pendingInitial.some((p) => p.id === m.id));
+  });
+
+  const menuItems = $derived.by<ContextMenuItem[]>(() => {
+    const msg = menuMessage;
+    if (!msg) return [];
+    const flagOp: SingleOp = msg.flagged ? 'unflag' : 'flag';
+    const readOp: SingleOp = msg.unread ? 'read' : 'unread';
+    const junkOp: SingleOp = msg.junk ? 'not_junk' : 'junk';
+    return [
+      { id: 'open', label: t('actions.open'), icon: MailOpen, onSelect: () => openMessage(msg.id) },
+      {
+        id: 'reply',
+        label: t('actions.reply'),
+        icon: Reply,
+        separatorBefore: true,
+        onSelect: () => { void startDraftAction(msg, 'reply'); }
+      },
+      {
+        id: 'reply_all',
+        label: t('actions.replyAll'),
+        icon: ReplyAll,
+        onSelect: () => { void startDraftAction(msg, 'reply_all'); }
+      },
+      {
+        id: 'forward',
+        label: t('actions.forward'),
+        icon: Forward,
+        onSelect: () => { void startDraftAction(msg, 'forward'); }
+      },
+      {
+        id: 'read',
+        label: msg.unread ? t('actions.markRead') : t('actions.markUnread'),
+        icon: msg.unread ? MailOpen : Mail,
+        separatorBefore: true,
+        onSelect: () => menuOp(msg, readOp)
+      },
+      {
+        id: 'flag',
+        label: msg.flagged ? t('actions.unflag') : t('actions.flag'),
+        icon: msg.flagged ? StarOff : Star,
+        onSelect: () => menuOp(msg, flagOp)
+      },
+      {
+        id: 'archive',
+        label: t('actions.archive'),
+        icon: Archive,
+        separatorBefore: true,
+        onSelect: () => menuOp(msg, 'archive')
+      },
+      {
+        id: 'trash',
+        label: t('actions.trash'),
+        icon: Trash2,
+        destructive: true,
+        onSelect: () => menuOp(msg, 'trash')
+      },
+      {
+        id: 'move',
+        label: t('actions.moveTo'),
+        icon: FolderInput,
+        onSelect: () => openMoveDialog(msg)
+      },
+      {
+        id: 'junk',
+        label: msg.junk ? t('actions.notJunk') : t('actions.markJunk'),
+        icon: msg.junk ? ShieldCheck : ShieldX,
+        separatorBefore: true,
+        onSelect: () => menuOp(msg, junkOp)
+      }
+    ];
   });
 
   function folderDisplayName(f: Folder): string {
@@ -351,6 +439,15 @@
     const key = contextKey;
     if (key === lastContextKey) return;
     lastContextKey = key;
+    // Drop the previous view immediately so the new context never shows stale
+    // messages while its request is in flight.
+    listSeq += 1;
+    messages = [];
+    nextCursor = null;
+    listError = '';
+    listLoaded = false;
+    listLoading = true;
+    loadingMore = false;
     selectedIds = new Set();
     selectMode = false;
     olderSeq += 1;
@@ -358,9 +455,25 @@
     olderToken = undefined;
     olderDone = false;
     olderError = '';
-    nextCursor = null;
+    if (menuOpen) {
+      menuOpen = false;
+      menuMessage = null;
+      menuTrigger = null;
+    }
     restorePending = readScroll(key);
     void loadMessages(false);
+  });
+
+  // Any route change (including browser back/forward) closes the context menu.
+  $effect(() => {
+    const href = router.route.href;
+    if (href === lastMenuHref) return;
+    lastMenuHref = href;
+    if (menuOpen) {
+      menuOpen = false;
+      menuMessage = null;
+      menuTrigger = null;
+    }
   });
 
   // Browser back / in-app back from reader restores list scroll.
@@ -620,6 +733,170 @@
     router.navigate(`/search?${qs.toString()}`);
   }
 
+  function openContextMenu(event: MouseEvent, msg: MessageRow) {
+    event.preventDefault();
+    menuTrigger = null;
+    menuMessage = msg;
+    menuX = event.clientX;
+    menuY = event.clientY;
+    menuOpen = true;
+  }
+
+  function openMoreMenu(event: MouseEvent, msg: MessageRow) {
+    event.preventDefault();
+    event.stopPropagation();
+    if (menuOpen && menuMessage?.id === msg.id && menuTrigger === event.currentTarget) {
+      menuOpen = false;
+      menuMessage = null;
+      menuTrigger = null;
+      return;
+    }
+    const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
+    menuTrigger = event.currentTarget as HTMLElement;
+    menuMessage = msg;
+    menuX = rect.right;
+    menuY = rect.bottom + 4;
+    menuOpen = true;
+  }
+
+  function menuOp(msg: MessageRow, op: SingleOp) {
+    void (async () => {
+      const result = await mutateMessage(msg, op);
+      if (!result.ok) {
+        app.toast({ title: t('actions.actionFailed', { reason: result.reason }), variant: 'destructive' });
+      }
+    })();
+  }
+
+  async function startDraftAction(msg: MessageRow, action: 'reply' | 'reply_all' | 'forward') {
+    try {
+      const draft = await api.drafts.createFromMessage(msg.id, action, msg.mailboxId);
+      router.navigate(`/compose?id=${encodeURIComponent(draft.id)}`);
+    } catch (err) {
+      app.toast({ title: t('actions.draftFailed', { reason: localizeError(err) }), variant: 'destructive' });
+    }
+  }
+
+  function mutationErrorReason(r?: { error?: string; unsupported?: boolean }): string {
+    if (!r) return t('error.generic');
+    if (r.unsupported) return t('error.unsupported');
+    const raw = (r.error || '').trim();
+    if (!raw) return t('error.generic');
+    const lower = raw.toLowerCase();
+    if (lower.includes('unsupported') || lower.includes('not supported')) return t('error.unsupported');
+    if (lower.includes('not_found') || lower.includes('not found')) return t('error.notFound');
+    if (lower.includes('forbidden') || lower.includes('permission')) return t('error.forbidden');
+    if (lower.includes('conflict')) return t('error.conflict');
+    if (lower.includes('rate limit') || lower.includes('too many')) return t('error.rateLimited');
+    if (lower.includes('timeout')) return t('error.timeout');
+    return raw;
+  }
+
+  function applySingleMutation(id: string, op: SingleOp) {
+    const removes = op === 'archive' || op === 'trash' || op === 'move' || op === 'junk' || op === 'not_junk';
+    let next = messages.map((m) => {
+      if (m.id !== id) return m;
+      if (op === 'read') return { ...m, unread: false };
+      if (op === 'unread') return { ...m, unread: true };
+      if (op === 'flag') return { ...m, flagged: true };
+      if (op === 'unflag') return { ...m, flagged: false };
+      if (op === 'junk') return { ...m, junk: true };
+      if (op === 'not_junk') return { ...m, junk: false };
+      return m;
+    });
+    if (removes) next = next.filter((m) => m.id !== id);
+    else if (filter === 'unread' && op === 'read') next = next.filter((m) => m.id !== id);
+    else if (filter === 'flagged' && op === 'unflag') next = next.filter((m) => m.id !== id);
+    messages = next;
+    if (selectedIds.has(id)) {
+      const sel = new Set(selectedIds);
+      sel.delete(id);
+      selectedIds = sel;
+    }
+    if (selectedId === id && (op === 'archive' || op === 'trash')) closeMessage();
+  }
+
+  async function mutateMessage(
+    msg: MessageRow,
+    op: SingleOp,
+    folderId?: string,
+    folderName?: string
+  ): Promise<{ ok: boolean; reason: string }> {
+    const ctxKey = contextKey;
+    try {
+      const res = await api.messages.mutate({
+        ids: [msg.id],
+        op,
+        ...(op === 'move' && folderId ? { folderId } : {})
+      });
+      const r = res.results?.find((x) => x.id === msg.id) ?? res.results?.[0];
+      if (!r || !r.ok) {
+        return { ok: false, reason: mutationErrorReason(r) };
+      }
+      if (ctxKey === contextKey) applySingleMutation(msg.id, op);
+      void loadMailboxesAndStatus(false);
+      if (op === 'junk') app.toast({ title: t('actions.markedJunk'), variant: 'success', duration: 2400 });
+      else if (op === 'not_junk') app.toast({ title: t('actions.markedNotJunk'), variant: 'success', duration: 2400 });
+      else if (op === 'archive') app.toast({ title: t('actions.archived'), variant: 'success', duration: 2400 });
+      else if (op === 'trash') app.toast({ title: t('actions.trashed'), variant: 'success', duration: 2400 });
+      else if (op === 'move') {
+        app.toast({
+          title: t('actions.movedTo', { folder: folderName || t('actions.moveTitle') }),
+          variant: 'success',
+          duration: 2400
+        });
+      }
+      return { ok: true, reason: '' };
+    } catch (err) {
+      return { ok: false, reason: localizeError(err) };
+    }
+  }
+
+  async function loadMoveFolders(msg: MessageRow) {
+    const token = ++moveSeq;
+    moveLoading = true;
+    moveError = '';
+    try {
+      const res = await api.mailboxes.folders(msg.mailboxId);
+      if (token !== moveSeq) return;
+      moveFolders = res.folders || [];
+    } catch (err) {
+      if (token !== moveSeq) return;
+      moveError = localizeError(err);
+    } finally {
+      if (token === moveSeq) moveLoading = false;
+    }
+  }
+
+  function openMoveDialog(msg: MessageRow) {
+    moveMessage = msg;
+    moveFolders = [];
+    moveError = '';
+    moveBusy = '';
+    moveOpen = true;
+    void loadMoveFolders(msg);
+  }
+
+  function retryMoveFolders() {
+    if (!moveMessage) return;
+    void loadMoveFolders(moveMessage);
+  }
+
+  async function chooseMoveFolder(f: Folder) {
+    if (!moveMessage || moveBusy) return;
+    const msg = moveMessage;
+    moveBusy = f.id;
+    moveError = '';
+    const result = await mutateMessage(msg, 'move', f.id, folderDisplayName(f));
+    moveBusy = '';
+    if (result.ok) {
+      moveOpen = false;
+      moveMessage = null;
+    } else {
+      moveError = t('actions.actionFailed', { reason: result.reason });
+    }
+  }
+
   async function runBatch(op: BatchOp) {
     if (batchBusy || selectedIds.size === 0) return;
     const ids = [...selectedIds];
@@ -650,7 +927,7 @@
         if (op === 'unflag') return { ...m, flagged: false };
         return m;
       });
-      if (op === 'archive' || op === 'trash') nextRows = nextRows.filter((m) => !okIds.has(m.id));
+      if (op === 'archive' || op === 'trash' || op === 'junk') nextRows = nextRows.filter((m) => !okIds.has(m.id));
       if (filter === 'unread' && op === 'read') nextRows = nextRows.filter((m) => !okIds.has(m.id));
       if (filter === 'flagged' && op === 'unflag') nextRows = nextRows.filter((m) => !okIds.has(m.id));
       messages = nextRows;
@@ -885,6 +1162,11 @@
           <IconButton label={t('list.batchTrash')} size="sm" disabled={batchBusy} onclick={() => runBatch('trash')}>
             <Trash2 class="size-3.5" aria-hidden="true" />
           </IconButton>
+          {#if folderRole !== 'junk'}
+            <IconButton label={t('actions.batchJunk')} size="sm" disabled={batchBusy} onclick={() => runBatch('junk')}>
+              <ShieldX class="size-3.5" aria-hidden="true" />
+            </IconButton>
+          {/if}
           <IconButton label={t('list.clearSelection')} size="sm" disabled={batchBusy} onclick={clearSelection}>
             <X class="size-3.5" aria-hidden="true" />
           </IconButton>
@@ -907,7 +1189,11 @@
 
       <ScrollArea className="min-h-0 flex-1" viewportClass="message-scroll" bind:viewport={listViewport} onscroll={onListScroll}>
         {#if listLoading && messages.length === 0}
-          <div class="flex flex-col gap-2.5 px-1 py-1" aria-label={t('common.loading')}>
+          <div class="flex flex-col gap-2.5 px-1 py-1" aria-label={t('actions.listLoading')}>
+            <div class="flex items-center justify-center gap-2 py-1 text-xs text-muted-foreground" role="status" aria-live="polite">
+              <LoaderCircle class="size-3.5 animate-spin" aria-hidden="true" />
+              <span>{t('actions.listLoading')}</span>
+            </div>
             {#each Array(7) as _, i (i)}
               <div class="rounded-[var(--radius)] border border-border bg-card p-3">
                 <div class="flex items-center justify-between gap-3"><Skeleton className="h-3.5 w-28" /><Skeleton className="h-3 w-16" /></div>
@@ -933,15 +1219,23 @@
             {/if}
           </div>
         {:else}
-          <div class={cn('message-list', selectMode && 'select-mode')}>
+          {#if listLoading}
+            <div class="flex items-center justify-center gap-2 px-1 pb-1 pt-2 text-xs text-muted-foreground" role="status">
+              <LoaderCircle class="size-3.5 animate-spin" aria-hidden="true" />
+              <span>{t('actions.listLoading')}</span>
+            </div>
+          {/if}
+          <div class={cn('message-list', selectMode && 'select-mode')} role="list">
             {#each messages as msg (msg.id)}
               <div
+                role="listitem"
                 class={cn(
                   'message-card',
                   msg.unread && 'unread',
                   selectedId === msg.id && 'selected'
                 )}
                 data-message-card={msg.id}
+                oncontextmenu={(e) => openContextMenu(e, msg)}
               >
                 {#if selectMode}
                   <div class="msg-check">
@@ -978,6 +1272,17 @@
                     {/if}
                   </span>
                   <span class="msg-snippet">{msg.snippet || ''}</span>
+                </button>
+                <button
+                  type="button"
+                  class="inline-flex h-7 w-7 shrink-0 items-center justify-center self-start rounded-[var(--radius-sm)] text-muted-foreground transition-colors hover:bg-background hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--foreground)]"
+                  aria-label={t('actions.openMenu', { subject: msg.subject || t('list.noSubject') })}
+                  aria-haspopup="menu"
+                  aria-expanded={menuOpen && menuMessage?.id === msg.id}
+                  title={t('common.more')}
+                  onclick={(e) => openMoreMenu(e, msg)}
+                >
+                  <MoreHorizontal class="size-4" aria-hidden="true" />
                 </button>
               </div>
             {/each}
@@ -1027,6 +1332,78 @@
     </section>
   {/if}
 </div>
+
+<!-- Message context menu -->
+<MessageContextMenu
+  bind:open={menuOpen}
+  x={menuX}
+  y={menuY}
+  label={t('actions.menuLabel')}
+  items={menuItems}
+  trigger={menuTrigger}
+  onclose={() => { menuMessage = null; menuTrigger = null; }}
+/>
+
+<!-- Move to folder dialog -->
+<Dialog
+  bind:open={moveOpen}
+  title={t('actions.moveTitle')}
+  description={moveMessage ? t('actions.moveDescription', { subject: moveMessage.subject || t('list.noSubject') }) : ''}
+  size="sm"
+  onOpenChange={(open) => {
+    if (!open) {
+      moveSeq += 1;
+      moveBusy = '';
+      moveMessage = null;
+    }
+  }}
+>
+  {#if moveLoading}
+    <div class="flex items-center gap-2 text-xs text-muted-foreground" role="status">
+      <LoaderCircle class="size-3.5 animate-spin" aria-hidden="true" />
+      {t('actions.moveLoading')}
+    </div>
+  {:else if moveError && moveFolders.length === 0}
+    <div class="flex flex-col gap-2">
+      <Banner variant="destructive">{moveError}</Banner>
+      <div class="flex justify-end">
+        <Button variant="outline" size="sm" onclick={retryMoveFolders}>{t('common.retry')}</Button>
+      </div>
+    </div>
+  {:else if moveFolders.length === 0}
+    <p class="text-xs text-muted-foreground">{t('actions.moveEmpty')}</p>
+  {:else}
+    <div class="flex flex-col gap-2">
+      {#if moveError}<Banner variant="destructive">{moveError}</Banner>{/if}
+      <div class="grid max-h-64 gap-1 overflow-y-auto">
+        {#each moveFolders as f (f.id)}
+          {@const current = Boolean(moveMessage?.folderIds?.includes(f.id))}
+          <button
+            type="button"
+            class="flex items-center justify-between gap-2 rounded-md border border-border px-2.5 py-1.5 text-left text-xs hover:bg-accent disabled:opacity-50"
+            disabled={Boolean(moveBusy) || current}
+            onclick={() => chooseMoveFolder(f)}
+          >
+            <span class="flex min-w-0 flex-col">
+              <span class="truncate">{folderDisplayName(f)}</span>
+              {#if current}
+                <span class="text-[0.7rem] text-muted-foreground">{t('actions.currentFolder')}</span>
+              {/if}
+            </span>
+            {#if moveBusy === f.id}
+              <LoaderCircle class="size-3.5 animate-spin" aria-hidden="true" />
+            {:else}
+              <FolderInput class="size-3.5 text-muted-foreground" aria-hidden="true" />
+            {/if}
+          </button>
+        {/each}
+      </div>
+      <div class="flex justify-end">
+        <Button variant="secondary" size="sm" onclick={() => { moveOpen = false; }}>{t('common.cancel')}</Button>
+      </div>
+    </div>
+  {/if}
+</Dialog>
 
 <!-- Batch result dialog -->
 <Dialog bind:open={batchResult.open} title={t('list.batchResultTitle')} size="md">

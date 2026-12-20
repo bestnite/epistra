@@ -118,7 +118,11 @@ export interface Draft {
   to: Address[];
   cc: Address[];
   bcc: Address[];
+  fromName?: string;
+  fromEmail?: string;
   replyTo?: string;
+  priority?: 'normal' | 'high' | 'low' | '';
+  requestReceipt?: boolean;
   inReplyTo?: string;
   references?: string;
   bodyHtml?: string;
@@ -182,6 +186,7 @@ export interface CapabilitySet {
   move: boolean;
   archive: boolean;
   trash: boolean;
+  junk?: boolean;
   flags: boolean;
   search: boolean;
   bodySearch: boolean;
@@ -395,9 +400,12 @@ export interface SearchLocalResult {
 export interface ProviderSearchQuery {
   from?: string;
   to?: string;
+  cc?: string;
   subject?: string;
   text?: string;
   body?: boolean;
+  hasAttachment?: boolean;
+  matchAny?: boolean;
   since?: string;
   before?: string;
   unreadOnly?: boolean;

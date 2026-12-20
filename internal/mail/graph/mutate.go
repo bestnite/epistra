@@ -50,6 +50,10 @@ func (p *Provider) Mutate(ctx context.Context, providerID string, m domain.Mutat
 		return p.sendJSON(ctx, http.MethodPost, graphMessagePath(id, "/move"), moveRequest{DestinationID: "archive"}, nil)
 	case "trash":
 		return p.sendJSON(ctx, http.MethodPost, graphMessagePath(id, "/move"), moveRequest{DestinationID: "deleteditems"}, nil)
+	case "junk":
+		return p.sendJSON(ctx, http.MethodPost, graphMessagePath(id, "/move"), moveRequest{DestinationID: "junkemail"}, nil)
+	case "not_junk":
+		return p.sendJSON(ctx, http.MethodPost, graphMessagePath(id, "/move"), moveRequest{DestinationID: "inbox"}, nil)
 	case "move":
 		if strings.TrimSpace(m.FolderID) == "" {
 			return fmt.Errorf("%w: move requires a destination folder", domain.ErrInvalid)

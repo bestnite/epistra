@@ -47,24 +47,40 @@ func kqlValue(raw string) string {
 }
 
 func buildKQL(q domain.SearchQuery) string {
-	inner := make([]string, 0, 6)
+	textTerms := make([]string, 0, 5)
 	if v := singleLine(q.From); v != "" {
-		inner = append(inner, "from:"+kqlValue(v))
+		textTerms = append(textTerms, "from:"+kqlValue(v))
 	}
 	if v := singleLine(q.To); v != "" {
-		inner = append(inner, "to:"+kqlValue(v))
+		textTerms = append(textTerms, "to:"+kqlValue(v))
+	}
+	if v := singleLine(q.Cc); v != "" {
+		textTerms = append(textTerms, "cc:"+kqlValue(v))
 	}
 	if v := singleLine(q.Subject); v != "" {
-		inner = append(inner, "subject:"+kqlValue(v))
+		textTerms = append(textTerms, "subject:"+kqlValue(v))
 	}
 	if v := singleLine(q.Text); v != "" {
-		inner = append(inner, kqlValue(v))
+		textTerms = append(textTerms, kqlValue(v))
+	}
+	inner := make([]string, 0, 8)
+	if len(textTerms) > 0 {
+		if q.MatchAny && len(textTerms) > 1 {
+			// Parenthesize the OR group so dates and attachment filters remain
+			// conjunctive with it.
+			inner = append(inner, "("+strings.Join(textTerms, " OR ")+")")
+		} else {
+			inner = append(inner, textTerms...)
+		}
 	}
 	if !q.Since.IsZero() {
 		inner = append(inner, "received>="+q.Since.UTC().Format("2006-01-02"))
 	}
 	if !q.Before.IsZero() {
 		inner = append(inner, "received<="+q.Before.UTC().Format("2006-01-02"))
+	}
+	if q.HasAttachment {
+		inner = append(inner, "hasAttachments:true")
 	}
 	if len(inner) == 0 {
 		return ""
@@ -86,6 +102,9 @@ func buildODataFilter(q domain.SearchQuery) string {
 	}
 	if q.FlaggedOnly {
 		clauses = append(clauses, "flag/flagStatus eq 'flagged'")
+	}
+	if q.HasAttachment {
+		clauses = append(clauses, "hasAttachments eq true")
 	}
 	return strings.Join(clauses, " and ")
 }
@@ -118,7 +137,7 @@ func (p *Provider) Search(ctx context.Context, q domain.SearchQuery) (domain.Sea
 		basePath = "/me/messages"
 	}
 
-	hasSearchTerm := strings.TrimSpace(q.From) != "" || strings.TrimSpace(q.To) != "" ||
+	hasSearchTerm := strings.TrimSpace(q.From) != "" || strings.TrimSpace(q.To) != "" || strings.TrimSpace(q.Cc) != "" ||
 		strings.TrimSpace(q.Subject) != "" || strings.TrimSpace(q.Text) != ""
 	limit := q.Limit
 	if limit <= 0 || limit > 25 {

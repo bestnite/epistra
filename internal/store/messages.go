@@ -206,13 +206,111 @@ func (r *messageRepo) GetMessageByProviderID(ctx context.Context, mailboxID, pro
 	return &list[0], nil
 }
 
-func folderRoleExistsSQL() string {
-	return `EXISTS (
-		SELECT 1 FROM message_folders mf
-		JOIN folders f ON f.mailbox_id = mf.mailbox_id
-			AND (f.provider_id = mf.folder_id OR f.id = mf.folder_id)
-		WHERE mf.message_id = m.id AND f.role = ?
-	)`
+// folderFilterSubquery resolves a folder id or role to one or more folder
+// membership groups and returns a subquery selecting matching message ids.
+// Starting the outer query with `m.id IN (...)` lets the planner use the
+// message_folders(mailbox_id, folder_id, message_id) index instead of
+// evaluating correlated EXISTS clauses for every cached message, which made
+// switching to an empty or sparse folder (for example Junk) scan the whole
+// mailbox before returning.
+func (r *messageRepo) folderFilterSubquery(ctx context.Context, q domain.MessageQuery) (string, []any, error) {
+	if q.FolderID != "" {
+		ids := []string{q.FolderID}
+		rows, err := r.s.query(ctx, `SELECT id, provider_id FROM folders
+			WHERE mailbox_id = ? AND (id = ? OR provider_id = ?)`,
+			q.MailboxID, q.FolderID, q.FolderID)
+		if err != nil {
+			return "", nil, err
+		}
+		for rows.Next() {
+			var id, providerID string
+			if err := rows.Scan(&id, &providerID); err != nil {
+				rows.Close()
+				return "", nil, err
+			}
+			if id = strings.TrimSpace(id); id != "" {
+				ids = append(ids, id)
+			}
+			if providerID = strings.TrimSpace(providerID); providerID != "" {
+				ids = append(ids, providerID)
+			}
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return "", nil, err
+		}
+		_ = rows.Close()
+		ids = dedupeStrings(ids)
+		args := []any{q.MailboxID}
+		for _, id := range ids {
+			args = append(args, id)
+		}
+		return `SELECT mf.message_id FROM message_folders mf
+			WHERE mf.mailbox_id = ? AND mf.folder_id IN (` + placeholders(len(ids)) + `)`, args, nil
+	}
+	if q.FolderRole == "" {
+		return "", nil, nil
+	}
+	query := `SELECT mailbox_id, id, provider_id FROM folders WHERE role = ?`
+	args := []any{string(q.FolderRole)}
+	if q.MailboxID != "" {
+		query += ` AND mailbox_id = ?`
+		args = append(args, q.MailboxID)
+	}
+	rows, err := r.s.query(ctx, query, args...)
+	if err != nil {
+		return "", nil, err
+	}
+	type folderGroup struct {
+		mailboxID string
+		ids       []string
+	}
+	groupsByMailbox := make(map[string]int)
+	var groups []folderGroup
+	for rows.Next() {
+		var mailboxID, id, providerID string
+		if err := rows.Scan(&mailboxID, &id, &providerID); err != nil {
+			rows.Close()
+			return "", nil, err
+		}
+		idx, ok := groupsByMailbox[mailboxID]
+		if !ok {
+			idx = len(groups)
+			groupsByMailbox[mailboxID] = idx
+			groups = append(groups, folderGroup{mailboxID: mailboxID})
+		}
+		if id = strings.TrimSpace(id); id != "" {
+			groups[idx].ids = append(groups[idx].ids, id)
+		}
+		if providerID = strings.TrimSpace(providerID); providerID != "" {
+			groups[idx].ids = append(groups[idx].ids, providerID)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return "", nil, err
+	}
+	_ = rows.Close()
+	if len(groups) == 0 {
+		return "", nil, nil
+	}
+	var clauses []string
+	var subArgs []any
+	for _, g := range groups {
+		ids := dedupeStrings(g.ids)
+		if len(ids) == 0 {
+			continue
+		}
+		clauses = append(clauses, `(mf.mailbox_id = ? AND mf.folder_id IN (`+placeholders(len(ids))+`))`)
+		subArgs = append(subArgs, g.mailboxID)
+		for _, id := range ids {
+			subArgs = append(subArgs, id)
+		}
+	}
+	if len(clauses) == 0 {
+		return "", nil, nil
+	}
+	return `SELECT mf.message_id FROM message_folders mf WHERE ` + strings.Join(clauses, ` OR `), subArgs, nil
 }
 
 func (r *messageRepo) ListMessages(ctx context.Context, q domain.MessageQuery) ([]domain.MessageMeta, error) {
@@ -225,29 +323,17 @@ func (r *messageRepo) ListMessages(ctx context.Context, q domain.MessageQuery) (
 		where = append(where, `m.mailbox_id = ?`)
 		args = append(args, q.MailboxID)
 	}
-	if q.FolderID != "" {
-		where = append(where, `EXISTS (
-			SELECT 1 FROM message_folders mf
-			WHERE mf.message_id = m.id AND mf.mailbox_id = ?
-				AND (
-					mf.folder_id = ?
-					OR EXISTS (
-						SELECT 1 FROM folders f
-						WHERE f.mailbox_id = mf.mailbox_id AND f.id = mf.folder_id
-							AND f.provider_id = ?
-					)
-					OR EXISTS (
-						SELECT 1 FROM folders f
-						WHERE f.mailbox_id = mf.mailbox_id AND f.provider_id = mf.folder_id
-							AND f.id = ?
-					)
-				)
-		)`)
-		args = append(args, q.MailboxID, q.FolderID, q.FolderID, q.FolderID)
-	}
-	if q.FolderRole != "" {
-		where = append(where, folderRoleExistsSQL())
-		args = append(args, string(q.FolderRole))
+	if q.FolderID != "" || q.FolderRole != "" {
+		subquery, subArgs, err := r.folderFilterSubquery(ctx, q)
+		if err != nil {
+			return nil, err
+		}
+		if subquery == "" {
+			// A role with no configured folder cannot match any message.
+			return []domain.MessageMeta{}, nil
+		}
+		where = append(where, `m.id IN (`+subquery+`)`)
+		args = append(args, subArgs...)
 	}
 	if q.UnreadOnly {
 		where = append(where, `m.unread = 1`)

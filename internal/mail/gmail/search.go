@@ -34,18 +34,34 @@ func dedupeTrimmed(values []string) []string {
 // matching messages. Filters that Gmail cannot scope safely are reported in
 // Unsupported/Partial instead of being dropped silently.
 func (p *Provider) Search(ctx context.Context, q domain.SearchQuery) (domain.SearchPage, error) {
-	terms := make([]string, 0, 8)
+	textTerms := make([]string, 0, 5)
 	if v := singleLine(q.From); v != "" {
-		terms = append(terms, "from:"+quoteGmailTerm(v))
+		textTerms = append(textTerms, "from:"+quoteGmailTerm(v))
 	}
 	if v := singleLine(q.To); v != "" {
-		terms = append(terms, "to:"+quoteGmailTerm(v))
+		textTerms = append(textTerms, "to:"+quoteGmailTerm(v))
+	}
+	if v := singleLine(q.Cc); v != "" {
+		textTerms = append(textTerms, "cc:"+quoteGmailTerm(v))
 	}
 	if v := singleLine(q.Subject); v != "" {
-		terms = append(terms, "subject:"+quoteGmailTerm(v))
+		textTerms = append(textTerms, "subject:"+quoteGmailTerm(v))
 	}
 	if v := singleLine(q.Text); v != "" {
-		terms = append(terms, quoteGmailTerm(v))
+		textTerms = append(textTerms, quoteGmailTerm(v))
+	}
+	terms := make([]string, 0, 8)
+	if len(textTerms) > 0 {
+		if q.MatchAny && len(textTerms) > 1 {
+			// Gmail braces group alternatives with OR semantics; dates, flags
+			// and label scope stay outside the group and are ANDed.
+			terms = append(terms, "{"+strings.Join(textTerms, " ")+"}")
+		} else {
+			terms = append(terms, textTerms...)
+		}
+	}
+	if q.HasAttachment {
+		terms = append(terms, "has:attachment")
 	}
 	if !q.Since.IsZero() {
 		terms = append(terms, "since:"+q.Since.UTC().Format("2006/01/02"))

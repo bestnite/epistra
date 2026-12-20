@@ -57,8 +57,12 @@ export interface DraftUpdateInput {
   to?: { name?: string; email: string }[];
   cc?: { name?: string; email: string }[];
   bcc?: { name?: string; email: string }[];
+  fromName?: string;
+  fromEmail?: string;
   subject?: string;
   replyTo?: string;
+  priority?: 'normal' | 'high' | 'low' | '';
+  requestReceipt?: boolean;
   inReplyTo?: string;
   references?: string;
   bodyHtml?: string;
@@ -167,7 +171,7 @@ export const api = {
     get: (id: string) => GET<MessageDetail>(`/api/messages/${enc(id)}`),
     mutate: (input: {
       ids: string[];
-      op: 'read' | 'unread' | 'flag' | 'unflag' | 'archive' | 'trash' | 'move' | 'add_label' | 'remove_label';
+      op: 'read' | 'unread' | 'flag' | 'unflag' | 'archive' | 'trash' | 'junk' | 'not_junk' | 'move' | 'add_label' | 'remove_label';
       folderId?: string;
     }) => POST<{ results: import('./types').MutationResult[] }>('/api/messages/mutate', input),
     eml: (id: string) => apiFetchBlob(`/api/messages/${enc(id)}/eml`),
@@ -208,7 +212,10 @@ export const api = {
       folderId?: string;
       from?: string;
       to?: string;
+      cc?: string;
       subject?: string;
+      hasAttachment?: boolean;
+      match?: 'all' | 'any';
       since?: string;
       before?: string;
       unread?: boolean;
@@ -226,7 +233,10 @@ export const api = {
         folderId: query.folderId,
         from: query.from,
         to: query.to,
+        cc: query.cc,
         subject: query.subject,
+        attachment: query.hasAttachment,
+        match: query.match,
         since: query.since,
         before: query.before,
         unread: query.unread,

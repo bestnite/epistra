@@ -35,11 +35,14 @@
   let q = $state('');
   let from = $state('');
   let to = $state('');
+  let cc = $state('');
   let subject = $state('');
   let since = $state('');
   let before = $state('');
   let unreadOnly = $state(false);
   let flaggedOnly = $state(false);
+  let hasAttachment = $state(false);
+  let matchMode = $state<'all' | 'any'>('all');
   let bodySearch = $state(false);
   let localMailboxId = $state('');
   let localFolderId = $state('');
@@ -82,6 +85,10 @@
   const showReader = $derived(!singlePane || Boolean(selectedId));
   const localFolders = $derived.by<Folder[]>(() => mailboxes.find((m) => m.id === localMailboxId)?.folders || []);
   const localFolderOptions = $derived([{ value: '', label: t('search.allFolders') }, ...localFolders.map((f) => ({ value: f.id, label: f.role && ['inbox', 'sent', 'drafts', 'trash', 'junk', 'archive'].includes(f.role) ? t(`sidebar.${f.role}`) : f.name }))]);
+  const matchOptions = $derived([
+    { value: 'all', label: t('search.matchAll') },
+    { value: 'any', label: t('search.matchAny') }
+  ]);
 
   onMount(() => {
     mediaQuery = window.matchMedia('(max-width: 820px)');
@@ -134,11 +141,14 @@
     q = qs.get('q') || '';
     from = qs.get('from') || '';
     to = qs.get('to') || '';
+    cc = qs.get('cc') || '';
     subject = qs.get('subject') || '';
     since = qs.get('since') || '';
     before = qs.get('before') || '';
     unreadOnly = qs.get('unread') === '1' || qs.get('unreadOnly') === '1';
     flaggedOnly = qs.get('flagged') === '1' || qs.get('flaggedOnly') === '1';
+    hasAttachment = qs.get('attachment') === '1';
+    matchMode = qs.get('match') === 'any' ? 'any' : 'all';
     bodySearch = qs.get('body') === '1';
     localMailboxId = qs.get('mailboxId') || '';
     localFolderId = qs.get('folderId') || '';
@@ -228,11 +238,14 @@
     if (q.trim()) p.set('q', q.trim());
     if (from.trim()) p.set('from', from.trim());
     if (to.trim()) p.set('to', to.trim());
+    if (cc.trim()) p.set('cc', cc.trim());
     if (subject.trim()) p.set('subject', subject.trim());
     if (since) p.set('since', since);
     if (before) p.set('before', before);
     if (unreadOnly) p.set('unread', '1');
     if (flaggedOnly) p.set('flagged', '1');
+    if (hasAttachment) p.set('attachment', '1');
+    if (matchMode === 'any') p.set('match', 'any');
     if (bodySearch) p.set('body', '1');
     if (tab === 'local') {
       if (localMailboxId) p.set('mailboxId', localMailboxId);
@@ -268,11 +281,14 @@
     q = '';
     from = '';
     to = '';
+    cc = '';
     subject = '';
     since = '';
     before = '';
     unreadOnly = false;
     flaggedOnly = false;
+    hasAttachment = false;
+    matchMode = 'all';
     bodySearch = false;
     localMailboxId = '';
     localFolderId = '';
@@ -297,6 +313,9 @@
     localSeq += 1;
     resetLocalState();
     tab = next;
+    cc = '';
+    hasAttachment = false;
+    matchMode = 'all';
     activeKey = '';
     lastRunRequestKey = '';
     router.navigate(`/search?tab=${next}`, { replace: true });
@@ -309,7 +328,10 @@
       folderId: localFolderId || undefined,
       from: from.trim() || undefined,
       to: to.trim() || undefined,
+      cc: cc.trim() || undefined,
       subject: subject.trim() || undefined,
+      hasAttachment: hasAttachment || undefined,
+      match: matchMode === 'any' ? 'any' : undefined,
       since: dateStart(since),
       before: dateEnd(before),
       unread: unreadOnly || undefined,
@@ -377,9 +399,12 @@
     return {
       from: from.trim() || undefined,
       to: to.trim() || undefined,
+      cc: cc.trim() || undefined,
       subject: subject.trim() || undefined,
       text: q.trim() || undefined,
       body: bodySearch || undefined,
+      hasAttachment: hasAttachment || undefined,
+      matchAny: matchMode === 'any' || undefined,
       since: dateStart(since),
       before: dateEnd(before),
       unreadOnly: unreadOnly || undefined,
@@ -612,7 +637,7 @@
             {#if tab === 'local'}
               <div>
                 <h2 class="text-sm font-semibold">{t('search.tabLocal')}</h2>
-                <p class="mt-0.5 text-xs text-muted-foreground">{t('search.localHint')}</p>
+                <p class="mt-0.5 text-xs text-muted-foreground">{t('search.localContentNote')}</p>
               </div>
               <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
                 <label class="flex flex-col gap-1 sm:col-span-2 lg:col-span-3">
@@ -641,6 +666,10 @@
                   <Input bind:value={to} placeholder={t('search.to')} aria-label={t('search.to')} />
                 </label>
                 <label class="flex flex-col gap-1">
+                  <span class="label-text">{t('search.cc')}</span>
+                  <Input bind:value={cc} placeholder={t('search.cc')} aria-label={t('search.cc')} />
+                </label>
+                <label class="flex flex-col gap-1">
                   <span class="label-text">{t('search.subject')}</span>
                   <Input bind:value={subject} aria-label={t('search.subject')} />
                 </label>
@@ -652,9 +681,22 @@
                   <span class="label-text">{t('search.before')}</span>
                   <Input type="date" bind:value={before} aria-label={t('search.before')} />
                 </label>
+                <div class="flex flex-col gap-1 sm:col-span-2 lg:col-span-3">
+                  <label class="flex flex-col gap-1 sm:max-w-xs">
+                    <span class="label-text">{t('search.matchMode')}</span>
+                    <Select
+                      value={matchMode}
+                      onValueChange={(v) => { matchMode = v === 'any' ? 'any' : 'all'; }}
+                      options={matchOptions}
+                      ariaLabel={t('search.matchMode')}
+                    />
+                  </label>
+                  <p class="text-xs text-muted-foreground">{t('search.matchHint')}</p>
+                </div>
                 <div class="flex flex-wrap items-center gap-4 sm:col-span-2 lg:col-span-3">
                   <label class="flex items-center gap-2 text-xs"><Checkbox bind:checked={unreadOnly} ariaLabel={t('search.unreadOnly')} /><span>{t('search.unreadOnly')}</span></label>
                   <label class="flex items-center gap-2 text-xs"><Checkbox bind:checked={flaggedOnly} ariaLabel={t('search.flaggedOnly')} /><span>{t('search.flaggedOnly')}</span></label>
+                  <label class="flex items-center gap-2 text-xs"><Checkbox bind:checked={hasAttachment} ariaLabel={t('search.hasAttachment')} /><span>{t('search.hasAttachment')}</span></label>
                 </div>
               </div>
             {:else}
@@ -700,6 +742,10 @@
                   <Input bind:value={to} aria-label={t('search.to')} />
                 </label>
                 <label class="flex flex-col gap-1">
+                  <span class="label-text">{t('search.cc')}</span>
+                  <Input bind:value={cc} aria-label={t('search.cc')} />
+                </label>
+                <label class="flex flex-col gap-1">
                   <span class="label-text">{t('search.subject')}</span>
                   <Input bind:value={subject} aria-label={t('search.subject')} />
                 </label>
@@ -711,11 +757,24 @@
                   <span class="label-text">{t('search.before')}</span>
                   <Input type="date" bind:value={before} aria-label={t('search.before')} />
                 </label>
+                <div class="flex flex-col gap-1 sm:col-span-2 lg:col-span-3">
+                  <label class="flex flex-col gap-1 sm:max-w-xs">
+                    <span class="label-text">{t('search.matchMode')}</span>
+                    <Select
+                      value={matchMode}
+                      onValueChange={(v) => { matchMode = v === 'any' ? 'any' : 'all'; }}
+                      options={matchOptions}
+                      ariaLabel={t('search.matchMode')}
+                    />
+                  </label>
+                  <p class="text-xs text-muted-foreground">{t('search.matchHint')}</p>
+                </div>
               </div>
               <div class="flex flex-wrap items-center gap-4">
                 <label class="flex items-center gap-2 text-xs"><Checkbox bind:checked={bodySearch} ariaLabel={t('search.body')} /><span>{t('search.body')}</span></label>
                 <label class="flex items-center gap-2 text-xs"><Checkbox bind:checked={unreadOnly} ariaLabel={t('search.unreadOnly')} /><span>{t('search.unreadOnly')}</span></label>
                 <label class="flex items-center gap-2 text-xs"><Checkbox bind:checked={flaggedOnly} ariaLabel={t('search.flaggedOnly')} /><span>{t('search.flaggedOnly')}</span></label>
+                <label class="flex items-center gap-2 text-xs"><Checkbox bind:checked={hasAttachment} ariaLabel={t('search.hasAttachment')} /><span>{t('search.hasAttachment')}</span></label>
               </div>
               <p class="text-xs text-muted-foreground">{t('search.providersNote')}</p>
             {/if}

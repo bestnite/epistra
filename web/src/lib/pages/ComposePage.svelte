@@ -52,6 +52,10 @@
   let version = $state(0);
   let activeDraftId = '';
   let mailboxId = $state('');
+  let fromName = $state('');
+  let fromEmail = $state('');
+  let priority = $state<'normal' | 'high' | 'low'>('normal');
+  let requestReceipt = $state(false);
   let mode = $state<'rich' | 'plain'>('rich');
   let to = $state<string[]>([]);
   let cc = $state<string[]>([]);
@@ -149,11 +153,30 @@
   let isNarrow = $state(false);
 
   const selectedMailbox = $derived(mailboxes.find((m) => m.id === mailboxId) || null);
-  const fromLine = $derived.by(() => {
+  const defaultSenderName = $derived(selectedMailbox ? selectedMailbox.displayName || selectedMailbox.name : '');
+  const defaultSenderEmail = $derived(selectedMailbox?.email || '');
+  const defaultFromLine = $derived.by(() => {
     if (!selectedMailbox) return '';
-    const name = selectedMailbox.displayName || selectedMailbox.name;
-    return `${name} <${selectedMailbox.email}>`;
+    return defaultSenderName ? `${defaultSenderName} <${defaultSenderEmail}>` : defaultSenderEmail;
   });
+  const effectiveSenderName = $derived(fromName.trim() || defaultSenderName);
+  const effectiveSenderEmail = $derived(fromEmail.trim() || defaultSenderEmail);
+  const fromLine = $derived.by(() => {
+    if (!effectiveSenderName && !effectiveSenderEmail) return '';
+    return effectiveSenderName ? `${effectiveSenderName} <${effectiveSenderEmail}>` : effectiveSenderEmail;
+  });
+  const fromNameError = $derived(/[\r\n]/.test(fromName) ? t('compose.fromNameNewline') : '');
+  const fromEmailError = $derived.by(() => {
+    if (/[\r\n]/.test(fromEmail)) return t('compose.fromEmailNewline');
+    const value = fromEmail.trim();
+    if (value && !isEmail(value)) return t('compose.fromEmailInvalid', { value });
+    return '';
+  });
+  const priorityOptions = $derived([
+    { value: 'normal', label: t('compose.priorityNormal') },
+    { value: 'high', label: t('compose.priorityHigh') },
+    { value: 'low', label: t('compose.priorityLow') }
+  ]);
   const uploadMap = $derived.by(() => Object.fromEntries(uploads.map((u) => [u.id, u])) as Record<string, Upload>);
   const inlineUploads = $derived(inlineUploadIds.map((id) => uploadMap[id]).filter((u): u is Upload => Boolean(u)));
   const attachmentUploads = $derived(attachmentIds.map((id) => uploadMap[id]).filter((u): u is Upload => Boolean(u)));
@@ -171,6 +194,7 @@
     if (!ready && draft) return t('compose.loadingDraft');
     if (senderSwitching) return t('compose.senderSwitching');
     if (!mailboxId || !draft) return t('compose.sendBlockedMailbox');
+    if (fromNameError || fromEmailError) return fromNameError || fromEmailError;
     if (uploadsBlocking) return uploadsBlockReason || t('compose.sendBlockedUploads');
     if (toInvalid + ccInvalid + bccInvalid > 0) return t('compose.invalidRecipient', { value: firstInvalid || '…' });
     if (to.length === 0) return t('compose.toRequired');
@@ -232,6 +256,10 @@
     return JSON.stringify({
       id: activeDraftId,
       mailboxId,
+      fromName,
+      fromEmail,
+      priority,
+      requestReceipt,
       mode,
       to,
       cc,
@@ -361,7 +389,11 @@
       bodyHtml: d.bodyHtml || '',
       bodyText: d.bodyText || '',
       subject: d.subject || '',
-      replyTo: d.replyTo || ''
+      replyTo: d.replyTo || '',
+      fromName: typeof d.fromName === 'string' ? d.fromName : '',
+      fromEmail: typeof d.fromEmail === 'string' ? d.fromEmail : '',
+      priority: d.priority === 'high' || d.priority === 'low' ? d.priority : 'normal',
+      requestReceipt: Boolean(d.requestReceipt)
     };
   }
 
@@ -433,6 +465,10 @@
       version = d.version;
       mailboxId = d.mailboxId;
       mode = d.mode;
+      fromName = d.fromName || '';
+      fromEmail = d.fromEmail || '';
+      priority = d.priority === 'high' || d.priority === 'low' ? d.priority : 'normal';
+      requestReceipt = Boolean(d.requestReceipt);
       to = (d.to || []).map((a) => a.email);
       cc = (d.cc || []).map((a) => a.email);
       bcc = (d.bcc || []).map((a) => a.email);
@@ -501,6 +537,10 @@
       activeDraftId = d.id;
       version = d.version;
       mode = d.mode || defaultMode;
+      fromName = '';
+      fromEmail = '';
+      priority = 'normal';
+      requestReceipt = false;
       to = [];
       cc = [];
       bcc = [];
@@ -583,6 +623,10 @@
       cc: ccAddr,
       bcc: bccAddr,
       replyTo: replyTo.trim(),
+      fromName: fromName.trim(),
+      fromEmail: fromEmail.trim(),
+      priority,
+      requestReceipt,
       subject,
       bodyHtml: mode === 'rich' ? bodyHtml : '',
       bodyText: mode === 'plain' ? bodyText : '',
@@ -615,7 +659,7 @@
       const res = await api.drafts.update(draft.id, payload);
       const updated = unwrapDraft(res);
       if (!updated) throw new Error('draft');
-      const merged = normalizedDraft({ ...draft, ...updated, mailboxId, mode, to: payload.to, cc: payload.cc, bcc: payload.bcc, subject, replyTo: payload.replyTo, bodyHtml: payload.bodyHtml, bodyText: payload.bodyText, inlineUploadIds, attachmentIds, signatureAuto });
+      const merged = normalizedDraft({ ...draft, ...updated, mailboxId, mode, to: payload.to, cc: payload.cc, bcc: payload.bcc, fromName: payload.fromName, fromEmail: payload.fromEmail, priority: payload.priority, requestReceipt: payload.requestReceipt, subject, replyTo: payload.replyTo, bodyHtml: payload.bodyHtml, bodyText: payload.bodyText, inlineUploadIds, attachmentIds, signatureAuto });
       draft = merged;
       version = merged.version;
       savedAt = new Date().toISOString();
@@ -667,6 +711,10 @@
       version = d.version;
       mailboxId = d.mailboxId;
       mode = d.mode;
+      fromName = d.fromName || '';
+      fromEmail = d.fromEmail || '';
+      priority = d.priority === 'high' || d.priority === 'low' ? d.priority : 'normal';
+      requestReceipt = Boolean(d.requestReceipt);
       to = (d.to || []).map((a) => a.email);
       cc = (d.cc || []).map((a) => a.email);
       bcc = (d.bcc || []).map((a) => a.email);
@@ -708,7 +756,7 @@
       const payload = buildPayload(typeof dup.version === 'number' ? dup.version : 1);
       const updRaw = await api.drafts.update(dup.id, payload);
       const updated = unwrapDraft(updRaw) || dup;
-      draft = normalizedDraft({ ...dup, ...updated, mailboxId, mode, to: payload.to, cc: payload.cc, bcc: payload.bcc, subject, replyTo: payload.replyTo, bodyHtml: payload.bodyHtml, bodyText: payload.bodyText, inlineUploadIds, attachmentIds, signatureAuto });
+      draft = normalizedDraft({ ...dup, ...updated, mailboxId, mode, to: payload.to, cc: payload.cc, bcc: payload.bcc, fromName: payload.fromName, fromEmail: payload.fromEmail, priority: payload.priority, requestReceipt: payload.requestReceipt, subject, replyTo: payload.replyTo, bodyHtml: payload.bodyHtml, bodyText: payload.bodyText, inlineUploadIds, attachmentIds, signatureAuto });
       version = draft.version;
       activeDraftId = draft.id;
       lastUrlDraftId = draft.id;
@@ -796,7 +844,11 @@
       for (const up of movedUploads) nextUploads.set(up.id, up);
       uploads = [...nextUploads.values()];
     }
-    draft = normalizedDraft({ ...base, ...moved, mailboxId: nextId });
+    // A sender override belongs to the previous mailbox identity; switching the
+    // sending mailbox resets it so the new account's default identity applies.
+    fromName = '';
+    fromEmail = '';
+    draft = normalizedDraft({ ...base, ...moved, mailboxId: nextId, fromName: '', fromEmail: '', priority, requestReceipt });
     version = typeof moved.version === 'number' ? moved.version : version + 1;
     mailboxId = nextId;
     signatureSenderId = nextId;
@@ -866,6 +918,12 @@
       senderSwitching = false;
       if (dirty && ready && draft && !saving && !conflict.open) scheduleAutosave();
     }
+  }
+
+  function resetSender() {
+    if (senderSwitching) return;
+    fromName = '';
+    fromEmail = '';
   }
 
   async function applyNewSignature(sig: SignatureValue) {
@@ -1249,6 +1307,10 @@
     sendError = null;
     if (!mailboxId) {
       sendError = { title: t('compose.mailboxRequired') };
+      return;
+    }
+    if (fromNameError || fromEmailError) {
+      sendError = { title: fromNameError || fromEmailError };
       return;
     }
     if (to.length === 0) {
@@ -1802,6 +1864,7 @@
                 <div class="flex flex-wrap items-center gap-2">
                   <div class="min-w-[12rem] flex-1">
                     <Select
+                      id="compose-from"
                       value={mailboxId}
                       placeholder={t('compose.chooseMailbox')}
                       options={mailboxOptions}
@@ -1814,9 +1877,53 @@
                     <Badge variant="outline" className="max-w-full shrink-0 whitespace-normal py-1 text-left font-mono text-xs">{t('compose.fromAddress', { address: fromLine })}</Badge>
                   {/if}
                 </div>
-                {#if selectedMailbox?.displayName}
-                  <p class="text-xs text-muted-foreground">{t('compose.fromName', { name: selectedMailbox.displayName })}</p>
+                {#if effectiveSenderName}
+                  <p class="text-xs text-muted-foreground">{t('compose.fromName', { name: effectiveSenderName })}</p>
                 {/if}
+              </div>
+            </div>
+
+            <div class="grid gap-2.5 md:grid-cols-[5.5rem_1fr] md:items-start">
+              <span class="label-text pt-1.5">{t('compose.sender')}</span>
+              <div class="flex min-w-0 flex-col gap-1.5">
+                <p class="text-xs text-muted-foreground">{t('compose.senderHint')}</p>
+                <div class="grid gap-2.5 sm:grid-cols-2">
+                  <div class="flex min-w-0 flex-col gap-1">
+                    <label class="text-xs font-medium text-muted-foreground" for="compose-from-name">{t('compose.senderNameLabel')}</label>
+                    <Input
+                      id="compose-from-name"
+                      bind:value={fromName}
+                      placeholder={t('compose.senderNamePlaceholder', { name: defaultSenderName || '—' })}
+                      aria-label={t('compose.senderNameLabel')}
+                      invalid={Boolean(fromNameError || fieldErrors.fromName)}
+                      disabled={senderSwitching}
+                    />
+                    {#if fromNameError}<p class="field-error">{fromNameError}</p>{/if}
+                  </div>
+                  <div class="flex min-w-0 flex-col gap-1">
+                    <label class="text-xs font-medium text-muted-foreground" for="compose-from-email">{t('compose.senderEmailLabel')}</label>
+                    <Input
+                      id="compose-from-email"
+                      bind:value={fromEmail}
+                      placeholder={t('compose.senderEmailPlaceholder', { email: defaultSenderEmail || '—' })}
+                      aria-label={t('compose.senderEmailLabel')}
+                      invalid={Boolean(fromEmailError || fieldErrors.fromEmail)}
+                      disabled={senderSwitching}
+                    />
+                    {#if fromEmailError}<p class="field-error">{fromEmailError}</p>{/if}
+                  </div>
+                </div>
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  {#if defaultFromLine}
+                    <p class="min-w-0 break-all text-xs text-muted-foreground">{t('compose.senderDefault', { address: defaultFromLine })}</p>
+                  {:else}
+                    <span></span>
+                  {/if}
+                  <Button variant="ghost" size="sm" disabled={(!fromName && !fromEmail) || senderSwitching} onclick={resetSender}>
+                    <RotateCw class="size-3.5" aria-hidden="true" />
+                    {t('compose.senderReset')}
+                  </Button>
+                </div>
               </div>
             </div>
 
@@ -1846,6 +1953,30 @@
             <div class="grid gap-2.5 md:grid-cols-[5.5rem_1fr] md:items-center">
               <label class="label-text" for="compose-subject">{t('compose.subject')}</label>
               <Input id="compose-subject" bind:value={subject} placeholder={t('compose.subjectPlaceholder')} aria-label={t('compose.subject')} invalid={Boolean(fieldErrors.subject)} />
+            </div>
+            <div class="grid gap-2.5 md:grid-cols-[5.5rem_1fr] md:items-center">
+              <label class="label-text" for="compose-priority">{t('compose.priority')}</label>
+              <Select
+                id="compose-priority"
+                value={priority}
+                options={priorityOptions}
+                disabled={senderSwitching}
+                ariaLabel={t('compose.priority')}
+                onValueChange={(v) => { priority = v === 'high' || v === 'low' ? v : 'normal'; }}
+              />
+            </div>
+            <div class="grid gap-2.5 md:grid-cols-[5.5rem_1fr] md:items-start">
+              <label class="label-text pt-0.5" for="compose-receipt">{t('compose.requestReceipt')}</label>
+              <div class="flex min-w-0 flex-col gap-1">
+                <Checkbox
+                  id="compose-receipt"
+                  checked={requestReceipt}
+                  disabled={senderSwitching}
+                  ariaLabel={t('compose.requestReceipt')}
+                  onCheckedChange={(v) => { requestReceipt = v; }}
+                />
+                <p class="text-xs text-muted-foreground">{t('compose.requestReceiptHint')}</p>
+              </div>
             </div>
             {#if Object.keys(fieldErrors).length > 0}
               <div class="flex flex-wrap gap-1.5 md:pl-[6.5rem]">

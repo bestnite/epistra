@@ -460,6 +460,7 @@ function buildDetail(id) {
         move: true,
         archive: true,
         trash: true,
+        junk: true,
         flags: true,
         search: true,
         bodySearch: m.mailboxId === 'mb-personal',
@@ -732,6 +733,8 @@ async function handleApi(req, res, url) {
       else if (op === 'unflag') m.flagged = false;
       else if (op === 'archive') { m.folder = 'archive'; if (!m.folderIds.includes(`${m.mailboxId}-archive`)) m.folderIds = [`${m.mailboxId}-archive`]; }
       else if (op === 'trash') { m.folder = 'trash'; m.folderIds = [`${m.mailboxId}-trash`]; }
+      else if (op === 'junk') { m.folder = 'junk'; m.folderIds = [`${m.mailboxId}-junk`]; m.junk = true; }
+      else if (op === 'not_junk') { m.folder = 'inbox'; m.folderIds = [`${m.mailboxId}-inbox`]; m.junk = false; }
       else if (op === 'move' && jsonBody.folderId) { m.folderIds = [jsonBody.folderId]; m.folder = jsonBody.folderId.endsWith('-archive') ? 'archive' : m.folder; }
       results.push({ id, ok: true });
     }
@@ -782,10 +785,12 @@ async function handleApi(req, res, url) {
     const d = {
       id: uid('draft'), mailboxId, version: 1, mode: jsonBody.mode === 'plain' ? 'plain' : 'rich',
       subject: jsonBody.subject || '', to: jsonBody.to || [], cc: jsonBody.cc || [], bcc: jsonBody.bcc || [],
+      fromName: jsonBody.fromName || '', fromEmail: jsonBody.fromEmail || '',
       replyTo: jsonBody.replyTo || '', bodyHtml: jsonBody.bodyHtml || '', bodyText: jsonBody.bodyText || '',
+      priority: jsonBody.priority || '', requestReceipt: Boolean(jsonBody.requestReceipt),
       quoteHtml: jsonBody.quoteHtml || '', quoteText: jsonBody.quoteText || '', inReplyTo: jsonBody.inReplyTo || undefined,
       references: jsonBody.references || undefined, inlineUploadIds: jsonBody.inlineUploadIds || [], attachmentIds: jsonBody.attachmentIds || [],
-      status: 'editing', signatureAuto: Boolean(jsonBody.signatureAuto), unsubscribeDraft: Boolean(jsonBody.unsubscribeDraft),
+      status: 'draft', signatureAuto: Boolean(jsonBody.signatureAuto), unsubscribeDraft: Boolean(jsonBody.unsubscribeDraft),
       createdAt: iso(), updatedAt: iso()
     };
     state.drafts.set(d.id, d);
@@ -889,7 +894,7 @@ async function handleApi(req, res, url) {
       bodyHtml: '', bodyText: '', quoteHtml: `<blockquote><p>${escapeHtml(m.snippet || '')}</p></blockquote>`,
       quoteText: `> ${m.snippet || ''}`, inReplyTo: `<${m.id}@mail.example>`,
       inlineUploadIds: [], attachmentIds: action === 'forward' && m.hasAttachments ? ['upl-forward-1'] : [],
-      status: 'editing', signatureAuto: true, unsubscribeDraft: false, createdAt: iso(), updatedAt: iso()
+      status: 'draft', signatureAuto: true, unsubscribeDraft: false, createdAt: iso(), updatedAt: iso()
     };
     state.drafts.set(d.id, d);
     return send(res, 201, publicDraft(d));
@@ -936,7 +941,7 @@ async function handleApi(req, res, url) {
         id: uid('draft'), mailboxId: messageId === 'msg-2' ? 'mb-personal' : 'mb-work', version: 1, mode: 'plain',
         subject: 'Unsubscribe', to: [{ email: messageId === 'msg-2' ? 'unsubscribe@github.com' : 'unsubscribe@ops.example' }], cc: [], bcc: [],
         replyTo: '', bodyHtml: '', bodyText: 'unsubscribe', quoteHtml: '', quoteText: '', inlineUploadIds: [], attachmentIds: [],
-        status: 'editing', signatureAuto: false, createdAt: iso(), updatedAt: iso()
+        status: 'draft', signatureAuto: false, createdAt: iso(), updatedAt: iso()
       };
       state.drafts.set(d.id, d);
       return send(res, 200, { kind: 'draft', draftId: d.id });
@@ -976,13 +981,22 @@ async function handleApi(req, res, url) {
     const folderId = q.get('folderId') || '';
     if (folderId) rows = rows.filter((m) => (m.folderIds || []).includes(folderId));
     const from = (q.get('from') || '').toLowerCase();
-    if (from) rows = rows.filter((m) => (m.fromAddress || '').toLowerCase().includes(from) || (m.fromName || '').toLowerCase().includes(from));
     const to = (q.get('to') || '').toLowerCase();
-    if (to) rows = rows.filter((m) => (m.to || []).some((a) => a.email.toLowerCase().includes(to)));
+    const cc = (q.get('cc') || '').toLowerCase();
     const subject = (q.get('subject') || '').toLowerCase();
-    if (subject) rows = rows.filter((m) => (m.subject || '').toLowerCase().includes(subject));
     const term = (q.get('q') || '').toLowerCase();
-    if (term) rows = rows.filter((m) => [m.subject, m.snippet, m.fromName, m.fromAddress].join(' ').toLowerCase().includes(term));
+    const textFilters = [
+      from && ((m) => (m.fromAddress || '').toLowerCase().includes(from) || (m.fromName || '').toLowerCase().includes(from)),
+      to && ((m) => (m.to || []).some((a) => a.email.toLowerCase().includes(to))),
+      cc && ((m) => (m.cc || []).some((a) => a.email.toLowerCase().includes(cc) || (a.name || '').toLowerCase().includes(cc))),
+      subject && ((m) => (m.subject || '').toLowerCase().includes(subject)),
+      term && ((m) => [m.subject, m.snippet, m.fromName, m.fromAddress, ...(m.to || []).map((a) => a.email), ...(m.cc || []).map((a) => a.email)].join(' ').toLowerCase().includes(term))
+    ].filter(Boolean);
+    if (textFilters.length) {
+      const matchAny = q.get('match') === 'any';
+      rows = rows.filter((m) => matchAny ? textFilters.some((fn) => fn(m)) : textFilters.every((fn) => fn(m)));
+    }
+    if (q.get('attachment') === '1' || q.get('attachment') === 'true') rows = rows.filter((m) => m.hasAttachments);
     if (q.get('unread') === '1' || q.get('unread') === 'true') rows = rows.filter((m) => m.unread);
     if (q.get('flagged') === '1' || q.get('flagged') === 'true') rows = rows.filter((m) => m.flagged);
     rows.sort((a, b) => b.receivedAt.localeCompare(a.receivedAt));
@@ -997,7 +1011,7 @@ async function handleApi(req, res, url) {
     for (const item of requestMailboxes) {
       const mb = mailboxView(item.mailboxId);
       if (!mb) { results.push({ mailboxId: item.mailboxId, mailboxName: item.mailboxId, status: 'error', error: 'mailbox not found', messages: [], unsupported: [] }); continue; }
-      const text = [query.text, query.subject, query.from, query.to].filter(Boolean).join(' ').toLowerCase();
+      const text = [query.text, query.subject, query.from, query.to, query.cc].filter(Boolean).join(' ').toLowerCase();
       if (text.includes('timeout')) {
         results.push({ mailboxId: mb.id, mailboxName: mb.name, status: 'timeout', error: 'Provider did not respond within 15s', messages: [], unsupported: [], partial: false });
         continue;
@@ -1007,7 +1021,17 @@ async function handleApi(req, res, url) {
         continue;
       }
       let rows = state.messages.filter((m) => m.mailboxId === mb.id).slice();
-      if (text && !text.includes('timeout')) rows = rows.filter((m) => [m.subject, m.snippet, m.fromName, m.fromAddress].join(' ').toLowerCase().includes(text.split(' ')[0]) || text.length < 3);
+      const providerFilters = [
+        query.from && ((m) => (m.fromAddress || '').toLowerCase().includes(String(query.from).toLowerCase()) || (m.fromName || '').toLowerCase().includes(String(query.from).toLowerCase())),
+        query.to && ((m) => (m.to || []).some((a) => a.email.toLowerCase().includes(String(query.to).toLowerCase()))),
+        query.cc && ((m) => (m.cc || []).some((a) => a.email.toLowerCase().includes(String(query.cc).toLowerCase()) || (a.name || '').toLowerCase().includes(String(query.cc).toLowerCase()))),
+        query.subject && ((m) => (m.subject || '').toLowerCase().includes(String(query.subject).toLowerCase())),
+        query.text && ((m) => [m.subject, m.snippet, m.fromName, m.fromAddress].join(' ').toLowerCase().includes(String(query.text).toLowerCase()))
+      ].filter(Boolean);
+      if (providerFilters.length) {
+        rows = rows.filter((m) => query.matchAny ? providerFilters.some((fn) => fn(m)) : providerFilters.every((fn) => fn(m)));
+      }
+      if (query.hasAttachment) rows = rows.filter((m) => m.hasAttachments);
       if (query.unreadOnly) rows = rows.filter((m) => m.unread);
       if (query.flaggedOnly) rows = rows.filter((m) => m.flagged);
       const unsupported = [];

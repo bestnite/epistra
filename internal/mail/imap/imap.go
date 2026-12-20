@@ -260,7 +260,8 @@ func (a *adapter) Capabilities(ctx context.Context) (domain.CapabilitySet, error
 
 	archive := a.mappedFolder(domain.FolderArchive) != ""
 	trash := a.mappedFolder(domain.FolderTrash) != ""
-	if !archive || !trash {
+	junk := a.mappedFolder(domain.FolderJunk) != ""
+	if !archive || !trash || !junk {
 		folders, lerr := a.listFoldersOnConn(sess)
 		if lerr != nil {
 			if sess.ctx.Err() != nil {
@@ -274,12 +275,15 @@ func (a *adapter) Capabilities(ctx context.Context) (domain.CapabilitySet, error
 					archive = true
 				case domain.FolderTrash:
 					trash = true
+				case domain.FolderJunk:
+					junk = true
 				}
 			}
 		}
 	}
 	base.Archive = archive
 	base.Trash = trash
+	base.Junk = junk
 	return base, nil
 }
 
@@ -747,22 +751,42 @@ func (a *adapter) ListFolderPage(ctx context.Context, folderID, pageTokenStr str
 	return page, nil
 }
 
+func combineSearchOr(terms []imap.SearchCriteria) imap.SearchCriteria {
+	if len(terms) == 1 {
+		return terms[0]
+	}
+	return imap.SearchCriteria{
+		Or: [][2]imap.SearchCriteria{{terms[0], combineSearchOr(terms[1:])}},
+	}
+}
+
 func buildSearchCriteria(q domain.SearchQuery) *imap.SearchCriteria {
 	criteria := &imap.SearchCriteria{}
-	if v := strings.TrimSpace(q.From); v != "" {
-		criteria.Header = append(criteria.Header, imap.SearchCriteriaHeaderField{Key: "From", Value: v})
+	textConds := make([]imap.SearchCriteria, 0, 5)
+	addHeader := func(key, raw string) {
+		if v := strings.TrimSpace(raw); v != "" {
+			textConds = append(textConds, imap.SearchCriteria{
+				Header: []imap.SearchCriteriaHeaderField{{Key: key, Value: v}},
+			})
+		}
 	}
-	if v := strings.TrimSpace(q.To); v != "" {
-		criteria.Header = append(criteria.Header, imap.SearchCriteriaHeaderField{Key: "To", Value: v})
-	}
-	if v := strings.TrimSpace(q.Subject); v != "" {
-		criteria.Header = append(criteria.Header, imap.SearchCriteriaHeaderField{Key: "Subject", Value: v})
-	}
+	addHeader("From", q.From)
+	addHeader("To", q.To)
+	addHeader("Cc", q.Cc)
+	addHeader("Subject", q.Subject)
 	if q.Text != "" {
 		if q.Body {
-			criteria.Body = []string{q.Text}
+			textConds = append(textConds, imap.SearchCriteria{Body: []string{q.Text}})
 		} else {
-			criteria.Text = []string{q.Text}
+			textConds = append(textConds, imap.SearchCriteria{Text: []string{q.Text}})
+		}
+	}
+	if q.MatchAny && len(textConds) > 1 {
+		combined := combineSearchOr(textConds)
+		criteria.And(&combined)
+	} else {
+		for i := range textConds {
+			criteria.And(&textConds[i])
 		}
 	}
 	if !q.Since.IsZero() {
@@ -813,6 +837,12 @@ func (a *adapter) Search(ctx context.Context, q domain.SearchQuery) (domain.Sear
 		offset = tok.Offset
 	}
 	criteria := buildSearchCriteria(q)
+	var unsupported []string
+	partial := false
+	if q.HasAttachment {
+		unsupported = append(unsupported, "hasAttachment")
+		partial = true
+	}
 	sess, err := a.connectIMAP(ctx)
 	if err != nil {
 		return domain.SearchPage{}, err
@@ -861,8 +891,9 @@ func (a *adapter) Search(ctx context.Context, q domain.SearchQuery) (domain.Sear
 		}
 	}
 	page := domain.SearchPage{
-		Messages: results,
-		Partial:  false,
+		Messages:    results,
+		Unsupported: unsupported,
+		Partial:     partial,
 	}
 	if more {
 		page.NextPageToken = encodePageToken(pageToken{Kind: "search", Offset: offset + len(results)})
@@ -943,7 +974,7 @@ func (a *adapter) Mutate(ctx context.Context, providerID string, m domain.Mutati
 		return err
 	}
 	switch m.Op {
-	case "read", "unread", "flag", "unflag", "move", "archive", "trash":
+	case "read", "unread", "flag", "unflag", "move", "archive", "trash", "junk", "not_junk":
 	case "add_label", "remove_label":
 		return domain.Errorf(domain.ErrUnsupported, "labels are not supported")
 	default:
@@ -967,11 +998,20 @@ func (a *adapter) Mutate(ctx context.Context, providerID string, m domain.Mutati
 		dest = a.mappedFolder(domain.FolderArchive)
 	case "trash":
 		dest = a.mappedFolder(domain.FolderTrash)
+	case "junk":
+		dest = a.mappedFolder(domain.FolderJunk)
+	case "not_junk":
+		dest = a.mappedFolder(domain.FolderInbox)
+		if dest == "" {
+			dest = "INBOX"
+		}
 	}
-	if (m.Op == "archive" || m.Op == "trash") && dest == "" {
+	if (m.Op == "archive" || m.Op == "trash" || m.Op == "junk") && dest == "" {
 		role := domain.FolderArchive
 		if m.Op == "trash" {
 			role = domain.FolderTrash
+		} else if m.Op == "junk" {
+			role = domain.FolderJunk
 		}
 		folders, lerr := a.listFoldersOnConn(sess)
 		if lerr != nil {
@@ -1007,7 +1047,7 @@ func (a *adapter) Mutate(ctx context.Context, providerID string, m domain.Mutati
 		return a.storeFlags(sess, set, imap.StoreFlagsAdd, imap.FlagFlagged)
 	case "unflag":
 		return a.storeFlags(sess, set, imap.StoreFlagsDel, imap.FlagFlagged)
-	case "move", "archive", "trash":
+	case "move", "archive", "trash", "junk", "not_junk":
 		caps, cerr := sess.client.Capability().Wait()
 		if cerr != nil {
 			if sess.ctx.Err() != nil {

@@ -536,9 +536,11 @@ restart or launch overlapping runs.
   UNIQUE(mailbox_id, provider_id)).
 - `settings` (scope, owner_id, key, value, updated_at; PK(scope, owner_id, key)).
 - `drafts` (id PK, mailbox_id, version, mode, subject, to_json, cc_json, bcc_json,
-  reply_to, in_reply_to, references, body_html, body_text, quote_html, quote_text,
+  from_name, from_email, priority, request_receipt, reply_to, in_reply_to,
+  references, body_html, body_text, quote_html, quote_text,
   inline_upload_ids_json, attachment_ids_json, status, signature_auto,
-  unsubscribe_draft, created_at, updated_at).
+  unsubscribe_draft, created_at, updated_at). Schema migration 2 adds the four
+  sender/option columns to existing databases.
 - `uploads` (id PK, mailbox_id, draft_id, filename, content_type, size, inline,
   sha256, storage_key, created_at, updated_at).
 - `send_attempts` (id PK, mailbox_id, draft_id, draft_version, idempotency_key,
@@ -669,9 +671,9 @@ opaque notification token and redirect to a validated local SPA route
 - `POST /api/privacy/exceptions/clear` `{scope, mailboxId?, type?}` → clears matching exceptions.
 - `GET /api/messages/{id}/eml` → raw RFC 5322 attachment: `application/octet-stream`, `Content-Disposition: attachment; filename="message.eml"`, nosniff.
 - `GET /api/messages/{id}/attachments/{partId}` → attachment bytes streamed with `Content-Disposition: attachment`, sanitized filename, nosniff. Not inline HTML; only safe raster content may be inline.
-- `POST /api/messages/mutate` `{ids:[...], op:"read"|"unread"|"flag"|"unflag"|"archive"|"trash"|"move"|"add_label"|"remove_label", folderId?}` → `{results:[{id, ok, error?, unsupported?:bool}]}`. Per-message failures; unsupported capability returns `unsupported:true` and changes nothing. Updates cache flags on success but never fabricates success. Read marking is invoked by the UI only after successful display and the configured delay; list fetch/preview/notification never calls it.
-- `GET /api/search/local?q=&mailboxId=&folderId=&from=&to=&subject=&since=&before=&unread=&flagged=&limit=` → `{messages:[MessageRow], total?}` over cached metadata.
-- `POST /api/search/providers` `{query:{from?,to?,subject?,text?,body?:bool,since?,before?,unreadOnly?,flaggedOnly?:bool}, mailboxes:[{mailboxId, pageToken?}], limit?}` → `{results:[{mailboxId, mailboxName, status:"ok"|"error"|"timeout", error?, unsupported:[], partial:bool, warning?, messages:[MessageRow], nextPageToken?}]}`. Never fail the whole request for one mailbox; failed/timed-out mailboxes return explicit non-ok status with empty messages and must not be shown as zero results. Filters unsupported by a provider are listed in `unsupported` (never silently dropped); partial results labelled. Use a bounded timeout per mailbox.
+- `POST /api/messages/mutate` `{ids:[...], op:"read"|"unread"|"flag"|"unflag"|"archive"|"trash"|"junk"|"not_junk"|"move"|"add_label"|"remove_label", folderId?}` → `{results:[{id, ok, error?, unsupported?:bool}]}`. Per-message failures; unsupported capability returns `unsupported:true` and changes nothing. `junk`/`not_junk` require `CapabilitySet.junk` and evict the local cache row after success (Gmail SPAM/INBOX labels, Graph junkemail/inbox, IMAP move to junk/inbox). Updates cache flags on success but never fabricates success. Read marking is invoked by the UI only after successful display and the configured delay; list fetch/preview/notification never calls it.
+- `GET /api/search/local?q=&mailboxId=&folderId=&from=&to=&cc=&subject=&attachment=&match=all|any&since=&before=&unread=&flagged=&limit=` → `{messages:[MessageRow], total?, nextCursor?}` over cached metadata and snippets (no local body index). `match` selects AND/OR across the supplied text conditions (from/to/cc/subject/q); dates, flags and attachment always remain AND. `nextCursor` preserves the scan-cap pagination contract.
+- `POST /api/search/providers` `{query:{from?,to?,cc?,subject?,text?,body?:bool,hasAttachment?:bool,matchAny?:bool,since?,before?,unreadOnly?,flaggedOnly?:bool}, mailboxes:[{mailboxId, pageToken?}], limit?}` → `{results:[{mailboxId, mailboxName, status:"ok"|"error"|"timeout", error?, unsupported:[], partial:bool, warning?, messages:[MessageRow], nextPageToken?}]}`. Never fail the whole request for one mailbox; failed/timed-out mailboxes return explicit non-ok status with empty messages and must not be shown as zero results. Filters unsupported by a provider are listed in `unsupported` (never silently dropped); partial results labelled. Use a bounded timeout per mailbox. Gmail/Graph implement `matchAny` and attachment filters; IMAP reports `hasAttachment` as unsupported.
 - Unsubscribe:
   - `POST /api/messages/{id}/unsubscribe/prepare` `{method:"one_click"|"https"|"mailto", uriIndex?:int}` →
     - one_click: `{kind:"confirmation", actionId, method, targetHost, listId?, warning?, expiresAt}` (only when method is advertised by top-level headers and eligible; ineligible/missing capability returns 422/`unsupported` with explicit reason and the manual options remain available). Performs local evidence checks only; DKIM verification happens on prepare/confirm using original raw bytes. Capability reason if adapter cannot supply trustworthy evidence/raw bytes.
@@ -685,7 +687,7 @@ opaque notification token and redirect to a validated local SPA route
 ### 6.4 Drafts, uploads, sends
 
 - `GET /api/drafts?mailboxId=` → `{drafts:[Draft + referencedUploads?]}` (exclude status `sent`/`discarded`; default draft list = editable drafts).
-- `POST /api/drafts` `{mailboxId, mode?, to?, cc?, bcc?, subject?, replyTo?, inReplyTo?, references?, bodyHtml?, bodyText?, quoteHtml?, quoteText?, inlineUploadIds?, attachmentIds?, signatureAuto?, unsubscribeDraft?}` → Draft (version 1). Validates mailbox, addresses, uploads ownership/references; in plain mode html is ignored/rejected.
+- `POST /api/drafts` `{mailboxId, mode?, to?, cc?, bcc?, fromName?, fromEmail?, subject?, replyTo?, priority?:"normal"|"high"|"low"|"", requestReceipt?:bool, inReplyTo?, references?, bodyHtml?, bodyText?, quoteHtml?, quoteText?, inlineUploadIds?, attachmentIds?, signatureAuto?, unsubscribeDraft?}` → Draft (version 1). `mailboxId` selects the sending account; `fromName`/`fromEmail` independently override the From identity (empty fields inherit the mailbox default). Validates mailbox, addresses, uploads ownership/references; in plain mode html is ignored/rejected.
 - `POST /api/messages/{id}/drafts` `{action:"reply"|"reply_all"|"forward"|"new", mailboxId?, mode?}` → Draft prefilled by server: Reply-To respected for reply; reply-all removes duplicates and all known own addresses (every connected mailbox email); references preserved; forward includes original attachments as draft uploads and shows them in composer; rich mode imports supported formatting/links/lists/tables and only safe embedded images (copied to draft uploads), remote/missing images replaced by alt text, fallback to readable quoted text if import unsafe; plain mode prefixes `> `; signature inserted once before quoted content with `signatureAuto:true`; unsubscribe drafts never get signatures. `new` uses mailboxId or configured default; ambiguous/missing → 422 requiring selection.
 - `GET /api/drafts/{id}` → `{draft: Draft, uploads:[Upload]}`.
 - `PUT /api/drafts/{id}` `{expectedVersion, ...full editable fields}` → optimistic update; 409 with `{status:409, title:"draft_conflict", current:Draft}` on version mismatch; validation as unit. Autosave uses this; server does not auto-mark replies read.
@@ -970,8 +972,10 @@ This is getting long; let's continue but avoid overanalyzing inside doc. Worker 
     Never by default. Mark-read only after successful display + configured delay;
     never on list/preview/notification fetch.
   - Compose: mailbox sender selector (prominent actual From; default current or
-    configured default; ambiguous requires selection), To/Cc/Bcc (Bcc toggle),
-    Reply-To, subject, rich editor with Mira compact toolbar (bold, italic,
+    configured default; ambiguous requires selection) kept separate from the
+    editable From display name/address (blank inherits the mailbox identity),
+    To/Cc/Bcc (Bcc toggle), Reply-To, priority (normal/high/low), request read
+    receipt (Disposition-Notification-To), subject, rich editor with Mira compact toolbar (bold, italic,
     underline, strikethrough, text color, font size, ordered/bulleted lists, block
     quote, indent, alignment, links, tables, inline images, undo/redo, clear
     formatting; secondary commands in More on narrow screens), plain text mode toggle
@@ -986,11 +990,17 @@ This is getting long; let's continue but avoid overanalyzing inside doc. Worker 
     (list failed recipients), rejected, unknown (never auto-resend; retry explicit
     with confirmation), Sent-append warning; reply/forward quick actions.
   - Search: local search across cached metadata (mailbox/folder/sender/recipient/
-    subject/date/flags). Provider search tab checks selected mailboxes, shows
+    Cc/subject/content snippet/date/flags/attachments) with match-all/any text
+    conditions. Provider search tab checks selected mailboxes, shows
     per-mailbox status (ok/error/timeout, unsupported filters, partial warning),
     results with mailbox name, continuation ("load more") per mailbox; never shows
     a failed mailbox as zero results; opening old result does not cache metadata/
-    expand retention; "Search older mail" from Inbox.
+    expand retention; "Search older mail" from Inbox. Message rows expose a
+    right-click and More menu for open, reply/reply-all/forward, read/unread,
+    flag, archive, move-to-folder, junk/not-junk and trash. Switching mailbox,
+    folder or filter immediately clears the previous list and shows a loading
+    state; folder-filtered queries resolve folder membership before reading
+    messages so empty/sparse folders do not scan the whole cache.
   - Settings: schema-driven form rendering from `definitions` (label, description,
     scope, default, range, enum, unit, advanced expandable sections, field errors
     linked from focusable summary, reset control, unsaved-change warning, preview

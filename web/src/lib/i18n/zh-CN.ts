@@ -1,3 +1,7 @@
+import { searchZhCN } from './search-extra';
+import { actionsZhCN } from './actions-extra';
+import { composeZhCN } from './compose-extra';
+
 export const zhCN = {
   // Common
   'common.appName': 'Mail',
@@ -2021,6 +2025,9 @@ export const zhCN = {
   'settings.security.passkeyDeleteConfirm': '移除通行密钥',
   'settings.security.passkeyDeletedToast': '通行密钥已移除',
   'settings.security.passkeyDeleteFailed': '移除通行密钥失败：{reason}',
+  ...searchZhCN,
+  ...actionsZhCN,
+  ...composeZhCN,
 } as const;
 
 export type MessageKey = keyof typeof zhCN;

@@ -1817,6 +1817,7 @@ export interface components {
             archive: boolean;
             bodySearch: boolean;
             flags: boolean;
+            junk: boolean;
             labels: boolean;
             /** Format: int64 */
             maxSendBytes: number;
@@ -1924,15 +1925,19 @@ export interface components {
             cc: components["schemas"]["Address"][] | null;
             /** Format: date-time */
             createdAt: string;
+            fromEmail?: string;
+            fromName?: string;
             id: string;
             inReplyTo?: string;
             inlineUploadIds?: string[] | null;
             mailboxId: string;
             mode: string;
+            priority?: string;
             quoteHtml?: string;
             quoteText?: string;
             references?: string;
             replyTo?: string;
+            requestReceipt?: boolean;
             signatureAuto?: boolean;
             status: string;
             subject: string;
@@ -2781,8 +2786,11 @@ export interface components {
         ProviderSearchQuery: {
             before?: string;
             body?: boolean;
+            cc?: string;
             flaggedOnly?: boolean;
             from?: string;
+            hasAttachment?: boolean;
+            matchAny?: boolean;
             since?: string;
             subject?: string;
             text?: string;
@@ -3336,14 +3344,18 @@ export interface components {
             bodyHtml?: string;
             bodyText?: string;
             cc?: components["schemas"]["Address"][] | null;
+            fromEmail?: string;
+            fromName?: string;
             inReplyTo?: string;
             inlineUploadIds?: string[] | null;
             mailboxId?: string;
             mode?: string;
+            priority?: string;
             quoteHtml?: string;
             quoteText?: string;
             references?: string;
             replyTo?: string;
+            requestReceipt?: boolean;
             signatureAuto?: boolean;
             subject?: string;
             to?: components["schemas"]["Address"][] | null;
@@ -3391,14 +3403,18 @@ export interface components {
             cc?: components["schemas"]["Address"][] | null;
             /** Format: int64 */
             expectedVersion?: number;
+            fromEmail?: string;
+            fromName?: string;
             inReplyTo?: string;
             inlineUploadIds?: string[] | null;
             mailboxId?: string;
             mode?: string;
+            priority?: string;
             quoteHtml?: string;
             quoteText?: string;
             references?: string;
             replyTo?: string;
+            requestReceipt?: boolean;
             signatureAuto?: boolean;
             subject?: string;
             to?: components["schemas"]["Address"][] | null;
@@ -11550,7 +11566,10 @@ export interface operations {
                 folderRole?: string;
                 from?: string;
                 to?: string;
+                cc?: string;
                 subject?: string;
+                attachment?: boolean;
+                match?: string;
                 since?: string;
                 before?: string;
                 unread?: boolean;

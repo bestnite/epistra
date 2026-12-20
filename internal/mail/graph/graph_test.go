@@ -744,6 +744,8 @@ func TestMutatePATCHMoveAndUnsupportedLabels(t *testing.T) {
 		{"unflag", domain.Mutation{Op: "unflag"}, "PATCH", "/v1.0/me/messages/m1", `{"flag":{"flagStatus":"notFlagged"}}`},
 		{"archive", domain.Mutation{Op: "archive"}, "POST", "/v1.0/me/messages/m1/move", `{"destinationId":"archive"}`},
 		{"trash", domain.Mutation{Op: "trash"}, "POST", "/v1.0/me/messages/m1/move", `{"destinationId":"deleteditems"}`},
+		{"junk", domain.Mutation{Op: "junk"}, "POST", "/v1.0/me/messages/m1/move", `{"destinationId":"junkemail"}`},
+		{"not_junk", domain.Mutation{Op: "not_junk"}, "POST", "/v1.0/me/messages/m1/move", `{"destinationId":"inbox"}`},
 		{"move id", domain.Mutation{Op: "move", FolderID: "f-dest"}, "POST", "/v1.0/me/messages/m1/move", `{"destinationId":"f-dest"}`},
 		{"move well-known", domain.Mutation{Op: "move", FolderID: "archive"}, "POST", "/v1.0/me/messages/m1/move", `{"destinationId":"f-archive-immutable"}`},
 		{"move well-known cached", domain.Mutation{Op: "move", FolderID: "archive"}, "POST", "/v1.0/me/messages/m1/move", `{"destinationId":"f-archive-immutable"}`},
@@ -1073,7 +1075,7 @@ func TestCapabilitiesAndTokenSanitization(t *testing.T) {
 		t.Fatalf("Capabilities: %v", err)
 	}
 	want := domain.CapabilitySet{
-		Provider: "graph", Labels: false, Move: true, Archive: true, Trash: true, Flags: true,
+		Provider: "graph", Labels: false, Move: true, Archive: true, Trash: true, Junk: true, Flags: true,
 		Search: true, BodySearch: true, OneClickUnsubscribe: true, ReadReceipts: true,
 		RawDownload: true, MaxSendBytes: 3 << 20,
 	}

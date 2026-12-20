@@ -16,6 +16,7 @@ type CapabilitySet struct {
 	Move                bool   `json:"move"`
 	Archive             bool   `json:"archive"`
 	Trash               bool   `json:"trash"`
+	Junk                bool   `json:"junk"`
 	Flags               bool   `json:"flags"`
 	Search              bool   `json:"search"`
 	BodySearch          bool   `json:"bodySearch"`
@@ -29,19 +30,22 @@ type CapabilitySet struct {
 // SearchQuery is a provider-side structured search. Unsupported filters must
 // be reported in SearchPage.Unsupported rather than silently dropped.
 type SearchQuery struct {
-	MailboxID   string    `json:"mailboxId"`
-	FolderIDs   []string  `json:"folderIds,omitempty"`
-	From        string    `json:"from,omitempty"`
-	To          string    `json:"to,omitempty"`
-	Subject     string    `json:"subject,omitempty"`
-	Text        string    `json:"text,omitempty"`
-	Body        bool      `json:"body,omitempty"`
-	Since       time.Time `json:"since,omitempty"`
-	Before      time.Time `json:"before,omitempty"`
-	UnreadOnly  bool      `json:"unreadOnly,omitempty"`
-	FlaggedOnly bool      `json:"flaggedOnly,omitempty"`
-	Limit       int       `json:"limit,omitempty"`
-	PageToken   string    `json:"pageToken,omitempty"`
+	MailboxID     string    `json:"mailboxId"`
+	FolderIDs     []string  `json:"folderIds,omitempty"`
+	From          string    `json:"from,omitempty"`
+	To            string    `json:"to,omitempty"`
+	Cc            string    `json:"cc,omitempty"`
+	Subject       string    `json:"subject,omitempty"`
+	Text          string    `json:"text,omitempty"`
+	Body          bool      `json:"body,omitempty"`
+	HasAttachment bool      `json:"hasAttachment,omitempty"`
+	MatchAny      bool      `json:"matchAny,omitempty"`
+	Since         time.Time `json:"since,omitempty"`
+	Before        time.Time `json:"before,omitempty"`
+	UnreadOnly    bool      `json:"unreadOnly,omitempty"`
+	FlaggedOnly   bool      `json:"flaggedOnly,omitempty"`
+	Limit         int       `json:"limit,omitempty"`
+	PageToken     string    `json:"pageToken,omitempty"`
 }
 
 type SearchPage struct {
@@ -114,7 +118,8 @@ type SyncPageResult struct {
 }
 
 // Mutation is a single provider-side message operation. Supported Op values:
-// read, unread, flag, unflag, archive, trash, move, add_label, remove_label.
+// read, unread, flag, unflag, archive, trash, junk, not_junk, move,
+// add_label, remove_label.
 type Mutation struct {
 	Op       string `json:"op"`
 	FolderID string `json:"folderId,omitempty"` // destination for move, label id for label ops

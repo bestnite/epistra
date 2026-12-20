@@ -180,7 +180,11 @@ type Draft struct {
 	To               []Address `json:"to"`
 	Cc               []Address `json:"cc"`
 	Bcc              []Address `json:"bcc"`
+	FromName         string    `json:"fromName,omitempty"`
+	FromEmail        string    `json:"fromEmail,omitempty"`
 	ReplyTo          string    `json:"replyTo,omitempty"`
+	Priority         string    `json:"priority,omitempty"`
+	RequestReceipt   bool      `json:"requestReceipt,omitempty"`
 	InReplyTo        string    `json:"inReplyTo,omitempty"`
 	References       string    `json:"references,omitempty"`
 	BodyHTML         string    `json:"bodyHtml,omitempty"`
