@@ -43,6 +43,9 @@ type Config struct {
 	Now         func() time.Time
 	IMAPHost    string
 	IMAPPort    int
+	// Quota shares the per-mailbox Gmail REST quota bucket across provider
+	// instances. Nil disables pacing (used by direct adapter tests).
+	Quota *QuotaLimiter
 }
 
 // Provider is a Gmail API adapter. It is safe for concurrent use when its
@@ -54,6 +57,7 @@ type Provider struct {
 	client       *http.Client
 	tokenSource  func(ctx context.Context) (string, error)
 	now          func() time.Time
+	quota        *QuotaLimiter
 	maxSendBytes int64
 	imapHost     string
 	imapPort     int
@@ -85,6 +89,7 @@ func New(cfg Config) domain.Provider {
 		client:       client,
 		tokenSource:  cfg.TokenSource,
 		now:          nowFn,
+		quota:        cfg.Quota,
 		maxSendBytes: maxSendBytes,
 		imapHost:     cfg.IMAPHost,
 		imapPort:     cfg.IMAPPort,
@@ -116,10 +121,11 @@ func (p *Provider) Capabilities(ctx context.Context) (domain.CapabilitySet, erro
 
 // APIError is a sanitized Gmail API error carrying the HTTP status.
 type APIError struct {
-	StatusCode int
-	Code       string
-	Message    string
-	retryAfter time.Duration
+	StatusCode  int
+	Code        string
+	Message     string
+	retryAfter  time.Duration
+	rateLimited bool
 }
 
 func (e *APIError) Error() string {
@@ -147,7 +153,7 @@ func (e *APIError) Is(target error) bool {
 	case domain.ErrUnauthorized:
 		return e.StatusCode == http.StatusUnauthorized
 	case domain.ErrForbidden:
-		return e.StatusCode == http.StatusForbidden
+		return e.StatusCode == http.StatusForbidden && !e.rateLimited
 	case domain.ErrNotFound:
 		return e.StatusCode == http.StatusNotFound || e.StatusCode == http.StatusGone
 	case domain.ErrConflict:
@@ -155,7 +161,7 @@ func (e *APIError) Is(target error) bool {
 	case domain.ErrTooLarge:
 		return e.StatusCode == http.StatusRequestEntityTooLarge
 	case domain.ErrRateLimited:
-		return e.StatusCode == http.StatusTooManyRequests
+		return e.StatusCode == http.StatusTooManyRequests || e.rateLimited
 	case domain.ErrUnavailable:
 		return e.StatusCode == http.StatusRequestTimeout || e.StatusCode >= 500
 	}
@@ -168,7 +174,7 @@ func (e *APIError) Temporary() bool {
 		return false
 	}
 	return e.StatusCode == http.StatusTooManyRequests || e.StatusCode == http.StatusRequestTimeout ||
-		e.StatusCode >= 500
+		e.StatusCode >= 500 || e.rateLimited
 }
 
 // RetryAfter returns the server's retry hint when present.
@@ -276,6 +282,9 @@ func parseAPIError(status int, header http.Header, body []byte) *APIError {
 				Code    json.RawMessage `json:"code"`
 				Message string          `json:"message"`
 				Status  string          `json:"status"`
+				Errors  []struct {
+					Reason string `json:"reason"`
+				} `json:"errors"`
 			}
 			if json.Unmarshal(raw, &obj) == nil {
 				code := obj.Status
@@ -286,6 +295,7 @@ func parseAPIError(status int, header http.Header, body []byte) *APIError {
 					ae.Code = c
 				}
 				ae.Message = sanitizeProviderMessage(obj.Message)
+				ae.rateLimited = quotaError(obj.Status, obj.Message, obj.Errors)
 			}
 		} else if raw[0] == '"' {
 			var s string
@@ -297,6 +307,27 @@ func parseAPIError(status int, header http.Header, body []byte) *APIError {
 		}
 	}
 	return ae
+}
+
+func quotaError(status, message string, errs []struct {
+	Reason string `json:"reason"`
+}) bool {
+	status = strings.ToUpper(strings.TrimSpace(status))
+	if status == "RESOURCE_EXHAUSTED" {
+		return true
+	}
+	lowerMessage := strings.ToLower(message)
+	if strings.Contains(lowerMessage, "quota exceeded") || strings.Contains(lowerMessage, "rate limit") {
+		return true
+	}
+	for _, item := range errs {
+		reason := strings.ToLower(strings.TrimSpace(item.Reason))
+		if strings.Contains(reason, "ratelimit") || strings.Contains(reason, "quotaexceeded") ||
+			reason == "dailylimitexceeded" {
+			return true
+		}
+	}
+	return false
 }
 
 func isTimeoutError(err error) bool {
@@ -382,6 +413,11 @@ func (p *Provider) do(ctx context.Context, method, path string, query url.Values
 	}
 	if err := ctx.Err(); err != nil {
 		return 0, nil, nil, err
+	}
+	if p.quota != nil {
+		if err := p.quota.Wait(ctx, gmailRequestCost(method, path, query)); err != nil {
+			return 0, nil, nil, err
+		}
 	}
 	if maxBytes <= 0 {
 		maxBytes = defaultJSONMax

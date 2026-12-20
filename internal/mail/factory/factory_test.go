@@ -102,6 +102,18 @@ func TestFactoryCachesProviderHTTPClients(t *testing.T) {
 	}
 }
 
+func TestFactorySharesGmailQuotaLimiterPerMailbox(t *testing.T) {
+	f := New(Deps{})
+	first := f.gmailQuota("mb1")
+	second := f.gmailQuota("mb1")
+	if first == nil || first != second {
+		t.Fatal("gmail quota limiter was not shared per mailbox")
+	}
+	if other := f.gmailQuota("mb2"); other == nil || other == first {
+		t.Fatal("gmail quota limiter must be separate per mailbox")
+	}
+}
+
 func (e *factoryEnv) createOAuthMailbox(t *testing.T, provider domain.ProviderKind, email string, secret domain.OAuthSecret) *domain.Mailbox {
 	t.Helper()
 	ctx := context.Background()
