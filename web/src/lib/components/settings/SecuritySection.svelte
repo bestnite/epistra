@@ -5,6 +5,7 @@
   import { app } from '$lib/state.svelte';
   import { copyText, downloadBlob, formatDate as fmtDate } from '$lib/utils';
   import RegistryFields from '$lib/components/settings/RegistryFields.svelte';
+  import AuthMethodsSection from '$lib/components/settings/AuthMethodsSection.svelte';
   import Button from '$lib/components/ui/Button.svelte';
   import Input from '$lib/components/ui/Input.svelte';
   import Textarea from '$lib/components/ui/Textarea.svelte';
@@ -482,6 +483,9 @@
       <Button variant="outline" size="sm" onclick={openPassword}>{t('settings.security.changePassword')}</Button>
     </div>
   </section>
+
+  <!-- Sign-in methods and two-factor authentication -->
+  <AuthMethodsSection />
 
   <!-- Sessions -->
   <section class="panel">

@@ -159,6 +159,19 @@ func (s *Server) handleMailboxCreate(ctx context.Context, in *mailboxCreateInput
 		return nil, ValidationError(testFields)
 	}
 
+	view, err := s.createMailboxFromProbes(ctx, core, form, probes)
+	if err != nil {
+		return nil, err
+	}
+	out := &mailboxCreateOutput{}
+	out.Body = *view
+	return out, nil
+}
+
+// createMailboxFromProbes persists a mailbox after a successful probe, builds
+// its view and schedules the immediate first Inbox sync once the transaction
+// has committed.
+func (s *Server) createMailboxFromProbes(ctx context.Context, core *app.Core, form *normalizedMailboxInput, probes probeResults) (*mailboxView, error) {
 	mb, err := createIMAPMailboxFromProbes(ctx, core, form, probes)
 	if err != nil {
 		return nil, err
@@ -167,10 +180,8 @@ func (s *Server) handleMailboxCreate(ctx context.Context, in *mailboxCreateInput
 	if err != nil {
 		return nil, MapError(err)
 	}
-	triggerInboxAsync(core, mb.ID)
-	out := &mailboxCreateOutput{}
-	out.Body = *view
-	return out, nil
+	s.triggerInboxForMailbox(core, mb.ID)
+	return view, nil
 }
 
 func createIMAPMailboxFromProbes(ctx context.Context, core *app.Core, form *normalizedMailboxInput, probes probeResults) (*domain.Mailbox, error) {
@@ -702,8 +713,8 @@ func (s *Server) handleMailboxResume(ctx context.Context, in *mailboxIDInput) (*
 	if err != nil {
 		return nil, MapError(err)
 	}
-	if changed && !s.RT.Paused() {
-		triggerInboxAsync(core, mb.ID)
+	if changed {
+		s.triggerInboxForMailbox(core, mb.ID)
 	}
 	out := &mailboxMutationOutput{}
 	out.Body = *view
@@ -807,9 +818,7 @@ func (s *Server) handleMailboxReconnect(ctx context.Context, in *mailboxIDInput)
 		if err := core.Store.Mailboxes().UpdateMailbox(ctx, mb); err != nil {
 			return nil, MapError(err)
 		}
-		if mb.State == domain.MailboxActive && !s.RT.Paused() {
-			triggerInboxAsync(core, mb.ID)
-		}
+		s.triggerInboxForActiveMailbox(core, mb, mb.ID)
 	default:
 		return nil, FieldError("provider", "provider is not supported")
 	}

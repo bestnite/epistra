@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	"mail/internal/bootstrap"
@@ -18,6 +19,15 @@ import (
 // both limiters for the key. The raw session token is returned once and only
 // its SHA-256 hash is stored.
 func (s *Service) Login(ctx context.Context, password, ip, ua string) (*domain.Session, string, error) {
+	return s.LoginWithTOTP(ctx, password, "", ip, ua)
+}
+
+// LoginWithTOTP verifies the owner password and, when TOTP is enabled, a
+// second-factor code from the current time-step window. Codes from an already
+// used time step are rejected through the persisted high-water mark. Failed
+// password and TOTP checks count against the login rate limiters; a complete
+// success resets both.
+func (s *Service) LoginWithTOTP(ctx context.Context, password, code, ip, ua string) (*domain.Session, string, error) {
 	if s == nil || s.bs == nil {
 		return nil, "", fmt.Errorf("%w: bootstrap store unavailable", domain.ErrUnavailable)
 	}
@@ -35,10 +45,50 @@ func (s *Service) Login(ctx context.Context, password, ip, ua string) (*domain.S
 	if retry, ok := s.loginGlobal.allow(globalLimiterKey); !ok {
 		return nil, "", &RateLimitError{RetryAfter: retry}
 	}
-	if !crypto.VerifyPassword(profile.PasswordHash, password) {
+	fail := func() {
 		s.loginIP.recordFailure(ipKey)
 		s.loginGlobal.recordFailure(globalLimiterKey)
+	}
+	if !crypto.VerifyPassword(profile.PasswordHash, password) {
+		fail()
 		return nil, "", fmt.Errorf("%w: invalid credentials", domain.ErrUnauthorized)
+	}
+	if profile.TOTPEnabled {
+		if strings.TrimSpace(code) == "" {
+			return nil, "", ErrTOTPRequired
+		}
+		secret, err := s.openTOTPSecret(profile)
+		if err != nil {
+			return nil, "", err
+		}
+		matched, ok := matchTOTPStep(secret, code, s.currentTime())
+		if !ok || matched <= profile.TOTPLastUsedStep {
+			fail()
+			return nil, "", ErrTOTPInvalid
+		}
+		_, err = s.bs.Update(func(updated *bootstrap.Profile) error {
+			if !updated.SetupComplete {
+				return fmt.Errorf("%w: setup is not complete", domain.ErrConflict)
+			}
+			if !updated.TOTPEnabled || updated.TOTPSecretCipher == "" || updated.TOTPSecretCipher != profile.TOTPSecretCipher {
+				return ErrTOTPInvalid
+			}
+			if matched <= updated.TOTPLastUsedStep {
+				return ErrTOTPInvalid
+			}
+			updated.TOTPLastUsedStep = matched
+			return nil
+		})
+		if err != nil {
+			if errors.Is(err, ErrTOTPInvalid) {
+				fail()
+				return nil, "", ErrTOTPInvalid
+			}
+			if errors.Is(err, domain.ErrConflict) {
+				return nil, "", err
+			}
+			return nil, "", fmt.Errorf("auth: save profile: %w", err)
+		}
 	}
 	s.loginIP.reset(ipKey)
 	s.loginGlobal.reset(globalLimiterKey)

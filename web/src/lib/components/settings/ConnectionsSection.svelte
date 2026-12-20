@@ -26,7 +26,7 @@
   import {
     Mail, Link2, Copy, Check, RefreshCw, Plus, Settings2, Play, CircleAlert, CheckCircle2,
     LoaderCircle, Pause, RotateCw, Trash2, ShieldAlert, Info, TriangleAlert, KeyRound,
-    FolderTree, Clock, ChevronDown, ChevronRight, Server, Send, WandSparkles, PlugZap
+    FolderTree, Clock, ChevronDown, ChevronRight, Server, Send, WandSparkles, PlugZap, Eraser
   } from '@lucide/svelte';
 
   interface Props {
@@ -110,6 +110,10 @@
   });
 
   const MAPPABLE_ROLES = ['inbox', 'sent', 'drafts', 'trash', 'junk', 'archive'] as const;
+  const SYNC_POLL_INTERVAL_MS = 2000;
+  const SYNC_POLL_TIMEOUT_MS = 120000;
+  let syncPollTimer: ReturnType<typeof setTimeout> | undefined;
+  let syncPollSeq = 0;
   const tlsOptions = $derived([
     { value: 'tls', label: t('settings.connections.tlsImplicit') },
     { value: 'starttls', label: t('settings.connections.tlsStarttls') }
@@ -136,11 +140,12 @@
   onDestroy(clearCopyResetTimer);
 
   onMount(() => {
-    void loadAll();
     const q = router.route.query;
     const oauth = q.get('oauth');
     const provider = q.get('provider') || q.get('connected') || '';
-    if (oauth === 'success' || q.get('connected')) {
+    const oauthSuccess = oauth === 'success' || Boolean(q.get('connected'));
+    const oauthMailbox = q.get('mailbox') || '';
+    if (oauthSuccess) {
       app.toast({ title: t('settings.connections.oauthConnected', { provider: providerName(provider) || provider }), variant: 'success' });
     } else if (oauth === 'error' || q.get('error')) {
       app.toast({
@@ -151,6 +156,28 @@
       });
     }
     if (oauth || q.get('connected') || q.get('error')) router.replaceQuery({}, '/settings/connections');
+    void (async () => {
+      await loadAll();
+      if (!oauthSuccess) return;
+      const target = oauthMailbox ? mailboxes.find((m) => m.id === oauthMailbox) : undefined;
+      if (oauthMailbox) {
+        // A freshly connected mailbox waits for its silent baseline; a
+        // reconnected mailbox already has a previous lastSuccessAt, so watch
+        // for the immediate trigger to record a new attempt instead.
+        const watchAttempt = Boolean(target && !target.initialSync && target.lastSuccessAt);
+        pollMailboxSync(
+          oauthMailbox,
+          watchAttempt && target ? { lastAttemptAt: target.lastAttemptAt, lastSuccessAt: target.lastSuccessAt } : undefined,
+          SYNC_POLL_TIMEOUT_MS
+        );
+      } else {
+        pollMailboxSync(undefined, undefined, SYNC_POLL_TIMEOUT_MS);
+      }
+    })();
+  });
+
+  onDestroy(() => {
+    stopSyncPolling();
   });
 
   function oauthErrorDescription(q: URLSearchParams): string {
@@ -195,6 +222,57 @@
       app.toast({ title: localizeError(err), variant: 'destructive' });
     }
     await onChanged?.();
+  }
+
+  function mailboxSyncPending(
+    list: MailboxView[],
+    targetId?: string,
+    since?: { lastAttemptAt?: string; lastSuccessAt?: string }
+  ): boolean {
+    if (list.some((m) => m.state === 'active' && !m.lastError && (m.initialSync || !m.lastSuccessAt))) return true;
+    if (!targetId || !since) return false;
+    const target = list.find((m) => m.id === targetId);
+    if (!target || target.state !== 'active' || target.lastError) return false;
+    return target.lastAttemptAt === since.lastAttemptAt && target.lastSuccessAt === since.lastSuccessAt;
+  }
+
+  function stopSyncPolling() {
+    syncPollSeq += 1;
+    if (syncPollTimer) {
+      clearTimeout(syncPollTimer);
+      syncPollTimer = undefined;
+    }
+  }
+
+  function pollMailboxSync(
+    targetId?: string,
+    since?: { lastAttemptAt?: string; lastSuccessAt?: string },
+    timeoutMs = SYNC_POLL_TIMEOUT_MS
+  ) {
+    stopSyncPolling();
+    const seq = syncPollSeq;
+    const deadline = Date.now() + timeoutMs;
+    const tick = async () => {
+      if (seq !== syncPollSeq) return;
+      try {
+        const list = await api.mailboxes.list();
+        if (seq !== syncPollSeq) return;
+        mailboxes = list;
+      } catch {
+        // Keep the last list and retry until the deadline.
+      }
+      if (seq !== syncPollSeq) return;
+      if (!mailboxSyncPending(mailboxes, targetId, since)) {
+        await onChanged?.();
+        return;
+      }
+      if (Date.now() >= deadline) return;
+      syncPollTimer = setTimeout(() => {
+        syncPollTimer = undefined;
+        void tick();
+      }, SYNC_POLL_INTERVAL_MS);
+    };
+    void tick();
   }
 
   async function copyCallback(provider: 'gmail' | 'graph') {
@@ -623,11 +701,12 @@
       if (Object.keys(folderMapping).length) {
         (payload as unknown as Record<string, unknown>).folderMapping = Object.fromEntries(Object.entries(folderMapping).filter(([, v]) => Boolean(v)));
       }
-      await api.mailboxes.create(payload);
+      const created = await api.mailboxes.create(payload);
       addOpen = false;
       app.toast({ title: t('settings.connections.mailboxCreated'), variant: 'success' });
       await refreshMailboxes();
       await loadAll();
+      pollMailboxSync(created?.id, undefined, SYNC_POLL_TIMEOUT_MS);
     } catch (err) {
       if (err instanceof ApiError && err.status === 422) {
         createFieldErrors = err.fieldErrors();
@@ -760,7 +839,9 @@
                   <IconButton label={t('sidebar.refresh')} size="sm" disabled={Boolean(busy)} onclick={() => mailboxAction(m, 'refresh')}>
                     {#if busy === 'refresh'}<LoaderCircle class="size-3.5 animate-spin" aria-hidden="true" />{:else}<RefreshCw class="size-3.5" aria-hidden="true" />{/if}
                   </IconButton>
-                  <Button variant="ghost" size="sm" disabled={Boolean(busy)} onclick={() => askClearCache(m)}>{t('settings.connections.clearCache')}</Button>
+                  <IconButton label={t('settings.connections.clearCache')} size="sm" disabled={Boolean(busy)} onclick={() => askClearCache(m)}>
+                    {#if busy === 'clear-cache'}<LoaderCircle class="size-3.5 animate-spin" aria-hidden="true" />{:else}<Eraser class="size-3.5" aria-hidden="true" />{/if}
+                  </IconButton>
                   <IconButton label={t('settings.connections.remove')} size="sm" disabled={Boolean(busy)} onclick={() => askRemove(m)}>
                     <Trash2 class="size-3.5" aria-hidden="true" />
                   </IconButton>

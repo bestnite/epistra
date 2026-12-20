@@ -73,6 +73,17 @@ type OAuthClientConfig struct {
 	ClientSecretCipher string `json:"clientSecretCipher,omitempty"`
 }
 
+// PasskeyRecord is one registered WebAuthn credential for the single owner.
+// Credential holds the JSON encoding of the WebAuthn credential record so the
+// bootstrap package does not depend on the WebAuthn library.
+type PasskeyRecord struct {
+	ID         string          `json:"id"`
+	Name       string          `json:"name"`
+	CreatedAt  time.Time       `json:"createdAt"`
+	LastUsedAt *time.Time      `json:"lastUsedAt,omitempty"`
+	Credential json.RawMessage `json:"credential"`
+}
+
 // Profile is the complete non-database bootstrap state for one installation.
 type Profile struct {
 	Version                 int                          `json:"version"`
@@ -88,6 +99,10 @@ type Profile struct {
 	Database                DBConfig                     `json:"database"`
 	PasswordHash            string                       `json:"passwordHash"`
 	RecoveryHash            string                       `json:"recoveryHash"`
+	TOTPEnabled             bool                         `json:"totpEnabled,omitempty"`
+	TOTPSecretCipher        string                       `json:"totpSecretCipher,omitempty"`
+	TOTPLastUsedStep        int64                        `json:"totpLastUsedStep,omitempty"`
+	Passkeys                []PasskeyRecord              `json:"passkeys,omitempty"`
 	OAuth                   map[string]OAuthClientConfig `json:"oauth,omitempty"` // keys "gmail", "graph"
 	PrivateAllowlist        []AllowEntry                 `json:"privateAllowlist,omitempty"`
 	Revision                int64                        `json:"revision"`

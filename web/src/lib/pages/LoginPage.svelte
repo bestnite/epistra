@@ -3,38 +3,80 @@
   import { t, localizeError, localizeApiErrorWithCode } from '$lib/i18n/index.svelte';
   import { app } from '$lib/state.svelte';
   import { router } from '$lib/router.svelte';
+  import { browserSupportsWebAuthn, startAuthentication } from '@simplewebauthn/browser';
   import Button from '$lib/components/ui/Button.svelte';
   import Input from '$lib/components/ui/Input.svelte';
   import Badge from '$lib/components/ui/Badge.svelte';
   import Link from '$lib/components/ui/Link.svelte';
   import IconButton from '$lib/components/ui/IconButton.svelte';
   import Banner from '$lib/components/ui/Banner.svelte';
+  import Separator from '$lib/components/ui/Separator.svelte';
   import FormField from '$lib/components/FormField.svelte';
   import { Mail, Lock, LoaderCircle, CircleAlert, Sun, Moon, KeyRound } from '@lucide/svelte';
 
   let password = $state('');
+  let totpCode = $state('');
   let busy = $state(false);
+  let passkeyBusy = $state(false);
   let error = $state('');
   let fieldError = $state('');
+  let totpFieldError = $state('');
+  let totpRequired = $state(false);
 
   const nextPath = $derived(router.safeNext('/'));
+  const authMethods = $derived(app.session.authMethods);
+  const totpFromSession = $derived(Boolean(authMethods?.totpEnabled));
+  const showTotp = $derived(!app.session.needsSetup && (totpFromSession || totpRequired));
+  const passkeyAvailable = $derived.by(() => {
+    if (app.session.needsSetup) return false;
+    if ((authMethods?.passkeyCount ?? 0) <= 0) return false;
+    try {
+      return browserSupportsWebAuthn();
+    } catch {
+      return false;
+    }
+  });
+
+  function focusTotp() {
+    setTimeout(() => (document.getElementById('login-totp') as HTMLInputElement | null)?.focus(), 40);
+  }
+
+  function isPasskeyCancelled(err: unknown): boolean {
+    if (!err || typeof err !== 'object') return false;
+    const name = (err as { name?: string }).name || '';
+    const code = (err as { code?: string }).code || '';
+    return name === 'AbortError' || name === 'NotAllowedError' || code === 'ERROR_CEREMONY_ABORTED';
+  }
+
+  function acceptSession(res: Awaited<ReturnType<typeof api.auth.login>>): void {
+    app.applySessionInfo(res);
+    app.session.authenticated = true;
+    app.session.needsSetup = false;
+    app.session.expiredNotice = false;
+  }
 
   async function submit() {
-    if (busy) return;
+    if (busy || passkeyBusy) return;
     error = '';
     fieldError = '';
+    totpFieldError = '';
     if (!password) {
       fieldError = t('auth.loginError');
       return;
     }
+    const code = totpCode.trim();
+    if (showTotp && !code) {
+      totpFieldError = t('auth.totpCodeRequired');
+      focusTotp();
+      return;
+    }
     busy = true;
     try {
-      const res = await api.auth.login(password);
+      const res = await api.auth.login(password, showTotp ? code : undefined);
       password = '';
-      app.applySessionInfo(res);
-      app.session.authenticated = true;
-      app.session.needsSetup = false;
-      app.session.expiredNotice = false;
+      totpCode = '';
+      totpRequired = false;
+      acceptSession(res);
       if (!res.csrfToken) {
         const fresh = await api.auth.session();
         app.applySessionInfo(fresh);
@@ -42,8 +84,19 @@
       router.navigate(nextPath, { replace: true });
     } catch (err) {
       if (err instanceof ApiError) {
+        const title = (err.title || '').toLowerCase();
         if (err.status === 429) error = t('auth.loginRateLimited');
-        else if (err.status === 401) error = t('auth.loginError');
+        else if (err.status === 401 && title === 'totp_required') {
+          totpRequired = true;
+          focusTotp();
+        } else if (err.status === 401 && title === 'totp_invalid') {
+          error = t('auth.totpInvalid');
+          totpFieldError = err.fieldError('totpCode') || '';
+          totpCode = '';
+          focusTotp();
+        } else if (err.status === 401) {
+          error = t('auth.loginError');
+        }
         else error = localizeApiErrorWithCode(err);
         fieldError = err.fieldError('password') || '';
       } else {
@@ -51,6 +104,46 @@
       }
     } finally {
       busy = false;
+    }
+  }
+
+  async function passkeyLogin() {
+    if (busy || passkeyBusy) return;
+    error = '';
+    fieldError = '';
+    totpFieldError = '';
+    passkeyBusy = true;
+    try {
+      const begin = await api.auth.passkeyLoginBegin();
+      let credential;
+      try {
+        credential = await startAuthentication({ optionsJSON: begin.options });
+      } catch (err) {
+        error = isPasskeyCancelled(err) ? t('auth.passkeyCancelled') : t('auth.passkeyFailed');
+        return;
+      }
+      const res = await api.auth.passkeyLoginFinish(begin.challengeId, credential);
+      password = '';
+      totpCode = '';
+      totpRequired = false;
+      acceptSession(res);
+      if (!res.csrfToken) {
+        const fresh = await api.auth.session();
+        app.applySessionInfo(fresh);
+      }
+      router.navigate(nextPath, { replace: true });
+    } catch (err) {
+      if (err instanceof ApiError) {
+        const title = (err.title || '').toLowerCase();
+        if (err.status === 429) error = t('auth.loginRateLimited');
+        else if (err.status === 409 && title === 'passkey_unavailable') error = t('auth.passkeyUnavailable');
+        else if (err.status === 401) error = t('auth.passkeyFailed');
+        else error = localizeApiErrorWithCode(err);
+      } else {
+        error = localizeError(err);
+      }
+    } finally {
+      passkeyBusy = false;
     }
   }
 </script>
@@ -85,16 +178,45 @@
         {/if}
         {#if error}
           <Banner variant="destructive">{error}</Banner>
+        {:else if showTotp && totpRequired && !totpFromSession}
+          <Banner>{t('auth.totpPrompt')}</Banner>
         {/if}
         <form class="flex flex-col gap-3" onsubmit={(e) => { e.preventDefault(); submit(); }}>
           <FormField label={t('auth.password')} id="login-password" error={fieldError} required>
-            <Input id="login-password" type="password" bind:value={password} autocomplete="current-password" autofocus invalid={Boolean(error || fieldError)} placeholder="••••••••••••" />
+            <Input id="login-password" type="password" bind:value={password} autocomplete="current-password" autofocus disabled={busy || passkeyBusy} invalid={Boolean(fieldError)} placeholder="••••••••••••" />
           </FormField>
-          <Button variant="primary" type="submit" loading={busy} className="w-full">
+          {#if showTotp}
+            <FormField label={t('auth.totpLabel')} id="login-totp" error={totpFieldError} hint={t('auth.totpHint')} required>
+              <Input
+                id="login-totp"
+                type="text"
+                inputmode="numeric"
+                autocomplete="one-time-code"
+                maxlength="6"
+                bind:value={totpCode}
+                disabled={busy || passkeyBusy}
+                invalid={Boolean(totpFieldError)}
+                placeholder="000000"
+                oninput={(e) => { totpCode = e.currentTarget.value.replace(/\D/g, '').slice(0, 6); }}
+              />
+            </FormField>
+          {/if}
+          <Button variant="primary" type="submit" loading={busy} disabled={passkeyBusy} className="w-full">
             {#if !busy}<Lock class="size-4" aria-hidden="true" />{/if}
             {busy ? t('auth.signingIn') : t('auth.signIn')}
           </Button>
         </form>
+        {#if passkeyAvailable}
+          <div class="flex items-center gap-2 text-xs text-muted-foreground">
+            <Separator className="flex-1" />
+            <span>{t('auth.or')}</span>
+            <Separator className="flex-1" />
+          </div>
+          <Button variant="outline" type="button" loading={passkeyBusy} disabled={busy} className="w-full" onclick={passkeyLogin}>
+            {#if !passkeyBusy}<KeyRound class="size-4" aria-hidden="true" />{/if}
+            {passkeyBusy ? t('auth.passkeySigningIn') : t('auth.passkeySignIn')}
+          </Button>
+        {/if}
         {#if app.session.needsSetup}
           <Banner>
             <div class="flex flex-1 flex-wrap items-center justify-between gap-2">

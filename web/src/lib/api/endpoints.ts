@@ -1,4 +1,5 @@
 import { apiFetchBlob, apiRequest, enc, uploadMultipart, type QueryParams } from './client';
+import type { AuthenticationResponseJSON, RegistrationResponseJSON } from '@simplewebauthn/browser';
 import type {
   ConnectionsResponse,
   ConvertPreview,
@@ -14,10 +15,14 @@ import type {
   MailboxDiscovery,
   MailboxTestResult,
   MailboxView,
+  MFAStatus,
   MessageDetail,
   MessagePage,
   MessageRow,
   NotificationJobView,
+  PasskeyLoginBeginResponse,
+  PasskeyRegisterBeginResponse,
+  PasskeyRegisterFinishResponse,
   PrivacyExceptionsResponse,
   ProviderSearchRequest,
   ProviderSearchResponse,
@@ -37,6 +42,7 @@ import type {
   SetupValidateResult,
   SignatureValue,
   StatusResponse,
+  TotpSetupResponse,
   UnsubscribeAttempt,
   UnsubscribeConfirmResult,
   UnsubscribePrepareResult,
@@ -86,7 +92,8 @@ export const api = {
     activate: () => POST<{ ok: boolean }>('/api/setup/activate')
   },
   auth: {
-    login: (password: string) => POST<SessionInfo>('/api/auth/login', { password }),
+    login: (password: string, totpCode?: string) =>
+      POST<SessionInfo>('/api/auth/login', totpCode ? { password, totpCode } : { password }),
     logout: () => POST<{ ok: boolean }>('/api/auth/logout'),
     session: () => GET<SessionInfo>('/api/session'),
     reauth: (password: string) => POST<{ freshUntil: string }>('/api/auth/reauth', { password }),
@@ -95,7 +102,19 @@ export const api = {
     sessions: () => GET<{ sessions: { id: string; current: boolean; userAgent?: string; createdAt?: string; lastSeenAt?: string; expiresAt?: string }[] }>('/api/auth/sessions'),
     revokeSession: (id: string) => DELETE<{ ok: boolean }>(`/api/auth/sessions/${enc(id)}`),
     renewRecoveryCredential: (currentPassword: string) =>
-      POST<{ recoveryCredential: string }>('/api/auth/recovery-credential/renew', { currentPassword })
+      POST<{ recoveryCredential: string }>('/api/auth/recovery-credential/renew', { currentPassword }),
+    passkeyLoginBegin: () => POST<PasskeyLoginBeginResponse>('/api/auth/passkey/login/begin', {}),
+    passkeyLoginFinish: (challengeId: string, credential: AuthenticationResponseJSON) =>
+      POST<SessionInfo>('/api/auth/passkey/login/finish', { challengeId, credential }),
+    mfa: () => GET<MFAStatus>('/api/auth/mfa'),
+    totpSetup: () => POST<TotpSetupResponse>('/api/auth/totp/setup', {}),
+    totpEnable: (secret: string, code: string) => POST<{ ok: boolean }>('/api/auth/totp/enable', { secret, code }),
+    totpDisable: () => POST<{ ok: boolean }>('/api/auth/totp/disable', {}),
+    passkeyRegisterBegin: (name?: string) =>
+      POST<PasskeyRegisterBeginResponse>('/api/auth/passkey/register/begin', name ? { name } : {}),
+    passkeyRegisterFinish: (challengeId: string, credential: RegistrationResponseJSON) =>
+      POST<PasskeyRegisterFinishResponse>('/api/auth/passkey/register/finish', { challengeId, credential }),
+    deletePasskey: (id: string) => DELETE<{ ok: boolean }>(`/api/auth/passkeys/${enc(id)}`)
   },
   recovery: {
     unlock: (credential: string) => POST<{ csrfToken: string }>('/api/recovery/unlock', { credential }),

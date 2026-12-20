@@ -1,6 +1,11 @@
 // Hand-written request/response types matching ARCHITECTURE.md §6. These are
 // kept in one module so switching to generated `schema.d.ts` types is local.
 
+import type {
+  PublicKeyCredentialCreationOptionsJSON,
+  PublicKeyCredentialRequestOptionsJSON
+} from '@simplewebauthn/browser';
+
 export interface FieldError {
   field: string;
   message: string;
@@ -693,6 +698,44 @@ export interface SessionInfo {
   user?: { name: string };
   needsSetup?: boolean;
   setupDisabled?: boolean;
+  authMethods?: AuthMethods;
+}
+
+export interface AuthMethods {
+  totpEnabled: boolean;
+  passkeyCount: number;
+}
+
+export interface PasskeyInfo {
+  id: string;
+  name: string;
+  createdAt: string;
+  lastUsedAt?: string;
+}
+
+export interface MFAStatus {
+  totpEnabled: boolean;
+  passkeys: PasskeyInfo[];
+}
+
+export interface TotpSetupResponse {
+  secret: string;
+  otpauthUri: string;
+}
+
+export interface PasskeyLoginBeginResponse {
+  challengeId: string;
+  options: PublicKeyCredentialRequestOptionsJSON;
+}
+
+export interface PasskeyRegisterBeginResponse {
+  challengeId: string;
+  options: PublicKeyCredentialCreationOptionsJSON;
+}
+
+export interface PasskeyRegisterFinishResponse {
+  ok: boolean;
+  passkey: PasskeyInfo;
 }
 
 export interface SetupStatus {

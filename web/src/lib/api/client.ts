@@ -88,12 +88,16 @@ async function readErrorBody(res: Response): Promise<unknown> {
 
 const EXEMPT_CSRF = [
   '/api/auth/login',
+  '/api/auth/passkey/login/begin',
+  '/api/auth/passkey/login/finish',
   '/api/setup/unlock',
   '/api/recovery/unlock'
 ];
 const PUBLIC_PATHS = [
   '/api/session',
   '/api/auth/login',
+  '/api/auth/passkey/login/begin',
+  '/api/auth/passkey/login/finish',
   '/api/auth/logout',
   '/api/auth/reauth',
   '/api/setup/status',

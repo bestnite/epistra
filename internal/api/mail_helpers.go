@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
+	"log"
 	"net/http"
 	"strings"
 	"time"
@@ -33,7 +34,6 @@ const (
 	mailMaxPageTokenLen  = 8192
 	mailMaxRawBytes      = int64(40 << 20)
 	mailProbeTimeout     = 20 * time.Second
-	mailSyncTriggerWait  = 2 * time.Minute
 )
 
 // mailHasControl reports whether s is invalid UTF-8 or contains control
@@ -499,14 +499,41 @@ func providerOpContext(ctx context.Context, core *app.Core, mailboxID string) (c
 	return context.WithTimeout(ctx, time.Duration(timeout)*time.Second)
 }
 
+// triggerInboxAsyncFn is the seam used after mailbox mutations so tests can
+// observe that an immediate Inbox sync was requested without touching the
+// network or the background scheduler.
+var triggerInboxAsyncFn = triggerInboxAsync
+
+// triggerInboxForMailbox schedules one immediate Inbox check after a mailbox
+// mutation unless background maintenance is paused. The request itself never
+// waits for the sync to finish; large initial baselines may span many pages.
+func (s *Server) triggerInboxForMailbox(core *app.Core, mailboxID string) {
+	if s == nil || s.RT == nil || s.RT.Paused() {
+		return
+	}
+	triggerInboxAsyncFn(core, mailboxID)
+}
+
+// triggerInboxForActiveMailbox is the OAuth callback/post-mutation variant
+// that only triggers for an active mailbox.
+func (s *Server) triggerInboxForActiveMailbox(core *app.Core, mb *domain.Mailbox, mailboxID string) {
+	if mb == nil || mb.State != domain.MailboxActive {
+		return
+	}
+	s.triggerInboxForMailbox(core, mailboxID)
+}
+
 func triggerInboxAsync(core *app.Core, mailboxID string) {
 	if core == nil || core.Sync == nil || strings.TrimSpace(mailboxID) == "" {
 		return
 	}
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), mailSyncTriggerWait)
-		defer cancel()
-		_, _ = core.Sync.TriggerInbox(ctx, mailboxID)
+		// No overall deadline here: the add/OAuth request has already returned
+		// and a large initial baseline may take many provider pages. Each
+		// upstream call still carries its own provider timeout.
+		if _, err := core.Sync.TriggerInbox(context.Background(), mailboxID); err != nil {
+			log.Printf("api: immediate inbox sync for mailbox %s failed: %v", mailboxID, err)
+		}
 	}()
 }
 

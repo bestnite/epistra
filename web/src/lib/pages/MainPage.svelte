@@ -26,6 +26,8 @@
   type BatchOp = 'read' | 'unread' | 'flag' | 'unflag' | 'archive' | 'trash';
   // Upper bound on provider pages scanned in one "load older" action while a filter matches nothing.
   const OLDER_SCAN_PAGE_CAP = 10;
+  const NORMAL_REFRESH_MS = 30000;
+  const INITIAL_SYNC_REFRESH_MS = 2000;
 
   let mailboxes = $state<MailboxView[]>([]);
   let status = $state<StatusResponse | null>(null);
@@ -65,7 +67,8 @@
   let lastContextKey = '';
   let restorePending: number | null = null;
   let prevSelected: string | null = null;
-  let refreshTimer: ReturnType<typeof setInterval> | null = null;
+  let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+  let refreshDisposed = false;
   let mediaQuery: MediaQueryList | null = null;
   let noticeDismissed = $state(false);
 
@@ -158,15 +161,14 @@
     } catch { /* ignore */ }
 
     void loadGlobalSettings();
-    void loadMailboxesAndStatus(true);
+    void loadMailboxesAndStatus(true).then(() => {
+      if (!refreshDisposed) scheduleRefresh();
+    });
 
-    const onFocus = () => { if (!document.hidden) void silentRefresh(); };
-    const onVis = () => { if (!document.hidden) void silentRefresh(); };
+    const onFocus = () => { if (!document.hidden) void silentRefresh().then(scheduleRefresh); };
+    const onVis = () => { if (!document.hidden) void silentRefresh().then(scheduleRefresh); };
     window.addEventListener('focus', onFocus);
     document.addEventListener('visibilitychange', onVis);
-    refreshTimer = setInterval(() => {
-      if (!document.hidden) void silentRefresh();
-    }, 30000);
 
     const onKey = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
@@ -202,7 +204,9 @@
       window.removeEventListener('focus', onFocus);
       document.removeEventListener('visibilitychange', onVis);
       window.removeEventListener('keydown', onKey);
-      if (refreshTimer) clearInterval(refreshTimer);
+      refreshDisposed = true;
+      if (refreshTimer) clearTimeout(refreshTimer);
+      refreshTimer = null;
     };
   });
 
@@ -273,6 +277,38 @@
     if (loadingMore || loadingOlder) return;
     // Automatic refresh keeps older pages already loaded; manual refresh still resets the list.
     await loadMessages(true, false, true);
+  }
+
+  function hasPendingInitialSync(): boolean {
+    return mailboxes.some((m) => m.state === 'active' && !m.lastError && (m.initialSync || !m.lastSuccessAt));
+  }
+
+  async function scheduledRefresh() {
+    if (loadingMore || loadingOlder) return;
+    const wasPending = hasPendingInitialSync();
+    if (!wasPending) {
+      await silentRefresh();
+      return;
+    }
+    // While a first sync is running, only poll mailbox state; don't reload the
+    // message list every couple of seconds.
+    await loadMailboxesAndStatus(false);
+    if (hasPendingInitialSync()) return;
+    // The first sync just completed: refresh folders and the message list once
+    // so newly synced data appears without waiting for the 30s cadence.
+    await loadMailboxesAndStatus(false);
+    await loadMessages(true, false, false);
+  }
+
+  function scheduleRefresh() {
+    if (refreshDisposed) return;
+    if (refreshTimer) clearTimeout(refreshTimer);
+    const delay = hasPendingInitialSync() ? INITIAL_SYNC_REFRESH_MS : NORMAL_REFRESH_MS;
+    refreshTimer = setTimeout(async () => {
+      refreshTimer = null;
+      if (!document.hidden) await scheduledRefresh();
+      scheduleRefresh();
+    }, delay);
   }
 
   // Context switches load a fresh list.

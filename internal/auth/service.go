@@ -116,6 +116,9 @@ type Service struct {
 	pendingMu sync.Mutex
 	pending   map[string]*pendingSetup
 
+	challengeMu sync.Mutex
+	challenges  map[string]*passkeyChallenge
+
 	// saveProfile and deleteMasterKey default to the bootstrap store methods;
 	// tests may override them to exercise activation rollback.
 	saveProfile     func(*bootstrap.Profile) error
@@ -157,6 +160,7 @@ func New(st Store, bs *bootstrap.Store, cipher *crypto.Cipher) *Service {
 		cipher:             cipher,
 		now:                time.Now,
 		pending:            make(map[string]*pendingSetup),
+		challenges:         make(map[string]*passkeyChallenge),
 		setupCodeTTL:       defaultSetupCodeTTL,
 		setupSessionTTL:    defaultSetupSessionTTL,
 		recoverySessionTTL: defaultRecoverySessionTTL,

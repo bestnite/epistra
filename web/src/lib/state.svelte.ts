@@ -1,7 +1,7 @@
 import { api } from '$lib/api';
 import { ApiError } from '$lib/api/client';
 import { apiHooks } from '$lib/api/runtime';
-import type { SessionInfo } from '$lib/api/types';
+import type { AuthMethods, SessionInfo } from '$lib/api/types';
 import { i18n, t, localizeError } from '$lib/i18n/index.svelte';
 import { router } from '$lib/router.svelte';
 
@@ -22,6 +22,7 @@ export interface SessionState {
   user: string;
   needsSetup: boolean;
   setupDisabled: boolean;
+  authMethods: AuthMethods | null;
   expiredNotice: boolean;
 }
 
@@ -35,6 +36,7 @@ class AppState {
     user: '',
     needsSetup: false,
     setupDisabled: false,
+    authMethods: null,
     expiredNotice: false
   });
 
@@ -80,6 +82,12 @@ class AppState {
     this.session.user = s.user?.name || '';
     if (typeof s.needsSetup === 'boolean') this.session.needsSetup = s.needsSetup;
     if (typeof s.setupDisabled === 'boolean') this.session.setupDisabled = s.setupDisabled;
+    if (s.authMethods) {
+      this.session.authMethods = {
+        totpEnabled: Boolean(s.authMethods.totpEnabled),
+        passkeyCount: Number(s.authMethods.passkeyCount) || 0
+      };
+    }
     if (s.authenticated) this.session.expiredNotice = false;
   }
 

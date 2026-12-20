@@ -2,12 +2,14 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 
 	"mail/internal/auth"
+	"mail/internal/domain"
 )
 
 type apiOwnerView struct {
@@ -18,6 +20,7 @@ type loginInput struct {
 	UserAgent string `header:"User-Agent"`
 	Body      struct {
 		Password string `json:"password"`
+		TOTPCode string `json:"totpCode,omitempty"`
 	}
 }
 
@@ -41,13 +44,27 @@ func (s *Server) handleLogin(ctx context.Context, in *loginInput) (*loginOutput,
 	if err != nil {
 		return nil, err
 	}
-	sess, rawToken, err := core.Auth.Login(ctx, in.Body.Password, clientIPFrom(ctx), in.UserAgent)
+	sess, rawToken, err := core.Auth.LoginWithTOTP(ctx, in.Body.Password, in.Body.TOTPCode, clientIPFrom(ctx), in.UserAgent)
 	if err != nil {
+		switch {
+		case errors.Is(err, auth.ErrTOTPRequired):
+			return nil, APIError(http.StatusUnauthorized, "totp_required", "two-factor code required")
+		case errors.Is(err, auth.ErrTOTPInvalid):
+			return nil, APIError(http.StatusUnauthorized, "totp_invalid", "invalid two-factor code")
+		case errors.Is(err, domain.ErrUnauthorized):
+			return nil, APIError(http.StatusUnauthorized, "unauthorized", "invalid credentials")
+		}
 		return nil, MapError(err)
 	}
 	if sess == nil || rawToken == "" {
 		return nil, APIError(http.StatusUnauthorized, "unauthorized", "authentication required")
 	}
+	return buildLoginOutput(sess, rawToken), nil
+}
+
+// buildLoginOutput assembles the shared login response used by password and
+// passkey logins.
+func buildLoginOutput(sess *domain.Session, rawToken string) *loginOutput {
 	out := &loginOutput{}
 	out.SetCookie = sessionCookieHeaders(rawToken, sess.ExpiresAt)
 	out.Body = loginResponse{
@@ -62,7 +79,7 @@ func (s *Server) handleLogin(ctx context.Context, in *loginInput) (*loginOutput,
 		f := sess.FreshUntil.UTC()
 		out.Body.FreshUntil = &f
 	}
-	return out, nil
+	return out
 }
 
 type logoutInput struct {
@@ -117,19 +134,25 @@ type sessionBlock struct {
 }
 
 type sessionResponse struct {
-	Authenticated  bool          `json:"authenticated"`
-	CSRFToken      string        `json:"csrfToken,omitempty"`
-	Session        *SessionView  `json:"session,omitempty"`
-	User           *apiOwnerView `json:"user,omitempty"`
-	NeedsSetup     bool          `json:"needsSetup"`
-	SetupDisabled  bool          `json:"setupDisabled"`
-	SetupAuthed    bool          `json:"setupAuthed"`
-	RecoveryAuthed bool          `json:"recoveryAuthed"`
-	Setup          *sessionBlock `json:"setup,omitempty"`
-	Recovery       *sessionBlock `json:"recovery,omitempty"`
-	Ready          bool          `json:"ready"`
-	InitError      string        `json:"initError,omitempty"`
-	Version        string        `json:"version"`
+	Authenticated  bool            `json:"authenticated"`
+	CSRFToken      string          `json:"csrfToken,omitempty"`
+	Session        *SessionView    `json:"session,omitempty"`
+	User           *apiOwnerView   `json:"user,omitempty"`
+	AuthMethods    authMethodsView `json:"authMethods"`
+	NeedsSetup     bool            `json:"needsSetup"`
+	SetupDisabled  bool            `json:"setupDisabled"`
+	SetupAuthed    bool            `json:"setupAuthed"`
+	RecoveryAuthed bool            `json:"recoveryAuthed"`
+	Setup          *sessionBlock   `json:"setup,omitempty"`
+	Recovery       *sessionBlock   `json:"recovery,omitempty"`
+	Ready          bool            `json:"ready"`
+	InitError      string          `json:"initError,omitempty"`
+	Version        string          `json:"version"`
+}
+
+type authMethodsView struct {
+	TOTPEnabled  bool `json:"totpEnabled"`
+	PasskeyCount int  `json:"passkeyCount"`
 }
 
 type sessionOutput struct {
@@ -157,6 +180,15 @@ func (s *Server) handleSession(ctx context.Context, in *struct {
 		initialized = s.RT.Initialized()
 		body.Ready = s.RT.Ready()
 		body.InitError = s.RT.InitError()
+	}
+	// authMethods is always present: uninitialized or degraded installations
+	// report the zero values. Reading the bootstrap profile does not require the
+	// database, so the local auth service supplies it even while the database is
+	// unavailable.
+	if la != nil {
+		if totpEnabled, passkeyCount, err := la.AuthMethods(ctx); err == nil {
+			body.AuthMethods = authMethodsView{TOTPEnabled: totpEnabled, PasskeyCount: passkeyCount}
+		}
 	}
 	token := in.Session
 	if token == "" {

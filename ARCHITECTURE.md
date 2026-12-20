@@ -32,7 +32,7 @@ internal/crypto/      AES-256-GCM envelope, Argon2id passwords, token helpers
 internal/bootstrap/   bootstrap profile.json + master.key, listener/db/network/OAuth-client profile
 internal/settings/    typed registry, inheritance, validation, export/import, privacy exceptions
 internal/outbound/    SSRF-safe HTTP/dial policy, private allowlist, public-HTTPS-only client
-internal/auth/        login, sessions, CSRF, reauth, setup unlock, recovery sessions
+internal/auth/        login (password/TOTP/passkey), sessions, CSRF, reauth, setup unlock, recovery sessions
 internal/store/       SQLite + PostgreSQL implementations of domain.Store and migrations
 internal/files/       private upload file storage (atomic writes, path confinement, cleanup)
 internal/mail/        provider adapters: gmail/, graph/, imap/, oauth/, factory
@@ -120,6 +120,8 @@ type Profile struct {
     PublicBaseURL string; DataDir string
     Database DBConfig
     PasswordHash string; RecoveryHash string
+    TOTPEnabled bool; TOTPSecretCipher string; TOTPLastUsedStep int64 `json:",omitempty"`
+    Passkeys []PasskeyRecord `json:"passkeys,omitempty"` // id/name/createdAt/lastUsedAt + webauthn credential JSON
     OAuth map[string]OAuthClientConfig `json:"oauth,omitempty"` // keys "gmail", "graph"
     PrivateAllowlist []AllowEntry `json:"privateAllowlist,omitempty"`
     Revision int64 `json:"revision"`
@@ -267,6 +269,7 @@ func (s *Service) SetSetupMasterKey(ctx, setupSessionID string, mode string, imp
 func (s *Service) ActivateSetup(ctx context.Context, st domain.Store, setupSession *domain.Session) error
 // Login / sessions
 func (s *Service) Login(ctx context.Context, password, ip, ua string) (*domain.Session, string, error)
+func (s *Service) LoginWithTOTP(ctx context.Context, password, code, ip, ua string) (*domain.Session, string, error)
 func (s *Service) Authenticate(ctx context.Context, rawToken string) (*domain.Session, error)
 func (s *Service) Logout(ctx context.Context, sessionID string) error
 func (s *Service) ChangePassword(ctx context.Context, session *domain.Session, current, next string) error
@@ -274,6 +277,16 @@ func (s *Service) Reauth(ctx context.Context, session *domain.Session, password 
 func (s *Service) RequireFresh(session *domain.Session) error
 func (s *Service) ListSessions(ctx context.Context, currentSessionID string) ([]SessionInfo, error)
 func (s *Service) RevokeSession(ctx context.Context, currentSessionID, targetID string) error
+func (s *Service) AuthMethods(ctx context.Context) (totpEnabled bool, passkeyCount int, err error)
+func (s *Service) MFAStatus(ctx context.Context) (bool, []PasskeyInfo, error)
+func (s *Service) SetupTOTP(ctx context.Context, session *domain.Session) (secret, otpauthURI string, err error)
+func (s *Service) EnableTOTP(ctx context.Context, session *domain.Session, secret, code string) error
+func (s *Service) DisableTOTP(ctx context.Context, session *domain.Session) error
+func (s *Service) BeginPasskeyRegistration(ctx context.Context, session *domain.Session, name string) (challengeID string, options json.RawMessage, err error)
+func (s *Service) FinishPasskeyRegistration(ctx context.Context, session *domain.Session, challengeID, credentialJSON string) (*PasskeyInfo, error)
+func (s *Service) DeletePasskey(ctx context.Context, session *domain.Session, id string) error
+func (s *Service) BeginPasskeyLogin(ctx context.Context, ip string) (challengeID string, options json.RawMessage, err error)
+func (s *Service) FinishPasskeyLogin(ctx context.Context, challengeID, credentialJSON, ip, ua string) (*domain.Session, string, error)
 // Recovery
 func (s *Service) UnlockRecovery(ctx context.Context, credential, ip string) (rawToken string, err error)
 func (s *Service) RecoverySession(ctx context.Context, rawToken string) (*domain.Session, error)
@@ -288,6 +301,15 @@ only in memory. `ActivateSetup` writes the profile, master key (if missing) and
 verifies the store's `installation_id` meta equals the pending installation ID
 (chosen/generated at activation), sets `SetupComplete` and `SetupDisabled = true`
 permanently, saves the recovery hash and password hash.
+
+TOTP is optional and enabled only after a code verification; its secret is stored
+AES-GCM-sealed in the bootstrap profile and each accepted time step advances a
+persisted high-water mark so a code cannot be reused. When TOTP is enabled, a
+password login must also supply a code. Passkeys are stored in the bootstrap
+profile as WebAuthn credentials for the single owner (`RPID`/origin derived from
+`publicBaseUrl`), with short-lived in-memory one-time registration/login
+challenges bound to the web session or rate limiter. Passkey login creates the
+same web session as a password login and is not blocked by TOTP.
 
 **internal/store** (`domain.Store`)
 
@@ -421,6 +443,7 @@ All recoverable secrets use `crypto.Cipher.Seal/Open` with these exact AAD strin
 | Destination secret (`Destination.SecretCiphertext`) | `"destination:" + destinationID` (`notifications.SecretAAD`) |
 | PostgreSQL password in profile | `"profile:db-password"` |
 | OAuth client secret in profile (provider `gmail` or `graph`) | `"profile:oauth-client-secret:" + provider` |
+| TOTP secret in profile | `"profile:totp-secret"` |
 | PKCE code verifier in `oauth_states` | `"oauth-state:" + stateHash` |
 
 The master key file itself is raw 32 bytes (not encrypted), stored separately from
@@ -570,11 +593,15 @@ opaque notification token and redirect to a validated local SPA route
 - `POST /api/setup/validate` `{listener:{host,port}, publicBaseUrl, dataDir, database:{engine, sqlitePath?, postgres?}, databasePassword?}` → `{ok, checks:[{name, ok, message}], callbacks:{gmail,graph}}`. Validates bind test (listen/close), HTTPS/public URL, writable data dir, database connectivity + permissions + schema/identity without modifying data, exact PostgreSQL TLS verification. Stores pending choices.
 - `POST /api/setup/master-key` `{mode:"generate"|"import", masterKey?: string}` → `{recoveryCredential, fingerprint}` (shown once; generate if import omitted).
 - `POST /api/setup/activate` → creates storage, migrates, writes profile/master key, permanently disables setup, returns `{ok:true}`; setup session ends.
-- `POST /api/auth/login` `{password}` → sets web session cookie; `{user:{name:"Owner"}, csrfToken, sessionId, expiresAt}`. Rate-limited.
+- `POST /api/auth/login` `{password, totpCode?}` → sets web session cookie; `{user:{name:"Owner"}, csrfToken, sessionId, expiresAt}`. Rate-limited. When TOTP is enabled a valid `totpCode` is required: 401 `totp_required` when missing, 401 `totp_invalid` when wrong/replayed, 401 `unauthorized` for a wrong password.
 - `POST /api/auth/logout` → clears session/cookie.
-- `GET /api/session` (public) → `{authenticated, csrfToken?, session?, needsSetup, setupDisabled}`. Unauthenticated returns `authenticated:false` with 200.
+- `GET /api/session` (public) → `{authenticated, csrfToken?, session?, authMethods:{totpEnabled, passkeyCount}, needsSetup, setupDisabled}`. Unauthenticated returns `authenticated:false` with 200; `authMethods` is always present (zero values before setup/without a database).
 - `POST /api/auth/reauth` `{password}` → sets FreshUntil=now+5m; `{freshUntil}`.
 - `POST /api/auth/password` `{currentPassword, newPassword}` → changes password, revokes all other sessions.
+- `GET /api/auth/mfa` (session) → `{totpEnabled, passkeys:[{id, name, createdAt, lastUsedAt?}]}`.
+- `POST /api/auth/totp/setup` `{}` (fresh auth) → `{secret, otpauthUri}`; generated but not persisted until enable. `POST /api/auth/totp/enable` `{secret, code}` (fresh auth) → `{ok:true}`, encrypts and enables TOTP (422 `totp_invalid` on a wrong code). `POST /api/auth/totp/disable` `{}` (fresh auth) → `{ok:true}`, clears the TOTP secret and replay mark.
+- `POST /api/auth/passkey/login/begin` `{}` (public, rate-limited) → `{challengeId, options}`; 409 `passkey_unavailable` when no passkey is registered. `POST /api/auth/passkey/login/finish` `{challengeId, credential}` (public, rate-limited) → same login response/cookie as password login; 401 `passkey_failed`.
+- `POST /api/auth/passkey/register/begin` `{name?}` (fresh auth) → `{challengeId, options}`. `POST /api/auth/passkey/register/finish` `{challengeId, credential}` (fresh auth) → `{ok:true, passkey}`. `DELETE /api/auth/passkeys/{id}` (fresh auth) → `{ok:true}`.
 - `GET /api/auth/sessions` → `{sessions:[{id,current,userAgent,createdAt,lastSeenAt,expiresAt}]}`.
 - `DELETE /api/auth/sessions/{id}` → revoke another session.
 - `POST /api/auth/recovery-credential/renew` `{currentPassword}` (fresh auth) → `{recoveryCredential}` once.
@@ -976,7 +1003,7 @@ This is getting long; let's continue but avoid overanalyzing inside doc. Worker 
     enable, preview/dry-run before enable showing deciding rule, skipped targets,
     redacted payload, higher-priority override, undo mute), Resource limits,
     Security (password change, session lifetime, sessions list/revoke, fresh-auth
-    prompt, master key rotate/import, recovery credential renew, setup status
+    prompt, TOTP enrollment/disable, passkey add/remove, master key rotate/import, recovery credential renew, setup status
     permanently disabled), Server & network (public URL with callback preview,
     listener test/apply with reconnect confirmation modal + auto-revert notice,
     allowlist entries, data directory move with paused workers), Database (engine

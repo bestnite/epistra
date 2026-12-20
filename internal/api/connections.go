@@ -432,9 +432,7 @@ func (s *Server) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 			mb = loaded
 		}
 	}
-	if mb != nil && mb.State == domain.MailboxActive && !s.RT.Paused() {
-		triggerInboxAsync(core, result.MailboxID)
-	}
+	s.triggerInboxForActiveMailbox(core, mb, result.MailboxID)
 	writeLocalRedirect(w, connectionRedirectURL("success", provider, result.MailboxID, "", "", "", result.Reconnected))
 }
 
