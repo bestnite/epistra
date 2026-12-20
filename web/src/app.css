@@ -62,7 +62,7 @@
   --sidebar-accent-foreground: oklch(var(--ink) 0 0);
   --sidebar-border: oklch(var(--line) 0 0);
   --sidebar-ring: oklch(var(--ink) 0 0 / 0.52);
-  --overlay: oklch(0 0 0 / 0.42);
+  --overlay: rgb(0 0 0 / 0.42);
   --shadow-pop: 0 8px 24px oklch(0 0 0 / 0.12), 0 1px 2px oklch(0 0 0 / 0.05);
   --warning-bg: color-mix(in oklab, var(--warning) 14%, var(--background));
   --warning-border: color-mix(in oklab, var(--warning) 40%, var(--border));
@@ -119,7 +119,7 @@
   --sidebar-accent-foreground: oklch(var(--ink) 0 0);
   --sidebar-border: oklch(var(--line) 0 0);
   --sidebar-ring: oklch(var(--ink) 0 0 / 0.72);
-  --overlay: oklch(0 0 0 / 0.62);
+  --overlay: rgb(0 0 0 / 0.62);
   --shadow-pop: 0 8px 24px oklch(0 0 0 / 0.5), 0 1px 2px oklch(0 0 0 / 0.4);
   --warning-bg: oklch(0.24 0.04 80);
   --warning-border: oklch(0.42 0.08 75);
