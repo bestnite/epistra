@@ -391,6 +391,71 @@ func TestBaselineSyncPaginationAndMetadataMapping(t *testing.T) {
 	}
 }
 
+func TestBaselineSyncFetchesMetadataConcurrently(t *testing.T) {
+	srv := newGmailTestServer(t)
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	const total = 8
+	var items []string
+	for i := 1; i <= total; i++ {
+		items = append(items, fmt.Sprintf(`{"id":"m%d","threadId":"t%d"}`, i, i))
+	}
+	listBody := `{"messages":[` + strings.Join(items, ",") + `]}`
+	var mu sync.Mutex
+	active, maxActive := 0, 0
+	srv.setHandler(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/gmail/v1/users/me/messages" {
+			if got := r.URL.Query().Get("maxResults"); got != "50" {
+				t.Errorf("baseline maxResults = %q, want capped 50", got)
+			}
+			jsonReply(http.StatusOK, listBody)(w, r)
+			return
+		}
+		if !strings.HasPrefix(r.URL.Path, "/gmail/v1/users/me/messages/m") {
+			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		mu.Lock()
+		active++
+		if active > maxActive {
+			maxActive = active
+		}
+		mu.Unlock()
+		time.Sleep(25 * time.Millisecond)
+		mu.Lock()
+		active--
+		mu.Unlock()
+		id := r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]
+		jsonReply(http.StatusOK, fmt.Sprintf(
+			`{"id":%q,"threadId":"t","labelIds":["INBOX"],"internalDate":"1700000000000","payload":{"headers":[{"name":"Subject","value":"Subject %s"}]}}`,
+			id, id,
+		))(w, r)
+	})
+	p := srv.provider(now)
+	page, err := p.SyncPage(context.Background(), domain.SyncPageRequest{
+		Scope: "inbox", FolderID: "INBOX", Baseline: true,
+		State: json.RawMessage(`{"historyId":"555"}`), Limit: 100, Now: now,
+	})
+	if err != nil {
+		t.Fatalf("SyncPage: %v", err)
+	}
+	if !page.Done || len(page.Events) != total {
+		t.Fatalf("baseline page = %+v", page)
+	}
+	for i, ev := range page.Events {
+		wantID := fmt.Sprintf("m%d", i+1)
+		if ev.Kind != domain.SyncEventBaseline || ev.Message == nil || ev.Message.ProviderID != wantID {
+			t.Fatalf("event[%d] = %+v, want %s in listing order", i, ev, wantID)
+		}
+	}
+	mu.Lock()
+	gotMax := maxActive
+	mu.Unlock()
+	if gotMax < 2 || gotMax > metadataFetchConcurrency {
+		t.Fatalf("baseline metadata concurrency = %d, want 2..%d", gotMax, metadataFetchConcurrency)
+	}
+}
+
 func TestIncrementalHistoryEventsPaginationAndExpired(t *testing.T) {
 	srv := newGmailTestServer(t)
 	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
