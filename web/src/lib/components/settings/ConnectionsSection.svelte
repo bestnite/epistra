@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onDestroy, onMount } from 'svelte';
   import {
     ApiError, api,
     type ConnectionsResponse, type ConnectionProvider, type Folder, type MailboxTestResult, type MailboxView
@@ -47,6 +47,7 @@
     graph: { clientId: '', secret: '', saving: false, error: '' }
   });
   let copiedCallback = $state('');
+  let copyResetTimer: ReturnType<typeof setTimeout> | undefined;
   let clearingProvider = $state<'gmail' | 'graph' | ''>('');
   let clearProviderOpen = $state(false);
 
@@ -125,6 +126,15 @@
   const folderCandidates = $derived(testFolders.map((f) => ({ id: f.providerId || '', name: f.name || f.providerId || '', role: f.role || '' })).filter((f) => f.id));
   const testBusy = $derived(imapTest === 'busy' || smtpTest === 'busy');
 
+  function clearCopyResetTimer() {
+    if (copyResetTimer !== undefined) {
+      clearTimeout(copyResetTimer);
+      copyResetTimer = undefined;
+    }
+  }
+
+  onDestroy(clearCopyResetTimer);
+
   onMount(() => {
     void loadAll();
     const q = router.route.query;
@@ -193,6 +203,11 @@
     const ok = await copyText(value);
     if (ok) {
       copiedCallback = provider;
+      clearCopyResetTimer();
+      copyResetTimer = setTimeout(() => {
+        copiedCallback = '';
+        copyResetTimer = undefined;
+      }, 1600);
       app.toast({ title: t('common.copied'), variant: 'success', duration: 1600 });
     }
   }
