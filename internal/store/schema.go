@@ -1,7 +1,7 @@
 package store
 
 // SchemaVersion is the latest schema version known to this binary.
-const SchemaVersion int64 = 4
+const SchemaVersion int64 = 5
 
 type migration struct {
 	Version    int64
@@ -349,6 +349,24 @@ var migrations = []migration{
 			)`,
 			`CREATE INDEX IF NOT EXISTS idx_content_jobs_due ON content_jobs(mailbox_id, state, next_attempt_at, id)`,
 			`CREATE INDEX IF NOT EXISTS idx_content_jobs_source ON content_jobs(mailbox_id, source, state)`,
+		},
+	},
+	{
+		Version: 5,
+		Statements: []string{
+			`ALTER TABLE messages ADD COLUMN thread_key TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE messages ADD COLUMN rfc_message_id TEXT NOT NULL DEFAULT ''`,
+			`CREATE TABLE IF NOT EXISTS message_refs (
+				mailbox_id TEXT NOT NULL,
+				ref_id TEXT NOT NULL,
+				message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+				PRIMARY KEY(mailbox_id, ref_id, message_id)
+			)`,
+			`CREATE INDEX IF NOT EXISTS idx_message_refs_ref ON message_refs(mailbox_id, ref_id)`,
+			`CREATE INDEX IF NOT EXISTS idx_message_refs_message ON message_refs(message_id)`,
+			`UPDATE messages SET thread_key = CASE WHEN thread_id <> '' THEN 'p:' || thread_id ELSE 'm:' || id END WHERE thread_key = ''`,
+			`CREATE INDEX IF NOT EXISTS idx_messages_mailbox_thread ON messages(mailbox_id, thread_key, received_ms DESC, id DESC)`,
+			`CREATE INDEX IF NOT EXISTS idx_messages_mailbox_rfc_id ON messages(mailbox_id, rfc_message_id)`,
 		},
 	},
 }

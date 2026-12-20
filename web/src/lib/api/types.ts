@@ -202,6 +202,7 @@ export interface MessageMeta {
   mailboxId: string;
   providerId: string;
   threadId?: string;
+  threadKey?: string;
   folderIds: string[];
   subject: string;
   fromName?: string;
@@ -227,8 +228,21 @@ export interface MessageRow extends MessageMeta {
   mailboxEmail: string;
 }
 
+export interface MessageThread {
+  key: string;
+  mailboxId: string;
+  threadKey: string;
+  latestId: string;
+  messageCount: number;
+  unreadCount: number;
+  flaggedCount: number;
+  hasAttachments: boolean;
+  messages: MessageRow[];
+}
+
 export interface MessagePage {
   messages: MessageRow[];
+  threads?: MessageThread[];
   nextCursor?: { beforeTime: string; beforeId: string };
   source?: string;
   exhausted?: boolean;

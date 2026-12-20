@@ -61,7 +61,7 @@ type profileResponse struct {
 func metadataQuery() url.Values {
 	q := url.Values{}
 	q.Set("format", "metadata")
-	for _, h := range []string{"From", "To", "Cc", "Reply-To", "Subject", "List-ID", "Message-ID", "Date"} {
+	for _, h := range []string{"From", "To", "Cc", "Reply-To", "Subject", "List-ID", "Message-ID", "In-Reply-To", "References", "Date"} {
 		q.Add("metadataHeaders", h)
 	}
 	return q
@@ -231,27 +231,30 @@ func (p *Provider) toMessageMeta(m *gmailMessage) (*domain.MessageMeta, bool) {
 		folderIDs = append(folderIDs, l)
 	}
 	meta := &domain.MessageMeta{
-		ID:             domain.MessageID(p.mailboxID, m.ID),
-		MailboxID:      p.mailboxID,
-		ProviderID:     m.ID,
-		ThreadID:       m.ThreadID,
-		FolderIDs:      folderIDs,
-		Subject:        firstHeader(headers, "Subject"),
-		FromName:       fromName,
-		FromAddress:    fromAddress,
-		ReplyTo:        parseReplyToHeader(firstHeader(headers, "Reply-To")),
-		To:             parseAddressListHeader(firstHeader(headers, "To")),
-		Cc:             parseAddressListHeader(firstHeader(headers, "Cc")),
-		ListID:         parseListIDHeader(firstHeader(headers, "List-ID")),
-		Snippet:        singleLine(m.Snippet),
-		ReceivedAt:     parseInternalDate(m.InternalDate, p.now()),
-		DateHeader:     parseDateHeader(firstHeader(headers, "Date")),
-		Unread:         hasLabel(m.LabelIDs, "UNREAD"),
-		Flagged:        hasLabel(m.LabelIDs, "STARRED"),
-		Junk:           hasLabel(m.LabelIDs, "SPAM"),
-		Phishing:       false,
-		HasAttachments: partHasAttachment(m.Payload),
-		Size:           m.SizeEstimate,
+		ID:               domain.MessageID(p.mailboxID, m.ID),
+		MailboxID:        p.mailboxID,
+		ProviderID:       m.ID,
+		ThreadID:         m.ThreadID,
+		MessageIDHeader:  firstHeader(headers, "Message-ID"),
+		InReplyToHeader:  firstHeader(headers, "In-Reply-To"),
+		ReferencesHeader: firstHeader(headers, "References"),
+		FolderIDs:        folderIDs,
+		Subject:          firstHeader(headers, "Subject"),
+		FromName:         fromName,
+		FromAddress:      fromAddress,
+		ReplyTo:          parseReplyToHeader(firstHeader(headers, "Reply-To")),
+		To:               parseAddressListHeader(firstHeader(headers, "To")),
+		Cc:               parseAddressListHeader(firstHeader(headers, "Cc")),
+		ListID:           parseListIDHeader(firstHeader(headers, "List-ID")),
+		Snippet:          singleLine(m.Snippet),
+		ReceivedAt:       parseInternalDate(m.InternalDate, p.now()),
+		DateHeader:       parseDateHeader(firstHeader(headers, "Date")),
+		Unread:           hasLabel(m.LabelIDs, "UNREAD"),
+		Flagged:          hasLabel(m.LabelIDs, "STARRED"),
+		Junk:             hasLabel(m.LabelIDs, "SPAM"),
+		Phishing:         false,
+		HasAttachments:   partHasAttachment(m.Payload),
+		Size:             m.SizeEstimate,
 	}
 	return meta, true
 }

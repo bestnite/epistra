@@ -262,6 +262,7 @@ type messageRow struct {
 	MailboxID      string           `json:"mailboxId"`
 	ProviderID     string           `json:"providerId"`
 	ThreadID       string           `json:"threadId,omitempty"`
+	ThreadKey      string           `json:"threadKey,omitempty"`
 	FolderIDs      []string         `json:"folderIds"`
 	Subject        string           `json:"subject"`
 	FromName       string           `json:"fromName,omitempty"`
@@ -299,6 +300,7 @@ func makeMessageRow(m domain.MessageMeta, mailboxName, mailboxEmail string) mess
 		MailboxID:      m.MailboxID,
 		ProviderID:     m.ProviderID,
 		ThreadID:       m.ThreadID,
+		ThreadKey:      m.ThreadKey,
 		FolderIDs:      folders,
 		Subject:        m.Subject,
 		FromName:       m.FromName,

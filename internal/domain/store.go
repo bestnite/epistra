@@ -83,6 +83,7 @@ type MessageRepo interface {
 	GetMessage(ctx context.Context, id string) (*MessageMeta, error)
 	GetMessageByProviderID(ctx context.Context, mailboxID, providerID string) (*MessageMeta, error)
 	ListMessages(ctx context.Context, q MessageQuery) ([]MessageMeta, error)
+	ListThreads(ctx context.Context, q MessageQuery) ([]MessageThread, error)
 	UpdateFlags(ctx context.Context, id string, unread, flagged bool) error
 	SetFolderMembership(ctx context.Context, id string, folderIDs []string) error
 	RemoveFromFolder(ctx context.Context, mailboxID, folderID string, messageIDs []string) error

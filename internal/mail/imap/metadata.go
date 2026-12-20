@@ -307,7 +307,7 @@ func headerSectionSpec() *imap.FetchItemBodySection {
 		Specifier: imap.PartSpecifierHeader,
 		HeaderFields: []string{
 			"From", "To", "Cc", "Reply-To", "Subject", "List-ID",
-			"Message-ID", "Date", "Content-Type", "Content-Disposition",
+			"Message-ID", "In-Reply-To", "References", "Date", "Content-Type", "Content-Disposition",
 			"Content-Transfer-Encoding",
 		},
 		Peek: true,
@@ -551,6 +551,9 @@ func (a *adapter) metaFromBuffer(folder string, uidValidity uint32, buf *imapcli
 
 	if headers != nil {
 		meta.ListID = extractListID(headers.Get("List-ID"))
+		meta.MessageIDHeader = strings.TrimSpace(headers.Get("Message-ID"))
+		meta.InReplyToHeader = strings.TrimSpace(headers.Get("In-Reply-To"))
+		meta.ReferencesHeader = strings.TrimSpace(headers.Get("References"))
 	}
 	if meta.DateHeader.IsZero() && headers != nil {
 		if raw := strings.TrimSpace(headers.Get("Date")); raw != "" {
