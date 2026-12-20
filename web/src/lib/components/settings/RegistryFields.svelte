@@ -9,11 +9,13 @@
   import Button from '$lib/components/ui/Button.svelte';
   import Input from '$lib/components/ui/Input.svelte';
   import Select from '$lib/components/ui/Select.svelte';
+  import SearchSelect from '$lib/components/ui/SearchSelect.svelte';
   import Switch from '$lib/components/ui/Switch.svelte';
   import ErrorSummary, { type SummaryError } from '$lib/components/ui/ErrorSummary.svelte';
   import AlertDialog from '$lib/components/ui/AlertDialog.svelte';
   import HintTip from '$lib/components/ui/HintTip.svelte';
   import Banner from '$lib/components/ui/Banner.svelte';
+  import { browserTimeZone, timeZoneNames } from '$lib/time-zones';
   import { Save, ChevronDown, ChevronRight, TriangleAlert } from '@lucide/svelte';
 
   let {
@@ -56,6 +58,18 @@
     return isMailboxScope ? item?.mailbox !== undefined && item?.mailbox !== null : item?.global !== undefined && item?.global !== null;
   }));
   const pendingCount = $derived(Object.keys(edits).filter((k) => changed(k)).length);
+  const localTimeZone = browserTimeZone();
+  const baseTimeZones = timeZoneNames();
+  const timeZoneOptions = $derived.by(() => {
+    const current = String(displayValue('appearance.timeZone') ?? '').trim();
+    const zones = current && !baseTimeZones.includes(current)
+      ? [...baseTimeZones, current].sort((a, b) => a.localeCompare(b, 'en'))
+      : baseTimeZones;
+    return [
+      { value: '', label: t('settings.appearance.timeZoneLocal', { zone: localTimeZone }) },
+      ...zones.map((zone) => ({ value: zone, label: zone }))
+    ];
+  });
 
   $effect(() => {
     dirty = pendingCount > 0;
@@ -335,13 +349,23 @@
               ariaLabel={settingLabel(def.key, def.labelKey)}
               onValueChange={(v) => setEdit(def.key, v)}
             />
+          {:else if def.key === 'appearance.timeZone'}
+            <SearchSelect
+              id={`field-${def.key}`}
+              className="w-full"
+              value={value === undefined || value === null ? '' : String(value)}
+              options={timeZoneOptions}
+              searchPlaceholder={t('settings.appearance.timeZoneSearch')}
+              emptyLabel={t('settings.appearance.timeZoneNoResults')}
+              ariaLabel={settingLabel(def.key, def.labelKey)}
+              onValueChange={(v) => setEdit(def.key, v)}
+            />
           {:else}
             <Input
               id={`field-${def.key}`}
               name={def.key}
               className="w-full"
               value={value === undefined || value === null ? '' : String(value)}
-              placeholder={def.key === 'appearance.timeZone' ? t('settings.appearance.timeZonePlaceholder') : ''}
               invalid={Boolean(error)}
               aria-label={settingLabel(def.key, def.labelKey)}
               oninput={(e) => setEdit(def.key, e.currentTarget.value)}

@@ -17,6 +17,7 @@
   import ErrorSummary, { type SummaryError } from '$lib/components/ui/ErrorSummary.svelte';
   import Banner from '$lib/components/ui/Banner.svelte';
   import {
+    BROWSER_NOTIFY_STATE_EVENT,
     browserClientId,
     cleanupBrowserPushForDeletedDestination,
     disableForegroundNotifications,
@@ -141,6 +142,18 @@
     void api.status().then((s) => { status = s; }).catch(() => {});
   });
 
+  $effect(() => {
+    const refresh = () => refreshBrowserState();
+    window.addEventListener(BROWSER_NOTIFY_STATE_EVENT, refresh);
+    window.addEventListener('focus', refresh);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      window.removeEventListener(BROWSER_NOTIFY_STATE_EVENT, refresh);
+      window.removeEventListener('focus', refresh);
+      document.removeEventListener('visibilitychange', refresh);
+    };
+  });
+
   function refreshBrowserState() {
     permission = notificationPermission();
     foregroundOn = foregroundNotificationsActive();
@@ -161,6 +174,7 @@
       const res = await enableForegroundNotifications();
       refreshBrowserState();
       if (res === 'denied') browserError = t('settings.notifications.browserPermissionDenied');
+      else if (res === 'dismissed') browserError = t('settings.notifications.browserPermissionNotGranted');
       else if (res === 'unsupported') browserError = t('settings.notifications.browserUnsupported');
       else if (res === 'failed') browserError = t('settings.notifications.browserForegroundFailed');
       else browserNotice = t('settings.notifications.browserForegroundSaved');
@@ -185,6 +199,8 @@
           browserNotice = t('settings.notifications.browserPushSaved');
         } else if (res.error === 'denied') {
           browserError = t('settings.notifications.browserPermissionDenied');
+        } else if (res.error === 'dismissed') {
+          browserError = t('settings.notifications.browserPermissionNotGranted');
         } else if (res.error === 'unsupported') {
           browserError = t('settings.notifications.browserPushUnsupported');
         } else {
