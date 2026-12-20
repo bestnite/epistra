@@ -886,6 +886,10 @@ func (p *fakeProvider) ListFolderPage(ctx context.Context, folderID, pageToken s
 	return domain.MessagePage{}, nil
 }
 
+func (p *fakeProvider) ListOlder(ctx context.Context, q domain.ListOlderQuery) (domain.OlderPage, error) {
+	return domain.OlderPage{}, nil
+}
+
 func (p *fakeProvider) Search(ctx context.Context, q domain.SearchQuery) (domain.SearchPage, error) {
 	return domain.SearchPage{}, domain.ErrUnsupported
 }

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -575,4 +576,91 @@ func (p *Provider) fetchOneMeta(ctx context.Context, id string, cached bool) (*d
 		p.archiveMu.Unlock()
 	}
 	return meta, nil
+}
+
+// ListOlder lists messages at or before q.Before newest-first. Gmail's
+// before: operator is exclusive and day-granular, so the query includes the
+// boundary day and exact timestamps and flags are filtered locally.
+func (p *Provider) ListOlder(ctx context.Context, q domain.ListOlderQuery) (domain.OlderPage, error) {
+	folderID := folderOrInbox(q.FolderID)
+	limit := clampLimit(q.Limit, 25, 100)
+	terms := make([]string, 0, 3)
+	if !q.Before.IsZero() {
+		cutoff := q.Before.UTC().AddDate(0, 0, 1).Format("2006/01/02")
+		terms = append(terms, "before:"+cutoff)
+	}
+	if q.UnreadOnly {
+		terms = append(terms, "is:unread")
+	}
+	if q.FlaggedOnly {
+		terms = append(terms, "is:starred")
+	}
+	query := url.Values{}
+	query.Set("labelIds", folderID)
+	if len(terms) > 0 {
+		query.Set("q", strings.Join(terms, " "))
+	}
+	query.Set("maxResults", strconv.Itoa(limit))
+	messages := make([]domain.MessageMeta, 0, limit)
+	seen := make(map[string]bool)
+	pageToken := ""
+	hasMore := false
+	for pages := 0; pages < 20 && !hasMore; pages++ {
+		if pageToken != "" {
+			query.Set("pageToken", pageToken)
+		}
+		var list messagesListResponse
+		if err := p.doGETJSON(ctx, "/users/me/messages", query, &list); err != nil {
+			return domain.OlderPage{}, err
+		}
+		ids := make([]string, 0, len(list.Messages))
+		for _, ref := range list.Messages {
+			id := strings.TrimSpace(ref.ID)
+			if id == "" || seen[id] {
+				continue
+			}
+			seen[id] = true
+			ids = append(ids, id)
+		}
+		metas, err := p.fetchPageMetadata(ctx, ids, false)
+		if err != nil {
+			return domain.OlderPage{}, err
+		}
+		for i := range metas {
+			meta := metas[i]
+			if !q.Before.IsZero() && meta.ReceivedAt.After(q.Before) {
+				continue
+			}
+			if q.UnreadOnly && !meta.Unread {
+				continue
+			}
+			if q.FlaggedOnly && !meta.Flagged {
+				continue
+			}
+			if len(messages) >= limit {
+				hasMore = true
+				break
+			}
+			messages = append(messages, meta)
+		}
+		if hasMore {
+			break
+		}
+		pageToken = strings.TrimSpace(list.NextPageToken)
+		if pageToken == "" {
+			break
+		}
+	}
+	if pageToken != "" {
+		// The bounded page walk stopped while the provider still reports more
+		// results; never claim the boundary is exhausted.
+		hasMore = true
+	}
+	sort.SliceStable(messages, func(i, j int) bool {
+		if messages[i].ReceivedAt.Equal(messages[j].ReceivedAt) {
+			return messages[i].ProviderID > messages[j].ProviderID
+		}
+		return messages[i].ReceivedAt.After(messages[j].ReceivedAt)
+	})
+	return domain.OlderPage{Messages: messages, HasMore: hasMore}, nil
 }

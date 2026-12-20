@@ -1220,3 +1220,59 @@ func TestCapabilities(t *testing.T) {
 		t.Fatalf("Close: %v", err)
 	}
 }
+
+func TestListOlderFiltersBoundaryFlagsAndPaging(t *testing.T) {
+	srv := newGmailTestServer(t)
+	boundary := time.Date(2026, 3, 10, 12, 0, 0, 0, time.UTC)
+	msg := func(id string, at time.Time, labels string) string {
+		return fmt.Sprintf(`{"id":%q,"threadId":"t","labelIds":%s,"internalDate":"%d","payload":{"headers":[{"name":"Subject","value":%q}]}}`,
+			id, labels, at.UnixMilli(), id)
+	}
+	srv.setHandler(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/gmail/v1/users/me/messages":
+			q := r.URL.Query()
+			if q.Get("labelIds") != "INBOX" || q.Get("maxResults") != "2" {
+				t.Errorf("ListOlder query = %v", q)
+			}
+			if got := q.Get("q"); got != "before:2026/03/11 is:unread" {
+				t.Errorf("ListOlder q = %q", got)
+			}
+			jsonReply(http.StatusOK, `{"messages":[{"id":"a"},{"id":"b"},{"id":"c"},{"id":"d"},{"id":"e"}]}`)(w, r)
+		case "/gmail/v1/users/me/messages/a":
+			jsonReply(http.StatusOK, msg("a", boundary.Add(time.Hour), `["INBOX","UNREAD"]`))(w, r)
+		case "/gmail/v1/users/me/messages/b":
+			jsonReply(http.StatusOK, msg("b", boundary, `["INBOX","UNREAD"]`))(w, r)
+		case "/gmail/v1/users/me/messages/c":
+			jsonReply(http.StatusOK, msg("c", boundary.Add(-30*time.Minute), `["INBOX"]`))(w, r)
+		case "/gmail/v1/users/me/messages/d":
+			jsonReply(http.StatusOK, msg("d", boundary.Add(-time.Hour), `["INBOX","UNREAD"]`))(w, r)
+		case "/gmail/v1/users/me/messages/e":
+			jsonReply(http.StatusOK, msg("e", boundary.Add(-2*time.Hour), `["INBOX","UNREAD"]`))(w, r)
+		default:
+			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	})
+	p := srv.provider(time.Time{})
+	page, err := p.ListOlder(context.Background(), domain.ListOlderQuery{
+		FolderID:   "INBOX",
+		Before:     boundary,
+		UnreadOnly: true,
+		Limit:      2,
+	})
+	if err != nil {
+		t.Fatalf("ListOlder: %v", err)
+	}
+	if len(page.Messages) != 2 || page.Messages[0].ProviderID != "b" || page.Messages[1].ProviderID != "d" {
+		t.Fatalf("ListOlder messages = %+v", page.Messages)
+	}
+	if !page.HasMore {
+		t.Fatal("ListOlder should report a third matching message")
+	}
+	for _, r := range srv.requests() {
+		if r.Method != http.MethodGet {
+			t.Fatalf("ListOlder issued %s %s", r.Method, r.Path)
+		}
+	}
+}

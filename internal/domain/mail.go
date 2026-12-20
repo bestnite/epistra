@@ -66,6 +66,24 @@ type MessagePage struct {
 	Warning       string        `json:"warning,omitempty"`
 }
 
+// ListOlderQuery selects the newest messages in one provider folder at or
+// before a received-time boundary. A zero Before starts at the newest message.
+// Flags narrow the provider query and Limit caps the returned messages.
+type ListOlderQuery struct {
+	FolderID    string
+	Before      time.Time
+	UnreadOnly  bool
+	FlaggedOnly bool
+	Limit       int
+}
+
+// OlderPage is one on-demand older listing. HasMore reports whether older
+// matching messages may exist beyond the returned page.
+type OlderPage struct {
+	Messages []MessageMeta
+	HasMore  bool
+}
+
 // SyncPageRequest is one page request in a sync stream. State is the adapter's
 // opaque durable cursor for the stream. Baseline=true runs the initial recent
 // snapshot whose events never alert; the engine persists Boundary immediately
@@ -173,6 +191,10 @@ type Provider interface {
 	CaptureBoundary(ctx context.Context, folderID string) (json.RawMessage, error)
 	SyncPage(ctx context.Context, req SyncPageRequest) (SyncPageResult, error)
 	ListFolderPage(ctx context.Context, folderID, pageToken string, limit int) (MessagePage, error)
+	// ListOlder lists messages at or before a received-time boundary directly
+	// from the provider, newest-first, without changing flags. It is used to
+	// extend the local list cache on demand.
+	ListOlder(ctx context.Context, q ListOlderQuery) (OlderPage, error)
 	Search(ctx context.Context, q SearchQuery) (SearchPage, error)
 	// FetchRaw returns the original RFC 5322 bytes, including original headers
 	// needed for DKIM verification and .eml download.

@@ -1212,3 +1212,48 @@ func TestTLSEnforcementAndOutboundPolicy(t *testing.T) {
 		}
 	})
 }
+
+func TestListOlderUsesDateOverlapFlagsAndLimit(t *testing.T) {
+	b := newTestIMAPBackend()
+	b.addMailbox("INBOX", 800)
+	boundary := time.Date(2026, 3, 10, 12, 0, 0, 0, time.UTC)
+	b.addMessage("INBOX", testMsgSpec{Subject: "flagged", InternalDate: boundary.Add(-4 * time.Hour), Flags: []imap.Flag{imap.FlagFlagged}})
+	b.addMessage("INBOX", testMsgSpec{Subject: "older-unread-2", InternalDate: boundary.Add(-3 * time.Hour)})
+	b.addMessage("INBOX", testMsgSpec{Subject: "older-unread", InternalDate: boundary.Add(-2 * time.Hour)})
+	b.addMessage("INBOX", testMsgSpec{Subject: "seen", InternalDate: boundary.Add(-time.Hour), Flags: []imap.Flag{imap.FlagSeen}})
+	b.addMessage("INBOX", testMsgSpec{Subject: "boundary", InternalDate: boundary})
+	b.addMessage("INBOX", testMsgSpec{Subject: "newer", InternalDate: boundary.Add(time.Hour)})
+	srv := startTestIMAPServer(t, b, "tls", false)
+	p := mustProvider(t, testConfig(srv, nil, "server"))
+	defer p.Close()
+	ctx := context.Background()
+
+	page, err := p.ListOlder(ctx, domain.ListOlderQuery{
+		FolderID:   "INBOX",
+		Before:     boundary,
+		UnreadOnly: true,
+		Limit:      2,
+	})
+	if err != nil {
+		t.Fatalf("ListOlder unread: %v", err)
+	}
+	if len(page.Messages) != 2 || page.Messages[0].Subject != "boundary" || page.Messages[1].Subject != "older-unread" {
+		t.Fatalf("ListOlder unread messages = %+v", page.Messages)
+	}
+	if !page.HasMore {
+		t.Fatal("ListOlder should report the extra older unread message")
+	}
+
+	flagged, err := p.ListOlder(ctx, domain.ListOlderQuery{
+		FolderID:    "INBOX",
+		Before:      boundary,
+		FlaggedOnly: true,
+		Limit:       10,
+	})
+	if err != nil {
+		t.Fatalf("ListOlder flagged: %v", err)
+	}
+	if len(flagged.Messages) != 1 || flagged.Messages[0].Subject != "flagged" || flagged.HasMore {
+		t.Fatalf("ListOlder flagged = %+v", flagged)
+	}
+}

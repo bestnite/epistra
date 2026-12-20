@@ -18,37 +18,32 @@
   import ScrollArea from '$lib/components/ui/ScrollArea.svelte';
   import SyncProgress from '$lib/components/SyncProgress.svelte';
   import Skeleton from '$lib/components/ui/Skeleton.svelte';
-  import HintTip from '$lib/components/ui/HintTip.svelte';
   import Banner from '$lib/components/ui/Banner.svelte';
   import MessageContextMenu, { type ContextMenuItem } from '$lib/components/MessageContextMenu.svelte';
   import {
     Menu, Pencil, Search, RefreshCw, Inbox, Mail, MailOpen, Star,
     StarOff, Archive, Trash2, Paperclip, TriangleAlert, LoaderCircle, X, CheckCircle2,
-    FolderSearch, Settings, WifiOff, CheckCheck, MoreHorizontal, Reply, ReplyAll, Forward,
+    Settings, WifiOff, CheckCheck, MoreHorizontal, Reply, ReplyAll, Forward,
     FolderInput, ShieldX, ShieldCheck
   } from '@lucide/svelte';
 
   type Filter = 'all' | 'unread' | 'flagged';
   type BatchOp = 'read' | 'unread' | 'flag' | 'unflag' | 'archive' | 'trash' | 'junk';
   type SingleOp = 'read' | 'unread' | 'flag' | 'unflag' | 'archive' | 'trash' | 'junk' | 'not_junk' | 'move';
-  // Upper bound on provider pages scanned in one "load older" action while a filter matches nothing.
-  const OLDER_SCAN_PAGE_CAP = 10;
   const NORMAL_REFRESH_MS = 30000;
   const SYNC_ACTIVE_REFRESH_MS = 2000;
 
   let mailboxes = $state<MailboxView[]>([]);
   let status = $state<StatusResponse | null>(null);
   let messages = $state<MessageRow[]>([]);
-  let nextCursor = $state<{ beforeTime: string; beforeId: string } | null>(null);
   let listLoading = $state(true);
   let listLoaded = $state(false);
   let listError = $state('');
   let loadingMore = $state(false);
-  let loadingOlder = $state(false);
-  let olderDone = $state(false);
-  let olderError = $state('');
-  let olderToken: string | undefined = undefined;
-  let olderSeq = 0;
+  let exhausted = $state(false);
+  let moreError = $state('');
+  let providerErrors = $state<{ mailboxId: string; mailboxName?: string; mailboxEmail?: string; error: string }[]>([]);
+  let moreSeq = 0;
   let mailboxesLoading = $state(true);
   let refreshing = $state(false);
 
@@ -232,6 +227,11 @@
     return true;
   }
 
+  function providerNames(): string {
+    const separator = String(currentLocale()).startsWith('zh') ? '、' : ', ';
+    return providerErrors.map((e) => e.mailboxName || e.mailboxEmail || e.mailboxId).join(separator);
+  }
+
   function buildHref(overrides: Record<string, string | null | undefined> = {}): string {
     const base: Record<string, string> = {};
     if (mailboxId) {
@@ -296,7 +296,7 @@
         if (refreshDisposed || document.hidden) return;
         await loadMailboxesAndStatus(false);
         if (refreshDisposed || needsSyncPolling()) return;
-        await loadMessages(true, false, false);
+        await loadMessages(true);
       }, 350);
     });
 
@@ -407,11 +407,11 @@
   }
 
   async function silentRefresh() {
-    if (loadingMore || loadingOlder) return;
+    if (loadingMore) return;
     await loadMailboxesAndStatus(false);
-    if (loadingMore || loadingOlder) return;
+    if (loadingMore) return;
     // Automatic refresh keeps older pages already loaded; manual refresh still resets the list.
-    await loadMessages(true, false, true);
+    await loadMessages(true, true);
   }
 
   function hasPendingInitialSync(): boolean {
@@ -427,7 +427,7 @@
   }
 
   async function scheduledRefresh() {
-    if (loadingMore || loadingOlder) return;
+    if (loadingMore) return;
     if (!needsSyncPolling()) {
       await silentRefresh();
       return;
@@ -439,7 +439,7 @@
     // The sync just completed: refresh folders and the message list once so
     // newly synced data appears without waiting for the 30s cadence.
     await loadMailboxesAndStatus(false);
-    await loadMessages(true, false, false);
+    await loadMessages(true);
   }
 
   function scheduleRefresh() {
@@ -461,19 +461,17 @@
     // Drop the previous view immediately so the new context never shows stale
     // messages while its request is in flight.
     listSeq += 1;
+    moreSeq += 1;
     messages = [];
-    nextCursor = null;
     listError = '';
     listLoaded = false;
     listLoading = true;
     loadingMore = false;
+    exhausted = false;
+    moreError = '';
+    providerErrors = [];
     selectedIds = new Set();
     selectMode = false;
-    olderSeq += 1;
-    loadingOlder = false;
-    olderToken = undefined;
-    olderDone = false;
-    olderError = '';
     if (menuOpen) {
       menuOpen = false;
       menuMessage = null;
@@ -512,12 +510,24 @@
     restorePending = null;
   }
 
-  async function loadMessages(silent: boolean, append = false, merge = false) {
+  function nearListBottom(): boolean {
+    const el = listViewport;
+    if (!el) return false;
+    return el.scrollHeight - el.scrollTop - el.clientHeight < 240;
+  }
+
+  function maybeAutoLoad() {
+    if (listLoading || loadingMore || exhausted || listError || moreError || providerErrors.length > 0) return;
+    if (!nearListBottom()) return;
+    void loadMore(true);
+  }
+
+  async function loadMessages(silent: boolean, merge = false) {
     const token = ++listSeq;
     const ctx = { mailboxId, folderId, folderRole, filter };
     const ctxKey = `${ctx.mailboxId || 'all'}|${ctx.folderId || ctx.folderRole}|${ctx.filter}`;
     const focusedId = (document.activeElement as HTMLElement | null)?.getAttribute('data-message-row') || '';
-    if (!silent && !append) {
+    if (!silent) {
       listLoading = true;
       listError = '';
     }
@@ -528,12 +538,7 @@
         mailboxId: ctx.mailboxId || undefined
       };
       if (ctx.folderId) params.folderId = ctx.folderId;
-      else if (!ctx.mailboxId) params.folderRole = 'inbox';
       else params.folderRole = 'inbox';
-      if (append && nextCursor) {
-        params.beforeTime = nextCursor.beforeTime;
-        params.beforeId = nextCursor.beforeId;
-      }
       const res = await api.messages.list(params);
       if (token !== listSeq || ctxKey !== contextKey) return;
       const rows = (res.messages || []).map((m) => ({
@@ -541,10 +546,7 @@
         mailboxName: m.mailboxName || '',
         mailboxEmail: m.mailboxEmail || ''
       }));
-      if (append) {
-        const seen = new Set(messages.map((m) => m.id));
-        messages = [...messages, ...rows.filter((m) => !seen.has(m.id))];
-      } else if (merge) {
+      if (merge) {
         const seen = new Set<string>();
         const merged: MessageRow[] = [];
         for (const m of rows) {
@@ -560,11 +562,12 @@
         messages = merged;
       } else {
         messages = rows;
-        olderToken = undefined;
-        olderDone = false;
-        olderError = '';
+        exhausted = false;
+        moreError = '';
+        providerErrors = [];
+        moreSeq += 1;
+        loadingMore = false;
       }
-      nextCursor = res.nextCursor || null;
       listError = '';
       listLoaded = true;
       listLoading = false;
@@ -577,7 +580,8 @@
         const row = document.querySelector<HTMLElement>(`[data-message-row="${CSS.escape(focusedId)}"]`);
         row?.focus({ preventScroll: true });
       }
-      if (!append) applyPendingScroll();
+      if (!merge) applyPendingScroll();
+      maybeAutoLoad();
     } catch (err) {
       if (token !== listSeq || ctxKey !== contextKey) return;
       listLoading = false;
@@ -585,64 +589,62 @@
     }
   }
 
-  async function loadMoreCached() {
-    if (loadingMore || !nextCursor) return;
-    loadingMore = true;
-    try {
-      await loadMessages(true, true);
-    } finally {
-      loadingMore = false;
-    }
-  }
-
-  async function loadOlder() {
-    if (!mailboxId || !folderId || loadingOlder || olderDone) return;
+  // Load the next page of the current list. The server serves it from the
+  // local cache first and only reaches out to providers when the cache has no
+  // older rows for this scope.
+  async function loadMore(auto = false) {
+    if (loadingMore || listLoading || listError || exhausted) return;
+    if (auto && (moreError || providerErrors.length > 0)) return;
     const token = listSeq;
-    const seq = ++olderSeq;
+    const seq = ++moreSeq;
     const ctxKey = contextKey;
     const ctxFilter = filter;
     const ctxMailboxId = mailboxId;
     const ctxFolderId = folderId;
     const ctxMailboxName = selectedMailbox?.name || '';
     const ctxMailboxEmail = selectedMailbox?.email || '';
-    loadingOlder = true;
-    olderError = '';
+    const last = messages[messages.length - 1];
+    loadingMore = true;
+    moreError = '';
+    providerErrors = [];
+    let added = 0;
+    let canContinue = false;
     try {
-      let pageToken = olderToken;
-      let nextToken: string | undefined;
-      let exhausted = false;
-      let warning = '';
-      const matched: MessageRow[] = [];
-      for (let pages = 0; pages < OLDER_SCAN_PAGE_CAP; pages += 1) {
-        const res = await api.mailboxes.folderOlder(ctxMailboxId, ctxFolderId, pageToken, pageSize);
-        if (token !== listSeq || ctxKey !== contextKey || seq !== olderSeq) return;
-        const rows = (res.messages || []).map((m) => ({
-          ...m,
-          mailboxName: m.mailboxName || ctxMailboxName,
-          mailboxEmail: m.mailboxEmail || ctxMailboxEmail
-        }));
-        for (const row of rows) {
-          if (matchesFilter(row, ctxFilter)) matched.push(row);
-        }
-        if (res.warning) warning = res.warning;
-        nextToken = res.nextPageToken || undefined;
-        if (!nextToken) {
-          exhausted = true;
-          break;
-        }
-        if (matched.length > 0) break;
-        pageToken = nextToken;
+      const params: Parameters<typeof api.messages.list>[0] = {
+        limit: pageSize,
+        filter: ctxFilter === 'all' ? undefined : ctxFilter,
+        mailboxId: ctxMailboxId || undefined,
+        fallback: true
+      };
+      if (ctxFolderId) params.folderId = ctxFolderId;
+      else params.folderRole = 'inbox';
+      if (last) {
+        params.beforeTime = last.receivedAt;
+        params.beforeId = last.id;
       }
+      const res = await api.messages.list(params);
+      if (token !== listSeq || ctxKey !== contextKey || seq !== moreSeq) return;
+      const rows = (res.messages || []).map((m) => ({
+        ...m,
+        mailboxName: m.mailboxName || ctxMailboxName,
+        mailboxEmail: m.mailboxEmail || ctxMailboxEmail
+      }));
       const seen = new Set(messages.map((m) => m.id));
-      messages = [...messages, ...matched.filter((m) => !seen.has(m.id))];
-      olderToken = nextToken;
-      olderDone = exhausted;
-      if (warning) app.toast({ title: warning, variant: 'warning' });
+      const fresh = rows.filter((m) => !seen.has(m.id));
+      if (fresh.length > 0) messages = [...messages, ...fresh];
+      added = fresh.length;
+      exhausted = Boolean(res.exhausted);
+      providerErrors = res.providerErrors || [];
+      canContinue = added > 0 && !exhausted && providerErrors.length === 0;
     } catch (err) {
-      if (token !== listSeq || ctxKey !== contextKey || seq !== olderSeq) return;
-      olderError = localizeError(err);
+      if (token !== listSeq || ctxKey !== contextKey || seq !== moreSeq) return;
+      moreError = localizeError(err);
     } finally {
-      if (seq === olderSeq) loadingOlder = false;
+      if (seq === moreSeq) loadingMore = false;
+    }
+    if (canContinue && token === listSeq && ctxKey === contextKey && seq === moreSeq) {
+      await tick();
+      maybeAutoLoad();
     }
   }
 
@@ -675,6 +677,7 @@
 
   function onListScroll() {
     if (listViewport) saveScroll(contextKey, listViewport.scrollTop);
+    maybeAutoLoad();
   }
 
   function openMessage(id: string) {
@@ -1016,17 +1019,6 @@
     router.navigate(buildHref({ notice: null }), { replace: true });
   }
 
-  function openOlderSearch() {
-    saveListScroll();
-    const ids = mailboxes.map((m) => m.id);
-    const qs = new URLSearchParams();
-    qs.set('tab', 'providers');
-    qs.set('scope', 'older');
-    if (mailboxId) qs.set('mailboxIds', mailboxId);
-    else if (ids.length) qs.set('mailboxIds', ids.join(','));
-    router.navigate(`/search?${qs.toString()}`);
-  }
-
   function openSettings(section = 'appearance') {
     mobileSidebarOpen = false;
     router.navigate(`/settings/${section}`);
@@ -1229,14 +1221,35 @@
             <Button variant="outline" size="sm" className="mt-3" onclick={() => loadMessages(false)}>{t('list.retry')}</Button>
           </div>
         {:else if messages.length === 0}
-          <div class="empty-state">
-            <span class="empty-icon"><Inbox class="size-5" aria-hidden="true" /></span>
-            <p class="empty-title">{filter !== 'all' ? t('list.emptyFilterTitle') : t('list.emptyTitle')}</p>
-            <p class="empty-sub">{filter !== 'all' ? t('list.emptyFilterBody') : t('list.emptyBody')}</p>
-            {#if filter !== 'all'}
-              <Button variant="outline" size="sm" className="mt-3" onclick={() => setFilter('all')}>{t('search.clear')}</Button>
-            {/if}
-          </div>
+          {#if moreError}
+            <div class="empty-state">
+              <span class="empty-icon"><WifiOff class="size-5" aria-hidden="true" /></span>
+              <p class="empty-title">{t('list.errorTitle')}</p>
+              <p class="empty-sub">{moreError}</p>
+              <Button variant="outline" size="sm" className="mt-3" onclick={() => loadMore(false)}>{t('list.retry')}</Button>
+            </div>
+          {:else if providerErrors.length > 0}
+            <div class="empty-state">
+              <span class="empty-icon"><WifiOff class="size-5" aria-hidden="true" /></span>
+              <p class="empty-title">{t('list.errorTitle')}</p>
+              <p class="empty-sub">{t('list.providerLoadFailed', { names: providerNames() })}</p>
+              <Button variant="outline" size="sm" className="mt-3" onclick={() => loadMore(false)}>{t('list.retry')}</Button>
+            </div>
+          {:else if !exhausted}
+            <div class="flex items-center justify-center gap-2 py-6 text-xs text-muted-foreground" role="status" aria-live="polite">
+              <LoaderCircle class="size-3.5 animate-spin" aria-hidden="true" />
+              <span>{t('list.loadingMore')}</span>
+            </div>
+          {:else}
+            <div class="empty-state">
+              <span class="empty-icon"><Inbox class="size-5" aria-hidden="true" /></span>
+              <p class="empty-title">{filter !== 'all' ? t('list.emptyFilterTitle') : t('list.emptyTitle')}</p>
+              <p class="empty-sub">{filter !== 'all' ? t('list.emptyFilterBody') : t('list.emptyBody')}</p>
+              {#if filter !== 'all'}
+                <Button variant="outline" size="sm" className="mt-3" onclick={() => setFilter('all')}>{t('search.clear')}</Button>
+              {/if}
+            </div>
+          {/if}
         {:else}
           {#if listLoading}
             <div class="flex items-center justify-center gap-2 px-1 pb-1 pt-2 text-xs text-muted-foreground" role="status">
@@ -1308,28 +1321,26 @@
           </div>
 
           <!-- Boundary actions -->
-          <div class="flex flex-col gap-2 px-1 py-3">
-            {#if nextCursor && !folderId}
-              <Button variant="outline" size="sm" loading={loadingMore} onclick={loadMoreCached}>
-                {loadingMore ? t('list.loadingMore') : t('list.loadMoreCached')}
-              </Button>
-            {/if}
-            {#if folderId && mailboxId}
-              {#if olderError}<p class="text-center text-xs text-destructive" role="alert">{olderError}</p>{/if}
-              {#if !olderDone}
-                <Button variant="outline" size="sm" loading={loadingOlder} onclick={loadOlder}>
-                  {loadingOlder ? t('list.loadingOlder') : t('list.loadOlder')}
-                </Button>
+          {#if !listLoading}
+            <div class="flex flex-col gap-2 px-1 py-3">
+              {#if moreError}
+                <p class="text-center text-xs text-destructive" role="alert">{moreError}</p>
+                <Button variant="outline" size="sm" onclick={() => loadMore(false)}>{t('list.retry')}</Button>
+              {:else if providerErrors.length > 0}
+                <p class="text-center text-xs text-destructive" role="alert">{t('list.providerLoadFailed', { names: providerNames() })}</p>
+                <Button variant="outline" size="sm" onclick={() => loadMore(false)}>{t('list.retry')}</Button>
+              {:else if loadingMore}
+                <div class="flex items-center justify-center gap-2 py-1 text-xs text-muted-foreground" role="status" aria-live="polite">
+                  <LoaderCircle class="size-3.5 animate-spin" aria-hidden="true" />
+                  <span>{t('list.loadingMore')}</span>
+                </div>
+              {:else if !exhausted}
+                <Button variant="outline" size="sm" onclick={() => loadMore(false)}>{t('list.loadMore')}</Button>
+              {:else}
+                <p class="text-center text-xs text-muted-foreground">{t('list.noMore')}</p>
               {/if}
-            {:else}
-              <div class="flex items-center justify-center gap-1.5 rounded-[var(--radius)] border border-dashed border-border bg-muted/25 p-2">
-                <Button variant="secondary" size="sm" onclick={openOlderSearch}>
-                  <FolderSearch class="size-3.5" aria-hidden="true" /> {t('list.searchOlder')}
-                </Button>
-                <HintTip text={t('list.searchOlderHint')} ariaLabel={t('common.helpLabel', { label: t('list.searchOlder') })} />
-              </div>
-            {/if}
-          </div>
+            </div>
+          {/if}
         {/if}
       </ScrollArea>
     </section>
