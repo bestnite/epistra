@@ -121,6 +121,13 @@
     fieldErrors = {};
   }
 
+  function kindLabel(kind: string): string {
+    if (kind === 'ntfy') return t('settings.notifications.kindNtfy');
+    if (kind === 'webhook') return t('settings.notifications.kindWebhook');
+    if (kind === 'webpush') return t('settings.notifications.kindWebPush');
+    return kind;
+  }
+
   function openCreate() {
     editingId = '';
     blankForm();
@@ -588,7 +595,7 @@
               <label class={cn('flex items-center gap-2 rounded-md border px-2.5 py-1.5 text-xs', form.destinationIds.includes(d.id) ? 'border-primary/50 bg-accent' : 'border-border')}>
                 <Checkbox checked={form.destinationIds.includes(d.id)} ariaLabel={d.name} onCheckedChange={(v) => toggleDestination(d.id, v)} />
                 <span class="font-medium">{d.name}</span>
-                <span class="text-xs text-muted-foreground">{d.kind}</span>
+                <span class="text-xs text-muted-foreground">{kindLabel(d.kind)}</span>
               </label>
             {/each}
           </div>

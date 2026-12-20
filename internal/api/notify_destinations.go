@@ -53,6 +53,7 @@ type notifyDestinationView struct {
 	PrivacyMax   string    `json:"privacyMax"`
 	EndpointHost string    `json:"endpointHost,omitempty"`
 	Topic        string    `json:"topic,omitempty"`
+	ClientID     string    `json:"clientId,omitempty"`
 	Priority     int       `json:"priority,omitempty"`
 	TitleFormat  string    `json:"titleFormat,omitempty"`
 	ClickLink    bool      `json:"clickLink,omitempty"`
@@ -67,7 +68,7 @@ func notifyDestinationViewFrom(d *domain.Destination) notifyDestinationView {
 	if d == nil {
 		return notifyDestinationView{}
 	}
-	has := strings.TrimSpace(d.SecretCiphertext) != ""
+	has := strings.TrimSpace(d.SecretCiphertext) != "" && strings.TrimSpace(d.Kind) != notifications.KindWebPush
 	v := notifyDestinationView{
 		ID:           d.ID,
 		Name:         d.Name,
@@ -76,6 +77,7 @@ func notifyDestinationViewFrom(d *domain.Destination) notifyDestinationView {
 		PrivacyMax:   d.PrivacyMax,
 		EndpointHost: notifyEndpointHost(d.Endpoint),
 		Topic:        d.Topic,
+		ClientID:     d.ClientID,
 		Priority:     d.Priority,
 		TitleFormat:  d.TitleFormat,
 		ClickLink:    d.ClickLink,
@@ -435,7 +437,8 @@ func notifySanitizeErrorCode(raw string) string {
 	case "timeout", "network_error", "client_unavailable", "request_build_failed",
 		"canceled", "interrupted", "secret_unavailable", "secret_invalid", "link_unavailable",
 		"destination_removed", "destination_disabled", "destination_changed", "destination_invalid",
-		"notifications_disabled", "mailbox_removed", "canceled_by_owner", "delivery_failed":
+		"notifications_disabled", "mailbox_removed", "canceled_by_owner", "delivery_failed",
+		"vapid_unavailable", "subscription_invalid", "payload_invalid":
 		return s
 	}
 	return "delivery_failed"
@@ -571,6 +574,9 @@ func (s *Server) handleNotifyDestinationUpdate(ctx context.Context, in *notifyDe
 			return nil, err
 		}
 	}
+	if strings.TrimSpace(existing.Kind) == notifications.KindWebPush {
+		return s.updateNotifyWebPushDestination(ctx, core, existing, &in.Body)
+	}
 
 	dest := *existing
 	var fields []domain.FieldError
@@ -680,6 +686,9 @@ func (s *Server) handleNotifyDestinationSecret(ctx context.Context, in *notifyDe
 	dest, err := core.Store.Destinations().GetDestination(ctx, in.ID)
 	if err != nil {
 		return nil, MapError(err)
+	}
+	if strings.TrimSpace(dest.Kind) == notifications.KindWebPush {
+		return nil, ValidationError([]domain.FieldError{{Field: "secret", Message: "web push subscriptions are managed by the browser"}})
 	}
 	sec, fields := notifyPickSecretParts(in.Body.Token, in.Body.Secret, in.Body.Header, in.Body.Clear, dest.Kind, "clear")
 	if len(fields) > 0 {

@@ -269,6 +269,9 @@ func (e *Engine) preflight(ctx context.Context, job *domain.NotificationJob) (*p
 	secret, err := e.loadSecret(dest)
 	if err != nil {
 		pre.failureCategory = "secret_unavailable"
+		if err.Error() == "secret_invalid" {
+			pre.failureCategory = "secret_invalid"
+		}
 		return pre, nil
 	}
 	pre.secret = secret
@@ -427,6 +430,7 @@ func (e *Engine) deliverJob(ctx context.Context, jobID string) (DeliveryResult, 
 	dest := pre.dest
 	if e.publicBaseURL != nil && strings.TrimSpace(e.publicBaseURL()) != "" {
 		needLink := strings.TrimSpace(dest.Kind) == KindWebhook ||
+			strings.TrimSpace(dest.Kind) == KindWebPush ||
 			(strings.TrimSpace(dest.Kind) == KindNtfy && dest.ClickLink)
 		if needLink {
 			link, err := e.createLink(ctx, job, now)
@@ -440,9 +444,14 @@ func (e *Engine) deliverJob(ctx context.Context, jobID string) (DeliveryResult, 
 		}
 	}
 
-	outcome := e.doHTTP(ctx, dest.Kind, func(attemptCtx context.Context) (*http.Request, error) {
-		return buildDeliveryRequest(attemptCtx, dest, pre.secret, job.EventID, "new_mail", pre.frozen.ReceivedAt, pre.fields, deepURL, false)
-	})
+	var outcome httpOutcome
+	if strings.TrimSpace(dest.Kind) == KindWebPush {
+		outcome = e.sendWebPush(ctx, dest, pre.secret, job.EventID, "new_mail", pre.frozen.ReceivedAt, pre.fields, deepURL, false)
+	} else {
+		outcome = e.doHTTP(ctx, dest.Kind, func(attemptCtx context.Context) (*http.Request, error) {
+			return buildDeliveryRequest(attemptCtx, dest, pre.secret, job.EventID, "new_mail", pre.frozen.ReceivedAt, pre.fields, deepURL, false)
+		})
+	}
 	if outcome.interrupted {
 		// The process or request context was canceled; return the job to pending
 		// without charging a retry delay so recovery is immediate next start.

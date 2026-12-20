@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	webpush "github.com/SherClockHolmes/webpush-go"
+
 	"mail/internal/domain"
 	"mail/internal/settings"
 )
@@ -545,6 +547,10 @@ func newTestEnv(t *testing.T, clientFor func(service string, timeout time.Durati
 		clientFor = func(service string, timeout time.Duration) *http.Client { return http.DefaultClient }
 	}
 	env.client = clientFor
+	vapidPrivate, vapidPublic, keyErr := webpush.GenerateVAPIDKeys()
+	if keyErr != nil {
+		t.Fatalf("GenerateVAPIDKeys: %v", keyErr)
+	}
 	eng, err := New(Options{
 		Store:    env.store,
 		Settings: env.settings,
@@ -560,6 +566,7 @@ func newTestEnv(t *testing.T, clientFor func(service string, timeout time.Durati
 		Clock:            env.clock.Now,
 		Jitter:           func(d time.Duration) time.Duration { return d },
 		PublicBaseURL:    func() string { return env.baseURL },
+		VAPIDKeys:        func(context.Context) (string, string, error) { return vapidPrivate, vapidPublic, nil },
 		Paused:           func() bool { return env.paused },
 	})
 	if err != nil {

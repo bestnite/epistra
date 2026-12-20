@@ -289,6 +289,11 @@ func (r *Runtime) assembleCore(profile *bootstrap.Profile, st domain.Store, ciph
 		DraftCreator:   composeSvc,
 		OneClickPoster: poster,
 	})
+	vapid := notifications.NewVAPIDKeyManager(
+		st.Meta(),
+		func(plaintext []byte, aad string) (string, error) { return cipher.Seal(plaintext, aad) },
+		func(ciphertext, aad string) ([]byte, error) { return cipher.Open(ciphertext, aad) },
+	)
 	notifyEngine, err := notifications.New(notifications.Options{
 		Store:    st,
 		Settings: set,
@@ -304,6 +309,7 @@ func (r *Runtime) assembleCore(profile *bootstrap.Profile, st domain.Store, ciph
 		},
 		ValidateEndpoint: r.validateNotificationEndpoint,
 		PublicBaseURL:    r.publicBaseURL,
+		VAPIDKeys:        vapid.Keys,
 		Paused:           r.Paused,
 	})
 	if err != nil {
@@ -583,7 +589,7 @@ func (r *Runtime) publicBaseURL() string {
 // validateNotificationEndpoint enforces HTTPS (or HTTP only for an exact
 // private allowlist entry) and applies the live outbound policy.
 func (r *Runtime) validateNotificationEndpoint(ctx context.Context, service, endpoint string) error {
-	if service != notifications.KindNtfy && service != notifications.KindWebhook {
+	if service != notifications.KindNtfy && service != notifications.KindWebhook && service != notifications.KindWebPush {
 		return errors.New("unsupported notification service")
 	}
 	u, err := url.Parse(strings.TrimSpace(endpoint))
@@ -608,6 +614,9 @@ func (r *Runtime) validateNotificationEndpoint(ctx context.Context, service, end
 		port = n
 	}
 	host := u.Hostname()
+	if service == notifications.KindWebPush && scheme != "https" {
+		return errors.New("web push endpoints must use HTTPS")
+	}
 	if scheme == "http" && !r.allowlistAllows(service, host, port) {
 		return errors.New("http endpoints require an exact private allowlist entry")
 	}

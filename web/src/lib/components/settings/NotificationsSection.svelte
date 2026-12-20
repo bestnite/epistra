@@ -17,8 +17,23 @@
   import ErrorSummary, { type SummaryError } from '$lib/components/ui/ErrorSummary.svelte';
   import Banner from '$lib/components/ui/Banner.svelte';
   import {
+    browserClientId,
+    cleanupBrowserPushForDeletedDestination,
+    disableForegroundNotifications,
+    disableWebPush,
+    enableForegroundNotifications,
+    enableWebPush,
+    foregroundNotificationsActive,
+    notificationPermission,
+    pushActiveHere,
+    pushSupportedHere,
+    showTestBrowserNotification,
+    syncBrowserPushState,
+    type NotificationPermissionState
+  } from '$lib/browser-notifications';
+  import {
     Plus, Send, Pencil, Trash2, KeyRound, Bell, Webhook, Radio, CheckCircle2, CircleAlert,
-    LoaderCircle, BellRing, RefreshCw, ShieldOff
+    LoaderCircle, BellRing, RefreshCw, ShieldOff, Smartphone
   } from '@lucide/svelte';
 
   let {
@@ -49,6 +64,13 @@
   let deleteTarget = $state<Destination | null>(null);
   let deleteOpen = $state(false);
   let deleting = $state(false);
+  let permission = $state<NotificationPermissionState>('unsupported');
+  let foregroundOn = $state(false);
+  let pushOn = $state(false);
+  let pushSupported = $state(false);
+  let browserBusy = $state('');
+  let browserError = $state('');
+  let browserNotice = $state('');
 
   let dialogOpen = $state(false);
   let editingId = $state('');
@@ -58,7 +80,7 @@
   let clearSecret = $state(false);
   let form = $state({
     name: '',
-    kind: 'ntfy' as 'ntfy' | 'webhook',
+    kind: 'ntfy' as 'ntfy' | 'webhook' | 'webpush',
     enabled: false,
     privacyMax: 'generic',
     endpoint: '',
@@ -105,6 +127,8 @@
     try {
       const res = await api.notifications.destinations();
       destinations = res.destinations || [];
+      await syncBrowserPushState(destinations);
+      refreshBrowserState();
     } catch (err) {
       loadError = localizeError(err);
     } finally {
@@ -116,6 +140,74 @@
     void loadDestinations(true);
     void api.status().then((s) => { status = s; }).catch(() => {});
   });
+
+  function refreshBrowserState() {
+    permission = notificationPermission();
+    foregroundOn = foregroundNotificationsActive();
+    pushSupported = pushSupportedHere();
+    pushOn = pushSupported && pushActiveHere();
+  }
+
+  async function toggleForeground(enabled: boolean) {
+    browserError = '';
+    browserNotice = '';
+    if (!enabled) {
+      disableForegroundNotifications();
+      refreshBrowserState();
+      return;
+    }
+    browserBusy = 'foreground';
+    try {
+      const res = await enableForegroundNotifications();
+      refreshBrowserState();
+      if (res === 'denied') browserError = t('settings.notifications.browserPermissionDenied');
+      else if (res === 'unsupported') browserError = t('settings.notifications.browserUnsupported');
+      else if (res === 'failed') browserError = t('settings.notifications.browserForegroundFailed');
+      else browserNotice = t('settings.notifications.browserForegroundSaved');
+    } finally {
+      refreshBrowserState();
+      browserBusy = '';
+    }
+  }
+
+  async function togglePush(enabled: boolean) {
+    browserError = '';
+    browserNotice = '';
+    browserBusy = 'push';
+    try {
+      if (!enabled) {
+        const mine = destinations.find((d) => d.kind === 'webpush' && d.clientId === browserClientId());
+        await disableWebPush(mine);
+        browserNotice = t('settings.notifications.browserPushDisabled');
+      } else {
+        const res = await enableWebPush();
+        if (res.ok) {
+          browserNotice = t('settings.notifications.browserPushSaved');
+        } else if (res.error === 'denied') {
+          browserError = t('settings.notifications.browserPermissionDenied');
+        } else if (res.error === 'unsupported') {
+          browserError = t('settings.notifications.browserPushUnsupported');
+        } else {
+          browserError = t('settings.notifications.browserPushFailed', { reason: localizeError(res.detail || res.error || 'unknown') });
+        }
+      }
+      await loadDestinations(false);
+      refreshBrowserState();
+    } catch (err) {
+      browserError = localizeError(err);
+    } finally {
+      browserBusy = '';
+      refreshBrowserState();
+    }
+  }
+
+  async function testForeground() {
+    browserError = '';
+    browserNotice = '';
+    const ok = await showTestBrowserNotification();
+    if (ok) browserNotice = t('settings.notifications.browserTestSent');
+    else browserError = t('settings.notifications.browserPermissionDenied');
+  }
 
   const privacyOptions = $derived([
     { value: 'generic', label: t('option.generic') },
@@ -145,7 +237,9 @@
   }
 
   function kindIcon(kind: string) {
-    return kind === 'ntfy' ? Radio : Webhook;
+    if (kind === 'ntfy') return Radio;
+    if (kind === 'webpush') return Smartphone;
+    return Webhook;
   }
 
   function openCreate() {
@@ -161,7 +255,7 @@
     editingId = d.id;
     form = {
       name: d.name || '',
-      kind: d.kind === 'webhook' ? 'webhook' : 'ntfy',
+      kind: d.kind === 'webpush' ? 'webpush' : d.kind === 'webhook' ? 'webhook' : 'ntfy',
       enabled: Boolean(d.enabled),
       privacyMax: d.privacyMax || 'generic',
       endpoint: '',
@@ -183,7 +277,7 @@
     const errs: Record<string, string> = {};
     if (!form.name.trim()) errs.name = t('settings.notifications.nameRequired');
     if (form.kind === 'ntfy' && !form.topic.trim()) errs.topic = t('settings.notifications.topicRequired');
-    if (!editingId && !form.endpoint.trim()) errs.endpoint = t('settings.notifications.endpointRequired');
+    if (form.kind !== 'webpush' && !editingId && !form.endpoint.trim()) errs.endpoint = t('settings.notifications.endpointRequired');
     return errs;
   }
 
@@ -195,6 +289,19 @@
     if (Object.keys(errs).length) return;
     saving = true;
     try {
+      if (editingId && form.kind === 'webpush') {
+        await api.notifications.updateDestination(editingId, {
+          name: form.name.trim(),
+          kind: 'webpush',
+          enabled: form.enabled,
+          privacyMax: form.privacyMax,
+          titleFormat: form.titleFormat.trim()
+        });
+        dialogOpen = false;
+        await loadDestinations(false);
+        app.toast({ title: t('settings.notifications.saved'), variant: 'success' });
+        return;
+      }
       const base = {
         name: form.name.trim(),
         kind: form.kind,
@@ -281,7 +388,11 @@
     if (!d || deleting) return;
     deleting = true;
     try {
+      const removed = deleteTarget;
       await api.notifications.deleteDestination(d.id);
+      if (removed && removed.kind === 'webpush' && removed.clientId === browserClientId()) {
+        await cleanupBrowserPushForDeletedDestination(removed);
+      }
       deleteOpen = false;
       deleteTarget = null;
       await loadDestinations(false);
@@ -362,6 +473,67 @@
 
   <section class="settings-card">
     <div class="card-head">
+      <h2 class="card-title">{t('settings.notifications.browserTitle')}</h2>
+    </div>
+    <div class="flex flex-col gap-4 p-4">
+      <p class="text-xs text-muted-foreground">{t('settings.notifications.browserIntro')}</p>
+      {#if browserError}<Banner variant="destructive">{browserError}</Banner>{/if}
+      {#if browserNotice}<Banner variant="success">{browserNotice}</Banner>{/if}
+
+      <div class="flex flex-wrap items-start justify-between gap-3">
+        <div class="min-w-0 flex-1">
+          <h3 class="flex items-center gap-1.5 text-sm font-semibold">
+            <BellRing class="size-3.5" aria-hidden="true" />
+            {t('settings.notifications.browserForegroundTitle')}
+          </h3>
+          <p class="mt-1 text-xs text-muted-foreground">{t('settings.notifications.browserForegroundHint')}</p>
+          {#if permission === 'denied'}
+            <p class="mt-1 text-xs text-destructive">{t('settings.notifications.browserPermissionDenied')}</p>
+          {:else if permission === 'unsupported'}
+            <p class="mt-1 text-xs text-muted-foreground">{t('settings.notifications.browserUnsupported')}</p>
+          {:else if foregroundOn && pushOn}
+            <p class="mt-1 text-xs text-muted-foreground">{t('settings.notifications.browserForegroundBlockedByPush')}</p>
+          {/if}
+        </div>
+        <div class="flex items-center gap-2">
+          <Switch
+            checked={foregroundOn}
+            disabled={browserBusy === 'foreground' || permission === 'unsupported'}
+            ariaLabel={t('settings.notifications.browserForegroundTitle')}
+            onCheckedChange={(v) => { void toggleForeground(v); }}
+          />
+          <Button variant="outline" size="sm" disabled={!foregroundOn} onclick={() => { void testForeground(); }}>
+            {t('settings.notifications.browserTest')}
+          </Button>
+        </div>
+      </div>
+
+      <div class="flex flex-wrap items-start justify-between gap-3 border-t border-border pt-4">
+        <div class="min-w-0 flex-1">
+          <h3 class="flex items-center gap-1.5 text-sm font-semibold">
+            <Smartphone class="size-3.5" aria-hidden="true" />
+            {t('settings.notifications.browserPushTitle')}
+          </h3>
+          <p class="mt-1 text-xs text-muted-foreground">{t('settings.notifications.browserPushHint')}</p>
+          {#if !pushSupported}
+            <p class="mt-1 text-xs text-muted-foreground">{t('settings.notifications.browserPushUnsupported')}</p>
+          {/if}
+        </div>
+        <Button
+          variant={pushOn ? 'outline' : 'primary'}
+          size="sm"
+          disabled={!pushSupported || browserBusy === 'push'}
+          loading={browserBusy === 'push'}
+          onclick={() => { void togglePush(!pushOn); }}
+        >
+          {pushOn ? t('settings.notifications.browserPushDisable') : t('settings.notifications.browserPushEnable')}
+        </Button>
+      </div>
+    </div>
+  </section>
+
+  <section class="settings-card">
+    <div class="card-head">
       <h2 class="card-title">{t('settings.notifications.destinationsTitle')}</h2>
       <div class="flex items-center gap-1.5">
         <IconButton label={t('common.refresh')} size="sm" disabled={loading} onclick={() => loadDestinations(false)}>
@@ -396,13 +568,15 @@
               <span class="dest-meta">
                 {#if d.kind === 'ntfy'}
                   {d.endpointHost || 'ntfy.sh'} · {d.topic || '—'}
+                {:else if d.kind === 'webpush'}
+                  {t('settings.notifications.kindWebPush')} · {d.endpointHost || '—'}
                 {:else}
                   {d.endpointHost || '—'}
                 {/if}
               </span>
             </div>
             <div class="dest-actions">
-              {#if d.hasToken || d.hasSecret}
+              {#if d.kind !== 'webpush' && (d.hasToken || d.hasSecret)}
                 <span class="inline-flex text-muted-foreground" title={t('settings.notifications.secretConfigured')} aria-label={t('settings.notifications.secretConfigured')} role="img">
                   <KeyRound class="size-3.5" aria-hidden="true" />
                 </span>
@@ -419,7 +593,7 @@
               <IconButton label={t('common.edit')} size="sm" onclick={() => openEdit(d)}>
                 <Pencil class="size-3.5" aria-hidden="true" />
               </IconButton>
-              {#if d.hasToken || d.hasSecret}
+              {#if d.kind !== 'webpush' && (d.hasToken || d.hasSecret)}
                 <IconButton label={t('settings.notifications.secretRevoke')} size="sm" onclick={() => { revokeTarget = d; revokeOpen = true; }}>
                   <KeyRound class="size-3.5" aria-hidden="true" />
                 </IconButton>
@@ -485,10 +659,20 @@
         <span class="label-text">{t('settings.notifications.name')}</span>
         <Input id="field-name" bind:value={form.name} invalid={Boolean(fieldErrors.name)} aria-label={t('settings.notifications.name')} />
       </label>
-      <label class="flex flex-col gap-1">
-        <span class="label-text">{t('settings.notifications.kind')}</span>
-        <Select value={form.kind} options={kindOptions} ariaLabel={t('settings.notifications.kind')} onValueChange={(v) => { form.kind = v === 'webhook' ? 'webhook' : 'ntfy'; fieldErrors = {}; }} />
-      </label>
+      {#if form.kind === 'webpush'}
+        <div class="flex flex-col gap-1">
+          <span class="label-text">{t('settings.notifications.kind')}</span>
+          <div class="flex h-[var(--control-h)] items-center gap-1.5 text-sm">
+            <Smartphone class="size-3.5 text-muted-foreground" aria-hidden="true" />
+            {t('settings.notifications.kindWebPush')}
+          </div>
+        </div>
+      {:else}
+        <label class="flex flex-col gap-1">
+          <span class="label-text">{t('settings.notifications.kind')}</span>
+          <Select value={form.kind} options={kindOptions} ariaLabel={t('settings.notifications.kind')} onValueChange={(v) => { form.kind = v === 'webhook' ? 'webhook' : 'ntfy'; fieldErrors = {}; }} />
+        </label>
+      {/if}
       <div class="flex flex-col gap-1">
         <div class="flex items-center gap-1">
           <label class="label-text" for="field-privacy-max">{t('settings.notifications.privacyMax')}</label>
@@ -505,7 +689,11 @@
       </div>
     </div>
 
-    {#if form.kind === 'ntfy'}
+    {#if form.kind === 'webpush'}
+      <p class="rounded-[var(--radius-sm)] border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
+        {t('settings.notifications.webPushManagedHint')}
+      </p>
+    {:else if form.kind === 'ntfy'}
       <div class="grid gap-3 sm:grid-cols-2">
         <label class="flex flex-col gap-1">
           <span class="flex items-center gap-1">
@@ -564,10 +752,12 @@
         </span>
         <Input bind:value={form.titleFormat} placeholder={"{sender} · {subject}"} aria-label={t('settings.notifications.titleFormat')} />
       </label>
-      <label class="flex items-center gap-2 self-end pb-1 text-xs">
-        <Checkbox checked={form.clickLink} onCheckedChange={(v) => { form.clickLink = v; }} ariaLabel={t('settings.notifications.clickLink')} />
-        <span>{t('settings.notifications.clickLink')}</span>
-      </label>
+      {#if form.kind !== 'webpush'}
+        <label class="flex items-center gap-2 self-end pb-1 text-xs">
+          <Checkbox checked={form.clickLink} onCheckedChange={(v) => { form.clickLink = v; }} ariaLabel={t('settings.notifications.clickLink')} />
+          <span>{t('settings.notifications.clickLink')}</span>
+        </label>
+      {/if}
     </div>
     {#if form.kind === 'ntfy' && editingDest?.hasToken}
       <label class="flex items-center gap-2 text-xs"><Checkbox checked={clearSecret} onCheckedChange={(v) => { clearSecret = v; }} ariaLabel={t('settings.notifications.secretRevoke')} /><span>{t('settings.notifications.secretRevoke')}</span></label>

@@ -1199,6 +1199,34 @@ async function handleApi(req, res, url) {
   }
 
   // Notifications
+  if (p === '/api/notifications/webpush/key' && method === 'GET') {
+    return send(res, 200, { publicKey: 'BGsX0fLhLEJH-Lzm5WOkQPJ3A32BLeszoPShOUXYmMKWT-NC4v4af5uO5-tKfA-eFivOM1drMV7Oy7ZAaDe_UfU' });
+  }
+  if (p === '/api/notifications/webpush/subscribe' && method === 'POST') {
+    if (!jsonBody.clientId || !jsonBody.endpoint || !jsonBody.keys?.p256dh || !jsonBody.keys?.auth) {
+      return sendError(res, 422, 'validation_failed', 'Invalid subscription', { errors: [{ field: 'keys', message: 'push subscription keys are invalid' }] });
+    }
+    let host = '';
+    try { host = new URL(jsonBody.endpoint).host; } catch { /* keep empty */ }
+    let d = state.destinations.find((x) => x.kind === 'webpush' && x.clientId === jsonBody.clientId)
+      || state.destinations.find((x) => x.kind === 'webpush' && x.endpoint === jsonBody.endpoint);
+    if (d) {
+      Object.assign(d, {
+        name: jsonBody.name || d.name, endpoint: jsonBody.endpoint, endpointHost: host,
+        clientId: jsonBody.clientId, enabled: jsonBody.enabled !== undefined ? Boolean(jsonBody.enabled) : true,
+        privacyMax: jsonBody.privacyMax || d.privacyMax, titleFormat: jsonBody.titleFormat ?? d.titleFormat
+      });
+    } else {
+      d = {
+        id: uid('dest'), name: jsonBody.name || 'Web Push', kind: 'webpush',
+        enabled: jsonBody.enabled !== undefined ? Boolean(jsonBody.enabled) : true,
+        privacyMax: jsonBody.privacyMax || 'generic', clientId: jsonBody.clientId,
+        endpoint: jsonBody.endpoint, endpointHost: host, titleFormat: jsonBody.titleFormat || ''
+      };
+      state.destinations.push(d);
+    }
+    return send(res, 200, publicDest(d));
+  }
   if (p === '/api/notifications/destinations' && method === 'GET') return send(res, 200, { destinations: state.destinations.map(publicDest) });
   if (p === '/api/notifications/destinations' && method === 'POST') {
     if (!jsonBody.name) return sendError(res, 422, 'validation_failed', 'Name required', { errors: [{ field: 'name', message: 'name is required' }] });
@@ -1445,6 +1473,7 @@ function unresolvedDestinationsFor(doc, destMap) {
 const MIME = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
   '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon',
+  '.webmanifest': 'application/manifest+json',
   '.woff2': 'font/woff2', '.woff': 'font/woff', '.txt': 'text/plain; charset=utf-8'
 };
 

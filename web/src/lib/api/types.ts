@@ -522,6 +522,7 @@ export interface Destination {
   enabled: boolean;
   privacyMax: 'generic' | 'mailbox' | 'sender' | 'subject' | string;
   topic?: string;
+  clientId?: string;
   priority?: number;
   titleFormat?: string;
   clickLink?: boolean;
@@ -545,6 +546,16 @@ export interface DestinationInput {
   clickLink?: boolean;
   secret?: string;
   header?: string;
+}
+
+export interface WebPushSubscribeInput {
+  clientId: string;
+  name?: string;
+  endpoint: string;
+  keys: { p256dh: string; auth: string };
+  enabled?: boolean;
+  privacyMax?: string;
+  titleFormat?: string;
 }
 
 export interface Rule {

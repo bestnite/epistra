@@ -18,7 +18,7 @@
 
 Everything below is a proposed way to deliver that scope. Defaults other than the five-minute interval are starting values, not fixed requirements.
 
-**Out of scope:** multi-user administration, shared/delegated mailboxes, contacts or calendar sync, additional provider types, permanent deletion, automatic mail-moving rules, offline replicas, native clients and provider push subscriptions. [Gofer](https://github.com/cristianadrielbraun/gofer/tree/HEAD/internal/mail) is a reference for separating mail providers, not a code dependency or a feature checklist.
+**Out of scope:** multi-user administration, shared/delegated mailboxes, contacts or calendar sync, additional provider types, permanent deletion, automatic mail-moving rules, offline replicas, native clients and provider push subscriptions (Gmail `users.watch` / Graph change notifications). Browser Web Push is an owner-configured notification destination, not a provider push subscription; page-open browser notifications use the existing polling cadence. [Gofer](https://github.com/cristianadrielbraun/gofer/tree/HEAD/internal/mail) is a reference for separating mail providers, not a code dependency or a feature checklist.
 
 ## 2. What the owner can do
 

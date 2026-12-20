@@ -101,7 +101,11 @@ func (s *Server) serveAsset(w http.ResponseWriter, r *http.Request, rel string, 
 	if ct := contentTypeFor(rel); ct != "" {
 		h.Set("Content-Type", ct)
 	}
-	if strings.HasPrefix(rel, "assets/") {
+	if rel == "sw.js" {
+		// The service worker script must revalidate so a rebuilt worker can
+		// replace the installed one without a stale browser cache.
+		h.Set("Cache-Control", "no-cache, must-revalidate")
+	} else if strings.HasPrefix(rel, "assets/") {
 		// Vite build outputs content-hashed filenames under assets/.
 		h.Set("Cache-Control", "public, max-age=31536000, immutable")
 	} else {

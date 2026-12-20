@@ -198,6 +198,12 @@ func (r *Runtime) RotateMasterKey(ctx context.Context, mode, importedKey string)
 		savedOldOAuth map[string]string
 	)
 	txErr := st.InTx(ctx, func(tx domain.Store) error {
+		if err := notifications.RotateVAPIDKey(ctx, tx.Meta(),
+			func(ciphertext, aad string) ([]byte, error) { return oldCipher.Open(ciphertext, aad) },
+			func(plaintext []byte, aad string) (string, error) { return newCipher.Seal(plaintext, aad) },
+		); err != nil {
+			return fmt.Errorf("app: master key rotation failed: %w", err)
+		}
 		for _, cu := range credUpdates {
 			if err := tx.Mailboxes().PutCredential(ctx, cu.cred); err != nil {
 				return err

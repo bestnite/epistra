@@ -244,15 +244,18 @@ type SendRecipientOutcome struct {
 }
 
 // Destination is a notification target configured by the owner. Secret fields
-// live in SecretCiphertext and are write-only through the API.
+// live in SecretCiphertext and are write-only through the API. Web Push
+// destinations also keep the browser-generated endpoint in Endpoint and a
+// stable ClientID identifying one browser installation.
 type Destination struct {
 	ID               string    `json:"id"`
 	Name             string    `json:"name"`
-	Kind             string    `json:"kind"` // "ntfy" or "webhook"
+	Kind             string    `json:"kind"` // "ntfy", "webhook" or "webpush"
 	Enabled          bool      `json:"enabled"`
 	PrivacyMax       string    `json:"privacyMax"` // "generic", "mailbox", "sender", "subject"
 	Endpoint         string    `json:"endpoint,omitempty"`
 	Topic            string    `json:"topic,omitempty"`
+	ClientID         string    `json:"clientId,omitempty"` // browser installation id for webpush
 	Priority         int       `json:"priority,omitempty"`
 	TitleFormat      string    `json:"titleFormat,omitempty"`
 	ClickLink        bool      `json:"clickLink,omitempty"`
@@ -268,6 +271,8 @@ type Destination struct {
 type DestinationSecret struct {
 	Token  string `json:"token,omitempty"`  // ntfy access token / webhook bearer secret
 	Header string `json:"header,omitempty"` // optional bearer header name
+	P256DH string `json:"p256dh,omitempty"` // webpush subscription public key (base64url)
+	Auth   string `json:"auth,omitempty"`   // webpush subscription auth secret (base64url)
 }
 
 // Rule is an ordered, enabled-by-default notification routing rule. Empty

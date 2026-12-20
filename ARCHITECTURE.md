@@ -516,7 +516,7 @@ restart or launch overlapping runs.
 
 ## 5. Database tables (behavioral requirements)
 
-- `meta(key, value)` — installation_id, schema_version.
+- `meta(key, value)` — installation_id, schema_version, webpush_vapid_key (sealed VAPID private key + public key).
 - `schema_migrations(version, applied_at)`.
 - `mailboxes` (id PK, name, provider, email, provider_account_id, display_name,
   sort_order, config_json, state, status_message, last_error, created_at, updated_at).
@@ -714,6 +714,8 @@ opaque notification token and redirect to a validated local SPA route
 - `GET /api/notifications/destinations` → `{destinations:[DestinationView]}` (no secret values and no full endpoint URL; `hasToken/hasSecret`, endpoint host, topic).
 - `POST /api/notifications/destinations` `{name, kind, enabled, privacyMax, endpoint?, topic?, token?, priority?, titleFormat?, clickLink?, secret?, header?}` (fresh auth if secret/token present) → validates target policy, encrypts secrets, returns DestinationView.
 - `PUT /api/notifications/destinations/{id}` non-secret fields; `POST /api/notifications/destinations/{id}/secret` `{token?, secret?, header?, clear?:bool}` (fresh auth) rotates/revokes write-only secrets; `DELETE /api/notifications/destinations/{id}` disables/cancels queued jobs and removes destination.
+- `GET /api/notifications/webpush/key` → `{publicKey}` (installation VAPID public key; key pair created sealed in meta on first use).
+- `POST /api/notifications/webpush/subscribe` `{clientId, name?, endpoint, keys:{p256dh, auth}, enabled?, privacyMax?, titleFormat?}` → validates the subscription keys, HTTPS public push endpoint and destination policy; creates or refreshes one `webpush` destination identified by `clientId` (matched by client id, then identical endpoint), seals `p256dh`/`auth`, returns DestinationView with `clientId` and `endpointHost` only. Generic destination create/update/secret routes reject webpush subscription fields; generic update may rename, toggle, and adjust privacy cap/title format.
 - `POST /api/notifications/destinations/{id}/test` → explicit synthetic test delivery (not a mail event, no job); `{ok, status?, error?}` sanitized.
 - `GET /api/notifications/rules` → `{rules:[Rule]}`.
 - `POST /api/notifications/rules` / `PUT /api/notifications/rules/{id}` `{enabled, mailboxId?, matchFromAddresses?, matchFromDomains?, matchListIds?, matchSubjectContains?, action, destinationIds?}` → validate addresses/domains (no display names/public suffixes), list IDs exact, notify needs ≥1 existing destination and mute must not carry destinations.
@@ -799,7 +801,14 @@ opaque notification token and redirect to a validated local SPA route
   notifications disabled for mailbox/global, destination disabled/removed, endpoint
   or topic changed, etc.; intersect saved allowed fields with current permissions (a
   more permissive edit never reveals more on retry); failure on one channel never
-  replays another or blocks sync. Worker honors pause. Dry-run preview never queues.
+  replays another or blocks sync. Web Push destinations encrypt a privacy-filtered
+  JSON payload (`title`, `body`, `url`, `tag`) per RFC 8291 with the browser
+  subscription keys and sign requests with the installation VAPID key; `p256dh`
+  and `auth` are sealed in the destination secret; the push endpoint is the
+  destination endpoint and is validated as public HTTPS (outbound policy service
+  `webpush`). Push service 404/410 is a permanent failure; 429/5xx follow the
+  shared retry/Retry-After path; opaque deep links and test sends work like other
+  channels. Worker honors pause. Dry-run preview never queues.
 - **compose**: optimistic drafts, autosave, duplicate/conflict, conversion preview,
   uploads validation (raster inline limits; ordinary attachments; ownership;
   orphan GC grace; never purge uploads referenced by saved draft/signature/attempt),
@@ -1011,7 +1020,9 @@ This is getting long; let's continue but avoid overanalyzing inside doc. Worker 
     shortcuts, Composition (mode, quoting, autosave, signature editor with Tiptap),
     Identity & folders (per mailbox name/order/display name/folder mapping/SMTP
     policy), Notifications (destination CRUD write-only secrets, test send, privacy
-    max, ntfy click link warning, webhook secret), Routing (ordered rules, add/edit/
+    max, ntfy click link warning, webhook secret, browser notifications card for
+    page-open Notification API alerts and Web Push per-browser enable/disable/test),
+    Routing (ordered rules, add/edit/
     enable, preview/dry-run before enable showing deciding rule, skipped targets,
     redacted payload, higher-priority override, undo mute), Resource limits,
     Security (password change, session lifetime, sessions list/revoke, fresh-auth
@@ -1040,7 +1051,14 @@ This is getting long; let's continue but avoid overanalyzing inside doc. Worker 
   - Auth helpers: session checks, CSRF header on mutations, auto reauth modal when
     API returns 403 requiring fresh auth, session expiry redirect to login with
     safe next handling. Notification deep links `/open/{token}` handled by SPA
-    routing after server redirect.
+    routing after server redirect. Service worker `/sw.js` (served no-cache) shows
+    Web Push notifications and routes clicks to same-origin Mail URLs; the web app
+    manifest and icons make the site installable, as required for iOS Web Push.
+    While any authenticated Mail page is open, an opt-in foreground watcher polls
+    the unified Inbox, applies the effective notification enable switch, catch-up
+    age and disclosure level per mailbox, and shows Notification API system
+    notifications via the service worker; it skips alerts when Web Push is active
+    in this browser to avoid duplicates.
 
 ## 9. Tests and verification
 

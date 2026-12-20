@@ -279,8 +279,24 @@ func validateDestinationConfig(d *domain.Destination, allowHTTP bool) error {
 		if d.Priority < 0 || d.Priority > 5 {
 			add("priority", "priority must be between 1 and 5")
 		}
+	case KindWebPush:
+		if err := validateEndpointURL(d.Endpoint, !allowHTTP, true); err != nil {
+			add("endpoint", err.Error())
+		}
+		if d.TitleFormat != "" {
+			if err := ValidateTitleFormat(d.TitleFormat); err != nil {
+				var ve *domain.ValidationError
+				if errors.As(err, &ve) {
+					for _, f := range ve.Fields {
+						add("titleFormat", f.Message)
+					}
+				} else {
+					add("titleFormat", "invalid title format")
+				}
+			}
+		}
 	default:
-		add("kind", "kind must be ntfy or webhook")
+		add("kind", "kind must be ntfy, webhook or webpush")
 	}
 	if d.PrivacyMax != "" && privacyRank(d.PrivacyMax) < 0 {
 		add("privacyMax", "privacyMax must be generic, mailbox, sender or subject")

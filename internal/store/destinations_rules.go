@@ -10,13 +10,13 @@ import (
 type destinationRepo struct{ s *Store }
 
 const destinationCols = `id, name, kind, enabled, privacy_max, endpoint, topic,
-	priority, title_format, click_link, secret_ciphertext, fingerprint, created_at, updated_at`
+	client_id, priority, title_format, click_link, secret_ciphertext, fingerprint, created_at, updated_at`
 
 func scanDestination(row rowScanner) (*domain.Destination, error) {
 	var d domain.Destination
 	var enabled, clickLink, priority, createdAt, updatedAt int64
 	err := row.Scan(&d.ID, &d.Name, &d.Kind, &enabled, &d.PrivacyMax, &d.Endpoint,
-		&d.Topic, &priority, &d.TitleFormat, &clickLink, &d.SecretCiphertext,
+		&d.Topic, &d.ClientID, &priority, &d.TitleFormat, &clickLink, &d.SecretCiphertext,
 		&d.Fingerprint, &createdAt, &updatedAt)
 	if err != nil {
 		return nil, mapNotFound(err)
@@ -38,11 +38,11 @@ func (r *destinationRepo) CreateDestination(ctx context.Context, d *domain.Desti
 		return errInvalid("nil destination")
 	}
 	_, err := r.s.exec(ctx, `INSERT INTO destinations (
-		id, name, kind, enabled, privacy_max, endpoint, topic, priority,
+		id, name, kind, enabled, privacy_max, endpoint, topic, client_id, priority,
 		title_format, click_link, secret_ciphertext, fingerprint, created_at, updated_at
-	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		d.ID, d.Name, d.Kind, boolInt(d.Enabled), d.PrivacyMax, d.Endpoint,
-		d.Topic, d.Priority, d.TitleFormat, boolInt(d.ClickLink),
+		d.Topic, d.ClientID, d.Priority, d.TitleFormat, boolInt(d.ClickLink),
 		d.SecretCiphertext, d.Fingerprint, ms(d.CreatedAt), ms(d.UpdatedAt))
 	return mapWriteError("create destination", err)
 }
@@ -53,11 +53,11 @@ func (r *destinationRepo) UpdateDestination(ctx context.Context, d *domain.Desti
 	}
 	res, err := r.s.exec(ctx, `UPDATE destinations SET
 		name = ?, kind = ?, enabled = ?, privacy_max = ?, endpoint = ?, topic = ?,
-		priority = ?, title_format = ?, click_link = ?, secret_ciphertext = ?,
-		fingerprint = ?, updated_at = ?
+		client_id = ?, priority = ?, title_format = ?, click_link = ?,
+		secret_ciphertext = ?, fingerprint = ?, updated_at = ?
 		WHERE id = ?`,
 		d.Name, d.Kind, boolInt(d.Enabled), d.PrivacyMax, d.Endpoint, d.Topic,
-		d.Priority, d.TitleFormat, boolInt(d.ClickLink), d.SecretCiphertext,
+		d.ClientID, d.Priority, d.TitleFormat, boolInt(d.ClickLink), d.SecretCiphertext,
 		d.Fingerprint, ms(d.UpdatedAt), d.ID)
 	if err != nil {
 		return mapWriteError("update destination", err)

@@ -21,6 +21,7 @@ import (
 const (
 	KindNtfy    = "ntfy"
 	KindWebhook = "webhook"
+	KindWebPush = "webpush"
 )
 
 // NoticeNtfyTopicNotAccessControl is the metadata notice key for ntfy
@@ -83,6 +84,9 @@ type Options struct {
 	// PublicBaseURL returns the installation's public base URL used to build
 	// opaque notification deep links. Empty disables links.
 	PublicBaseURL func() string
+	// VAPIDKeys returns the installation Web Push VAPID key pair (base64url
+	// raw private and public keys). A nil callback disables Web Push.
+	VAPIDKeys func(ctx context.Context) (privateKey, publicKey string, err error)
 	// Paused gates background delivery; explicit test and replay actions are
 	// allowed while paused.
 	Paused       func() bool
@@ -101,6 +105,7 @@ type Engine struct {
 	clock            func() time.Time
 	jitter           func(time.Duration) time.Duration
 	publicBaseURL    func() string
+	vapidKeys        func(context.Context) (string, string, error)
 	paused           func() bool
 	pollInterval     time.Duration
 	deliverMu        chan struct{}
@@ -127,6 +132,7 @@ func New(opts Options) (*Engine, error) {
 		clock:            opts.Clock,
 		jitter:           opts.Jitter,
 		publicBaseURL:    opts.PublicBaseURL,
+		vapidKeys:        opts.VAPIDKeys,
 		paused:           opts.Paused,
 		pollInterval:     opts.PollInterval,
 		deliverMu:        make(chan struct{}, 1),
@@ -222,6 +228,14 @@ func (e *Engine) loadSecret(dest *domain.Destination) (*domain.DestinationSecret
 	}
 	if sec.Header != "" && !validHeaderName(sec.Header) {
 		return nil, errors.New("secret_invalid")
+	}
+	if strings.TrimSpace(dest.Kind) == KindWebPush {
+		if strings.TrimSpace(sec.P256DH) == "" || strings.TrimSpace(sec.Auth) == "" {
+			return nil, errors.New("secret_invalid")
+		}
+		if ValidateWebPushKeys(sec.P256DH, sec.Auth) != nil {
+			return nil, errors.New("secret_invalid")
+		}
 	}
 	return &sec, nil
 }
@@ -645,6 +659,9 @@ func (e *Engine) Preview(ctx context.Context, req PreviewRequest) (*PreviewResul
 			pd.Body = buildNtfyBody(effective)
 		case KindWebhook:
 			pd.Payload = previewWebhookMap(eventID, "new_mail", received, effective)
+		case KindWebPush:
+			pd.Title = renderTitle(dest.TitleFormat, effective)
+			pd.Body = buildWebPushBody(effective)
 		}
 		result.Destinations = append(result.Destinations, pd)
 	}
@@ -672,6 +689,8 @@ func (e *Engine) ValidateDestination(ctx context.Context, d *domain.Destination)
 	service := "webhook"
 	if strings.TrimSpace(d.Kind) == KindNtfy {
 		service = "ntfy"
+	} else if strings.TrimSpace(d.Kind) == KindWebPush {
+		service = KindWebPush
 	}
 	if err := e.validateEndpoint(ctx, service, d.Endpoint); err != nil {
 		return domain.NewFieldError("endpoint", "endpoint is not allowed by the outbound policy")
@@ -693,10 +712,23 @@ func (e *Engine) TestDestination(ctx context.Context, destinationID string) (Tes
 	}
 	secret, err := e.loadSecret(dest)
 	if err != nil {
-		return TestResult{OK: false, Error: "secret_unavailable"}, nil
+		category := "secret_unavailable"
+		if err.Error() == "secret_invalid" {
+			category = "secret_invalid"
+		}
+		return TestResult{OK: false, Error: category}, nil
 	}
 	now := e.clock()
 	eventID := domain.NewID("test")
+	if strings.TrimSpace(dest.Kind) == KindWebPush {
+		outcome := e.sendWebPush(ctx, dest, secret, eventID, "test", now, map[string]string{}, "", true)
+		return TestResult{
+			OK:         outcome.errCategory == "",
+			EventID:    eventID,
+			HTTPStatus: outcome.status,
+			Error:      outcome.errCategory,
+		}, nil
+	}
 	outcome := e.doHTTP(ctx, dest.Kind, func(attemptCtx context.Context) (*http.Request, error) {
 		return buildDeliveryRequest(attemptCtx, dest, secret, eventID, "test", now, map[string]string{}, "", true)
 	})
