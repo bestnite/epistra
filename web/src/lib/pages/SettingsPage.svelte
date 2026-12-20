@@ -22,17 +22,18 @@
   import DatabaseSection from '$lib/components/settings/DatabaseSection.svelte';
   import ConnectionsSection from '$lib/components/settings/ConnectionsSection.svelte';
   import MaintenanceSection from '$lib/components/settings/MaintenanceSection.svelte';
+  import AboutSection from '$lib/components/settings/AboutSection.svelte';
   import HintTip from '$lib/components/ui/HintTip.svelte';
   import Banner from '$lib/components/ui/Banner.svelte';
   import {
     ArrowLeft, SlidersHorizontal, RefreshCw, BookOpen, Shield, PencilLine, AtSign, BellRing,
-    ListOrdered, Gauge, LockKeyhole, Server, Database, Plug, Activity
+    ListOrdered, Gauge, LockKeyhole, Server, Database, Plug, Activity, Info
   } from '@lucide/svelte';
 
   type SectionKey =
     | 'appearance' | 'background' | 'reading' | 'privacy' | 'composition' | 'identity'
     | 'notifications' | 'routing' | 'limits' | 'security' | 'server' | 'database'
-    | 'connections' | 'maintenance';
+    | 'connections' | 'maintenance' | 'about';
 
   const SECTIONS: { key: SectionKey; icon: any }[] = [
     { key: 'appearance', icon: SlidersHorizontal },
@@ -48,7 +49,8 @@
     { key: 'server', icon: Server },
     { key: 'database', icon: Database },
     { key: 'connections', icon: Plug },
-    { key: 'maintenance', icon: Activity }
+    { key: 'maintenance', icon: Activity },
+    { key: 'about', icon: Info }
   ];
 
   const NEEDS_SETTINGS: SectionKey[] = ['appearance', 'background', 'reading', 'privacy', 'composition', 'notifications', 'limits', 'security'];
@@ -374,6 +376,8 @@
             <ConnectionsSection {mailboxes} onChanged={onRootChanged} />
           {:else if section === 'maintenance'}
             <MaintenanceSection {mailboxes} onNavigate={openServerFromMaintenance} />
+          {:else if section === 'about'}
+            <AboutSection />
           {/if}
         </div>
       </div>

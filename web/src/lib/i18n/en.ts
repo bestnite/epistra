@@ -5,7 +5,7 @@ import { composeEn } from './compose-extra';
 
 export const en: Record<MessageKey, string> = {
   // Common
-  'common.appName': 'Mail',
+  'common.appName': 'Epistra',
   'common.loading': 'Loading…',
   'common.save': 'Save',
   'common.saveChanges': 'Save changes',
@@ -1131,6 +1131,13 @@ export const en: Record<MessageKey, string> = {
   'settings.section.connections.desc': 'Gmail, Outlook OAuth and IMAP/SMTP connections',
   'settings.section.maintenance': 'Maintenance & status',
   'settings.section.maintenance.desc': 'Sync status, cache stats, worker pause and failed jobs',
+  'settings.section.about': 'About',
+  'settings.section.about.desc': 'Application version, repository and project information',
+  'settings.about.tagline': 'Self-hosted personal webmail client',
+  'settings.about.version': 'Version',
+  'settings.about.repository': 'Repository',
+  'settings.about.repositoryHint': 'View source code and report issues',
+  'settings.about.startedAt': 'Started',
   'settings.loading': 'Loading settings…',
   'settings.loadError': 'Could not load settings: {reason}',
   'settings.retry': 'Retry',

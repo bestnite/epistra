@@ -1,6 +1,6 @@
 {
-  "name": "Mail",
-  "short_name": "Mail",
+  "name": "Epistra",
+  "short_name": "Epistra",
   "description": "Personal webmail",
   "start_url": "/",
   "scope": "/",

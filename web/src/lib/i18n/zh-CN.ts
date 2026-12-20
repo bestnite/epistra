@@ -4,7 +4,7 @@ import { composeZhCN } from './compose-extra';
 
 export const zhCN = {
   // Common
-  'common.appName': 'Mail',
+  'common.appName': 'Epistra',
   'common.loading': '加载中…',
   'common.save': '保存',
   'common.saveChanges': '保存更改',
@@ -1130,6 +1130,13 @@ export const zhCN = {
   'settings.section.connections.desc': 'Gmail、Outlook OAuth 与 IMAP/SMTP 连接',
   'settings.section.maintenance': '维护与状态',
   'settings.section.maintenance.desc': '同步状态、缓存统计、后台暂停与失败任务',
+  'settings.section.about': '关于',
+  'settings.section.about.desc': '应用版本、仓库与项目信息',
+  'settings.about.tagline': '个人自托管网页邮箱客户端',
+  'settings.about.version': '版本',
+  'settings.about.repository': '仓库',
+  'settings.about.repositoryHint': '查看源码与提交问题',
+  'settings.about.startedAt': '启动时间',
   'settings.loading': '正在加载设置…',
   'settings.loadError': '无法加载设置：{reason}',
   'settings.retry': '重试',
