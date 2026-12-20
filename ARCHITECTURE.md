@@ -411,6 +411,21 @@ walking the MIME tree), safe for URLs. Raw size limits apply at the reader.
   request total → use conservative 3 MiB raw, SMTP/IMAP 25 MiB default; global
   `limits.uploadBudgetMB` bounds per-upload bytes).
 
+### 3.2 Secret encryption AAD conventions
+
+All recoverable secrets use `crypto.Cipher.Seal/Open` with these exact AAD strings:
+
+| Secret | AAD |
+|---|---|
+| Mailbox credential (`MailboxCredential.Ciphertext`) | `"mailbox-credential:" + mailboxID` |
+| Destination secret (`Destination.SecretCiphertext`) | `"destination-secret:" + destinationID` |
+| PostgreSQL password in profile | `"profile:db-password"` |
+| OAuth client secret in profile (provider `gmail` or `graph`) | `"profile:oauth-client-secret:" + provider` |
+| PKCE code verifier in `oauth_states` | `"oauth-state:" + stateHash` |
+
+The master key file itself is raw 32 bytes (not encrypted), stored separately from
+`profile.json`. Setup unlock codes and one-time reader grants are not persisted.
+
 ## 4. Settings registry (defaults, scopes, ranges)
 
 Every key has metadata (`Definition`), default, and effective source. Resolver order:
@@ -627,7 +642,7 @@ opaque notification token and redirect to a validated local SPA route
 - `GET /api/search/local?q=&mailboxId=&folderId=&from=&to=&subject=&since=&before=&unread=&flagged=&limit=` → `{messages:[MessageRow], total?}` over cached metadata.
 - `POST /api/search/providers` `{query:{from?,to?,subject?,text?,body?:bool,since?,before?,unreadOnly?,flaggedOnly?:bool}, mailboxes:[{mailboxId, pageToken?}], limit?}` → `{results:[{mailboxId, mailboxName, status:"ok"|"error"|"timeout", error?, unsupported:[], partial:bool, warning?, messages:[MessageRow], nextPageToken?}]}`. Never fail the whole request for one mailbox; failed/timed-out mailboxes return explicit non-ok status with empty messages and must not be shown as zero results. Filters unsupported by a provider are listed in `unsupported` (never silently dropped); partial results labelled. Use a bounded timeout per mailbox.
 - Unsubscribe:
-  - `POST /api/messages/{id}/unsubscribe/prepare` `{method:"one_click"|"https"|"mailto"}` →
+  - `POST /api/messages/{id}/unsubscribe/prepare` `{method:"one_click"|"https"|"mailto", uriIndex?:int}` →
     - one_click: `{kind:"confirmation", actionId, method, targetHost, listId?, warning?, expiresAt}` (only when method is advertised by top-level headers and eligible; ineligible/missing capability returns 422/`unsupported` with explicit reason and the manual options remain available). Performs local evidence checks only; DKIM verification happens on prepare/confirm using original raw bytes. Capability reason if adapter cannot supply trustworthy evidence/raw bytes.
     - https: `{kind:"open", url, host, warning?}` — never fetched/submitted server-side.
     - mailto: creates a plain-text unsigned draft from the receiving mailbox with exactly one recipient/subject/plain body: `{kind:"draft", draftId}`; rejects injected headers, hidden/ambiguous recipients, attachments/signature/quote.
