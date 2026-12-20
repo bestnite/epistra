@@ -21,7 +21,7 @@
   import Banner from '$lib/components/ui/Banner.svelte';
   import MessageContextMenu, { type ContextMenuItem } from '$lib/components/MessageContextMenu.svelte';
   import {
-    Menu, Pencil, Search, RefreshCw, PanelLeftClose, PanelLeftOpen, Inbox, Mail, MailOpen, Star,
+    Menu, Pencil, Search, RefreshCw, Inbox, Mail, MailOpen, Star,
     StarOff, Archive, Trash2, Paperclip, TriangleAlert, LoaderCircle, X, CheckCircle2,
     FolderSearch, Settings, WifiOff, CheckCheck, MoreHorizontal, Reply, ReplyAll, Forward,
     FolderInput, ShieldX, ShieldCheck
@@ -131,7 +131,7 @@
   const composeHref = $derived(mailboxId ? `/compose?mailboxId=${encodeURIComponent(mailboxId)}` : '/compose');
   const showReader = $derived(!singlePane || Boolean(selectedId));
   const showList = $derived(!singlePane || !selectedId);
-  const sidebarVisible = $derived(!singlePane && !sidebarCollapsed && !sidebarDrawer);
+  const sidebarDocked = $derived(!singlePane && !sidebarDrawer);
   const activeSync = $derived(mailboxes.filter((m) => Boolean(m.progress) || Boolean(m.running)));
   const pendingInitial = $derived(
     status?.workersPaused
@@ -1030,7 +1030,7 @@
   singlePane && selectedId && 'show-reader',
   mobileSidebarOpen && 'sidebar-open'
 )}>
-  {#if sidebarVisible}
+  {#if sidebarDocked}
     <MailSidebar
       {mailboxes}
       {status}
@@ -1040,6 +1040,7 @@
       {filter}
       {dateFormat}
       {timeZone}
+      collapsed={sidebarCollapsed}
       onunified={selectUnified}
       onmailbox={selectMailbox}
       onfolder={selectFolder}
@@ -1092,10 +1093,6 @@
         {#if sidebarDrawer || singlePane}
           <IconButton label={t('app.menu')} onclick={() => { mobileSidebarOpen = true; }}>
             <Menu class="size-4" aria-hidden="true" />
-          </IconButton>
-        {:else if !sidebarVisible}
-          <IconButton label={t('app.expandSidebar')} onclick={toggleCollapse}>
-            <PanelLeftOpen class="size-4" aria-hidden="true" />
           </IconButton>
         {/if}
         <h1 class="pane-title" title={listSubtitle}>{listTitle}</h1>

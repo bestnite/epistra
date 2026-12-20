@@ -8,7 +8,7 @@
   import IconButton from '$lib/components/ui/IconButton.svelte';
   import {
     Inbox, Send, FileText, Trash2, ShieldAlert, Archive, Folder as FolderIcon, Mail, Pencil, Settings,
-    LogOut, Sun, Moon, RefreshCw, PanelLeftClose, X, Pause, TriangleAlert, Clock, LoaderCircle
+    LogOut, Sun, Moon, RefreshCw, PanelLeftClose, PanelLeftOpen, Plus, X, Pause, TriangleAlert, Clock, LoaderCircle
   } from '@lucide/svelte';
 
   let {
@@ -21,6 +21,7 @@
     dateFormat = 'yyyy-MM-dd HH:mm',
     timeZone = '',
     mobile = false,
+    collapsed = false,
     syncing = false,
     onclose,
     oncollapse,
@@ -44,6 +45,7 @@
     dateFormat: string;
     timeZone: string;
     mobile?: boolean;
+    collapsed?: boolean;
     syncing?: boolean;
     onclose?: () => void;
     oncollapse?: () => void;
@@ -75,6 +77,23 @@
   const pending = $derived(status?.pendingListener || null);
   const problemMailboxes = $derived(mailboxes.filter((m) => m.state !== 'active'));
   const gapMailboxes = $derived(mailboxes.filter((m) => m.possibleGap));
+  const railSync = $derived.by(() => {
+    if (selectedMailbox) {
+      return {
+        dot: stateDotClass(selectedMailbox.state),
+        label: mailboxStateLabel(selectedMailbox.state),
+        title: syncTitle(selectedMailbox)
+      };
+    }
+    const problems = problemMailboxes.map((m) => `${m.name}: ${mailboxStateLabel(m.state)}`);
+    const gaps = gapMailboxes.map((m) => `${m.name}: ${t('sidebar.possibleGap', { note: m.gapNote || '' })}`);
+    const warn = problems.length > 0 || gaps.length > 0;
+    return {
+      dot: warn ? 'warn' : '',
+      label: warn ? t('sidebar.syncStatus') : mailboxStateLabel('active'),
+      title: [...problems, ...gaps].join('\n') || undefined
+    };
+  });
 
   function folderIcon(role: string): Component {
     switch (role) {
@@ -99,6 +118,10 @@
   function folderCountText(f: Folder): string {
     if ((f.unreadCount || 0) > 0) return String(f.unreadCount);
     return '';
+  }
+
+  function badgeCount(n: number): string {
+    return n > 99 ? '99+' : String(n);
   }
 
   function folderName(f: Folder): string {
@@ -144,7 +167,97 @@
   }
 </script>
 
-<aside class="sidebar" data-filter={filter} aria-label={t('sidebar.mailboxes')}>
+<aside class={cn('sidebar', collapsed && 'collapsed')} data-filter={filter} aria-label={t('sidebar.mailboxes')}>
+  {#if collapsed}
+    <div class="rail-head">
+      {#if oncollapse}
+        <IconButton label={t('app.expandSidebar')} size="sm" onclick={() => oncollapse?.()}>
+          <PanelLeftOpen class="size-4" aria-hidden="true" />
+        </IconButton>
+      {/if}
+    </div>
+    <div class="rail-body scroll-area">
+      <nav class="rail-group" aria-label={t('sidebar.folders')}>
+        <IconButton label={t('sidebar.unifiedInbox')} active={unifiedSelected} onclick={onunified} className="rail-btn">
+          <Inbox class="size-4" aria-hidden="true" />
+          {#if unifiedUnread > 0}<span class="rail-badge">{badgeCount(unifiedUnread)}</span>{/if}
+        </IconButton>
+        <IconButton label={t('sidebar.compose')} onclick={oncompose} className="rail-btn">
+          <Pencil class="size-4" aria-hidden="true" />
+        </IconButton>
+      </nav>
+      {#if mailboxes.length === 0}
+        <div class="rail-divider" aria-hidden="true"></div>
+        <IconButton label={t('sidebar.connectMailbox')} onclick={onconnect} className="rail-btn">
+          <Plus class="size-4" aria-hidden="true" />
+        </IconButton>
+      {:else}
+        <div class="rail-divider" aria-hidden="true"></div>
+        {#each mailboxes as m (m.id)}
+          {@const unread = mailboxUnread(m)}
+          <IconButton
+            label={t('sidebar.selectMailbox', { name: m.name })}
+            active={mailboxId === m.id && !folderId}
+            onclick={() => onmailbox(m)}
+            className="rail-btn"
+          >
+            <span class="avatar avatar-sm" aria-hidden="true">{m.name.slice(0, 1).toUpperCase()}</span>
+            {#if unread > 0}<span class="rail-badge">{badgeCount(unread)}</span>{/if}
+            {#if m.state !== 'active'}
+              <span class={cn('rail-state-dot', m.state === 'error' && 'error')} aria-hidden="true"></span>
+            {/if}
+          </IconButton>
+          {#if mailboxId === m.id}
+            {#each sortedFolders(m) as f (f.id)}
+              {@const FIcon = folderIcon(f.role)}
+              {@const countText = folderCountText(f)}
+              <IconButton label={folderName(f)} active={folderSelected(m, f)} onclick={() => onfolder(m, f)} className="rail-btn">
+                <FIcon class="size-4" aria-hidden="true" />
+                {#if countText}<span class="rail-badge">{badgeCount(Number(countText))}</span>{/if}
+              </IconButton>
+            {/each}
+          {/if}
+        {/each}
+      {/if}
+      {#if pending || workersPaused}
+        <div class="rail-divider" aria-hidden="true"></div>
+      {/if}
+      {#if pending}
+        <IconButton label={t('sidebar.pendingListener')} onclick={onsettings} className="rail-btn rail-warn">
+          <Clock class="size-4" aria-hidden="true" />
+        </IconButton>
+      {/if}
+      {#if workersPaused}
+        <IconButton
+          label={`${t('sidebar.workersPaused')} · ${t('sidebar.resume')}`}
+          disabled={resuming}
+          onclick={resumeWorkers}
+          className="rail-btn rail-warn"
+        >
+          {#if resuming}<LoaderCircle class="size-4 animate-spin" aria-hidden="true" />{:else}<Pause class="size-4" aria-hidden="true" />{/if}
+        </IconButton>
+      {/if}
+    </div>
+    <div class="rail-foot">
+      <div class="rail-status">
+        {#if onrefresh}
+          <IconButton label={syncing ? t('sidebar.refreshing') : t('sidebar.refresh')} size="sm" disabled={syncing} onclick={onrefresh} className="rail-btn">
+            {#if syncing}<LoaderCircle class="size-3.5 animate-spin" aria-hidden="true" />{:else}<RefreshCw class="size-3.5" aria-hidden="true" />{/if}
+          </IconButton>
+        {/if}
+        <span class={cn('status-dot', railSync.dot)} role="img" aria-label={railSync.label} title={railSync.title}></span>
+      </div>
+      <IconButton label={t('sidebar.settings')} size="sm" onclick={onsettings}>
+        <Settings class="size-4" aria-hidden="true" />
+      </IconButton>
+      <IconButton label={t('app.themeToggle')} size="sm" onclick={() => app.toggleTheme()}>
+        {#if app.isDark}<Sun class="size-3.5" aria-hidden="true" />{:else}<Moon class="size-3.5" aria-hidden="true" />{/if}
+      </IconButton>
+      <IconButton label={t('app.logout')} size="sm" onclick={onlogout}>
+        <LogOut class="size-3.5" aria-hidden="true" />
+      </IconButton>
+    </div>
+  {:else}
   <div class="sidebar-head">
     <span class="brand">
       <span class="brand-mark"><Mail class="size-4" aria-hidden="true" /></span>
@@ -305,4 +418,5 @@
       <LogOut class="size-3.5" aria-hidden="true" />
     </IconButton>
   </div>
+  {/if}
 </aside>
