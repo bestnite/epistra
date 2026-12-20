@@ -74,6 +74,9 @@ type Factory struct {
 
 	httpMu      sync.Mutex
 	httpClients map[string]*http.Client
+
+	quotaMu     sync.Mutex
+	gmailQuotas map[string]*gmail.QuotaLimiter
 }
 
 // New constructs a Factory with the given dependencies.
@@ -82,6 +85,7 @@ func New(deps Deps) *Factory {
 		deps:         deps,
 		mailboxLocks: make(map[string]*sync.Mutex),
 		forceRefresh: make(map[string]bool),
+		gmailQuotas:  make(map[string]*gmail.QuotaLimiter),
 	}
 }
 
@@ -226,6 +230,7 @@ func (f *Factory) oauthProvider(ctx context.Context, mb *domain.Mailbox) (domain
 			HTTPClient:  client,
 			TokenSource: tokenSource,
 			Now:         f.deps.Now,
+			Quota:       f.gmailQuota(mb.ID),
 		}
 		return gmail.New(cfg), nil
 	case domain.ProviderGraph:
@@ -240,6 +245,23 @@ func (f *Factory) oauthProvider(ctx context.Context, mb *domain.Mailbox) (domain
 		return graph.New(cfg), nil
 	}
 	return nil, fmt.Errorf("%w: unsupported OAuth provider", domain.ErrUnsupported)
+}
+
+// gmailQuota returns the one REST quota limiter shared by every Gmail provider
+// for this mailbox, so sync, archive enumeration and body prefetch all draw
+// from the same per-user allowance.
+func (f *Factory) gmailQuota(mailboxID string) *gmail.QuotaLimiter {
+	f.quotaMu.Lock()
+	defer f.quotaMu.Unlock()
+	if f.gmailQuotas == nil {
+		f.gmailQuotas = make(map[string]*gmail.QuotaLimiter)
+	}
+	limiter := f.gmailQuotas[mailboxID]
+	if limiter == nil {
+		limiter = gmail.NewDefaultQuotaLimiter()
+		f.gmailQuotas[mailboxID] = limiter
+	}
+	return limiter
 }
 
 func (f *Factory) apiHTTPClient(provider string) *http.Client {
