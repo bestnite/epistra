@@ -686,6 +686,7 @@
       onfolder={selectFolder}
       oncompose={() => router.navigate(composeHref)}
       onsearch={() => router.navigate('/search')}
+      onconnect={() => openSettings('connections')}
       onsettings={() => openSettings()}
       onlogout={logout}
       onresumeWorkers={resumeWorkers}
@@ -714,6 +715,7 @@
           onfolder={selectFolder}
           oncompose={() => { mobileSidebarOpen = false; router.navigate(composeHref); }}
           onsearch={() => { mobileSidebarOpen = false; router.navigate('/search'); }}
+          onconnect={() => openSettings('connections')}
           onsettings={() => openSettings()}
           onlogout={logout}
           onresumeWorkers={resumeWorkers}
