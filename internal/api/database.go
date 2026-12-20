@@ -79,6 +79,23 @@ func apiCheckViews(checks []app.Check) []apiCheck {
 
 // mapDatabaseError normalizes database validation field names to the public
 // request field names (caCertPem -> caCert).
+func mapDatabaseFieldName(field string) string {
+	prefix := "postgres."
+	if !strings.HasPrefix(field, prefix) {
+		return field
+	}
+	switch name := strings.TrimPrefix(field, prefix); name {
+	case "caCertPem":
+		return "caCert"
+	case "connectTimeoutSeconds":
+		return "timeout"
+	case "poolSize":
+		return "pool"
+	default:
+		return name
+	}
+}
+
 func mapDatabaseError(err error) error {
 	if err == nil {
 		return nil
@@ -87,14 +104,7 @@ func mapDatabaseError(err error) error {
 	if errors.As(err, &ve) {
 		fields := make([]domain.FieldError, len(ve.Fields))
 		for i, f := range ve.Fields {
-			field := f.Field
-			switch {
-			case field == "caCertPem":
-				field = "caCert"
-			case strings.HasSuffix(field, ".caCertPem"):
-				field = strings.TrimSuffix(field, "caCertPem") + "caCert"
-			}
-			fields[i] = domain.FieldError{Field: field, Message: f.Message}
+			fields[i] = domain.FieldError{Field: mapDatabaseFieldName(f.Field), Message: f.Message}
 		}
 		return ValidationError(fields)
 	}
@@ -109,11 +119,7 @@ func formatApplyError(err error) error {
 	if errors.As(err, &ve) {
 		fields := make([]domain.FieldError, len(ve.Fields))
 		for i, f := range ve.Fields {
-			field := f.Field
-			if strings.HasSuffix(field, ".caCertPem") {
-				field = strings.TrimSuffix(field, "caCertPem") + "caCert"
-			}
-			fields[i] = domain.FieldError{Field: field, Message: f.Message}
+			fields[i] = domain.FieldError{Field: mapDatabaseFieldName(f.Field), Message: f.Message}
 		}
 		return ValidationError(fields)
 	}

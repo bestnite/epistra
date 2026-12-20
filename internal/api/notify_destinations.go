@@ -51,7 +51,6 @@ type notifyDestinationView struct {
 	Kind         string    `json:"kind"`
 	Enabled      bool      `json:"enabled"`
 	PrivacyMax   string    `json:"privacyMax"`
-	Endpoint     string    `json:"endpoint,omitempty"`
 	EndpointHost string    `json:"endpointHost,omitempty"`
 	Topic        string    `json:"topic,omitempty"`
 	Priority     int       `json:"priority,omitempty"`
@@ -75,7 +74,6 @@ func notifyDestinationViewFrom(d *domain.Destination) notifyDestinationView {
 		Kind:         d.Kind,
 		Enabled:      d.Enabled,
 		PrivacyMax:   d.PrivacyMax,
-		Endpoint:     d.Endpoint,
 		EndpointHost: notifyEndpointHost(d.Endpoint),
 		Topic:        d.Topic,
 		Priority:     d.Priority,

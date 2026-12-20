@@ -10,9 +10,9 @@ import (
 )
 
 // spaContentSecurityPolicy allows same-origin scripts, inline styles required
-// by the rich-text editor, data/blob images plus explicit HTTPS fetches used
+// by the theme bootstrap and rich-text editor, data/blob images plus explicit HTTPS fetches used
 // for reader-approved remote images, and blocks framing and plugins.
-const spaContentSecurityPolicy = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' https:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'"
+const spaContentSecurityPolicy = "default-src 'self'; script-src 'self' 'sha256-4bGciJudKaj/js/enHVsrwTO9XaESitiyD2c/C3O29g='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' https:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'"
 
 // serveSPA serves existing embedded assets directly and falls back to
 // index.html only for browser navigations to non-asset routes. API paths,

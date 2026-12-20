@@ -162,7 +162,7 @@ func (r *Runtime) SetupValidate(ctx context.Context, setupSessionID string, req 
 	}
 
 	checks := make([]Check, 0, 4)
-	checks = append(checks, checkListenerBind(pending.Listener))
+	checks = append(checks, r.checkSetupListenerBind(pending.Listener))
 	checks = append(checks, Check{Name: "public_url", OK: true})
 	checks = append(checks, checkDataDirWritable(pending.DataDir))
 	dbCheck, err := r.checkSetupDatabase(ctx, pending, req.ApprovePrivate)
@@ -189,6 +189,17 @@ func (r *Runtime) SetupValidate(ctx context.Context, setupSessionID string, req 
 		r.clearSetupValidated(setupSessionID)
 	}
 	return validation, nil
+}
+
+// checkSetupListenerBind validates that the proposed listener can be bound.
+// During first-run setup the bootstrap HTTP server may already own exactly that
+// address (for example the default 127.0.0.1:8080). That address is considered
+// valid because the runtime itself will keep serving it.
+func (r *Runtime) checkSetupListenerBind(l bootstrap.ListenerConfig) Check {
+	if r.listenerOwnsAddress(l) {
+		return Check{Name: "listener_bind", OK: true}
+	}
+	return checkListenerBind(l)
 }
 
 func checkListenerBind(l bootstrap.ListenerConfig) Check {
@@ -303,12 +314,8 @@ func (r *Runtime) checkSetupDatabase(ctx context.Context, pending *auth.PendingS
 			check.Message = msgDatabaseNotEmpty
 			return check, nil
 		}
-		if insp.HasAppTable {
-			check.Message = msgAlreadyInitialized
-			return check, nil
-		}
-		if insp.HasNonAppTable || len(insp.Tables) > 0 {
-			check.Message = msgDatabaseNotEmpty
+		if msg := setupSchemaProblem(insp); msg != "" {
+			check.Message = msg
 			return check, nil
 		}
 		check.OK = true
@@ -357,12 +364,8 @@ func (r *Runtime) checkSetupDatabase(ctx context.Context, pending *auth.PendingS
 			check.Message = msgConnectionFailed
 			return check, nil
 		}
-		if insp.HasAppTable {
-			check.Message = msgAlreadyInitialized
-			return check, nil
-		}
-		if insp.HasNonAppTable || len(insp.Tables) > 0 {
-			check.Message = msgDatabaseNotEmpty
+		if msg := setupSchemaProblem(insp); msg != "" {
+			check.Message = msg
 			return check, nil
 		}
 		check.OK = true
@@ -371,6 +374,29 @@ func (r *Runtime) checkSetupDatabase(ctx context.Context, pending *auth.PendingS
 		check.Message = msgDatabaseUnavailable
 		return check, nil
 	}
+}
+
+// setupSchemaProblem applies the same acceptance rule during validation and
+// activation: an empty database or a zero-row app schema from a retried
+// activation is accepted; foreign tables, populated app data and newer schema
+// versions are rejected.
+func setupSchemaProblem(insp dbInspection) string {
+	if insp.HasAppTable {
+		if insp.HasNonAppTable {
+			return msgDatabaseNotEmpty
+		}
+		if insp.DataRows > 0 {
+			return msgAlreadyInitialized
+		}
+		if insp.SchemaVersion > store.SchemaVersion {
+			return msgSchemaIncompatible
+		}
+		return ""
+	}
+	if insp.HasNonAppTable || len(insp.Tables) > 0 {
+		return msgDatabaseNotEmpty
+	}
+	return ""
 }
 
 func validatePendingComplete(p *auth.PendingSetup) error {
@@ -442,6 +468,17 @@ func (r *Runtime) SetupActivate(ctx context.Context, setupSessionID string) erro
 	if rec.Fingerprint != setupPendingFingerprint(pending) {
 		return fmt.Errorf("%w: setup validation is stale", domain.ErrConflict)
 	}
+	lm := r.Listener()
+	prepared, err := lm.prepareSavedListener(pending.Listener)
+	if err != nil {
+		return fmt.Errorf("%w: listener_bind_failed", domain.ErrConflict)
+	}
+	adopted := false
+	defer func() {
+		if prepared != nil && !adopted {
+			_ = prepared.ln.Close()
+		}
+	}()
 
 	var st domain.Store
 	switch pending.Database.Engine {
@@ -512,6 +549,16 @@ func (r *Runtime) SetupActivate(ctx context.Context, setupSessionID string) erro
 		return fmt.Errorf("%w: %s", domain.ErrUnavailable, initErrDatabaseUnavailable)
 	}
 	r.installCore(core, true)
+
+	// If the wizard chose a different listener than the bootstrap listener,
+	// promote the socket already bound before activation and retire the
+	// bootstrap listener after a short grace period.
+	if lm != nil {
+		if err := lm.adoptPreparedListener(ctx, prepared); err != nil {
+			return err
+		}
+		adopted = true
+	}
 	return nil
 }
 
@@ -535,20 +582,10 @@ func openSetupSQLite(ctx context.Context, path string) (domain.Store, error) {
 			if insp.NotSQLite {
 				return nil, fmt.Errorf("%w: %s", domain.ErrConflict, msgDatabaseNotEmpty)
 			}
-			if insp.HasAppTable {
-				if insp.HasNonAppTable {
-					return nil, fmt.Errorf("%w: %s", domain.ErrConflict, msgDatabaseNotEmpty)
-				}
-				if insp.DataRows > 0 {
-					return nil, fmt.Errorf("%w: %s", domain.ErrConflict, msgAlreadyInitialized)
-				}
-				if insp.SchemaVersion > store.SchemaVersion {
-					return nil, fmt.Errorf("%w: %s", domain.ErrConflict, msgSchemaIncompatible)
-				}
-				// Zero-row app schema may be retried after a failed activation.
-			} else if insp.HasNonAppTable || len(insp.Tables) > 0 {
-				return nil, fmt.Errorf("%w: %s", domain.ErrConflict, msgDatabaseNotEmpty)
+			if msg := setupSchemaProblem(insp); msg != "" {
+				return nil, fmt.Errorf("%w: %s", domain.ErrConflict, msg)
 			}
+			// Zero-row app schema may be retried after a failed activation.
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, fmt.Errorf("%w: %s", domain.ErrUnavailable, msgDatabaseUnavailable)
@@ -594,18 +631,8 @@ func (r *Runtime) openSetupPostgres(ctx context.Context, pending *auth.PendingSe
 		}
 		return nil, fmt.Errorf("%w: %s", domain.ErrUnavailable, msgConnectionFailed)
 	}
-	if insp.HasAppTable {
-		if insp.HasNonAppTable {
-			return nil, fmt.Errorf("%w: %s", domain.ErrConflict, msgDatabaseNotEmpty)
-		}
-		if insp.DataRows > 0 {
-			return nil, fmt.Errorf("%w: %s", domain.ErrConflict, msgAlreadyInitialized)
-		}
-		if insp.SchemaVersion > store.SchemaVersion {
-			return nil, fmt.Errorf("%w: %s", domain.ErrConflict, msgSchemaIncompatible)
-		}
-	} else if insp.HasNonAppTable || len(insp.Tables) > 0 {
-		return nil, fmt.Errorf("%w: %s", domain.ErrConflict, msgDatabaseNotEmpty)
+	if msg := setupSchemaProblem(insp); msg != "" {
+		return nil, fmt.Errorf("%w: %s", domain.ErrConflict, msg)
 	}
 	st, err := openPostgresStore(ctx, pg, pending.DBPasswordPlain, pg.PoolSize)
 	if err != nil {

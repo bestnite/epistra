@@ -87,6 +87,12 @@ type Runtime struct {
 
 	opMu sync.Mutex // serializes Core swaps and mutating maintenance operations
 
+	// requestGate isolates maintenance operations that swap storage or keys
+	// from in-flight API requests. Normal API requests hold a shared lock for
+	// the duration of the request; maintenance operations take the exclusive
+	// lock. Lock order is requestGate then opMu.
+	requestGate sync.RWMutex
+
 	listenerMu sync.Mutex
 	listener   *ListenerManager
 
@@ -539,6 +545,27 @@ func (r *Runtime) SettingsChanged(ctx context.Context) error {
 
 // ConfigDir returns the absolute configuration directory.
 func (r *Runtime) ConfigDir() string { return r.configDir }
+
+// EnterRequest takes the shared request gate. Every normal API request holds
+// it until the returned release function runs. It is safe on a nil Runtime.
+func (r *Runtime) EnterRequest() func() {
+	if r == nil {
+		return func() {}
+	}
+	r.requestGate.RLock()
+	return r.requestGate.RUnlock
+}
+
+// EnterExclusive takes the exclusive request gate, waiting for in-flight API
+// requests to finish and blocking new ones until release runs. Maintenance
+// methods and handlers must not already hold the shared request gate.
+func (r *Runtime) EnterExclusive() func() {
+	if r == nil {
+		return func() {}
+	}
+	r.requestGate.Lock()
+	return r.requestGate.Unlock
+}
 
 func (r *Runtime) publicBaseURL() string {
 	p, err := r.bs.Load()

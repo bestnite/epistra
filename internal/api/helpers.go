@@ -239,6 +239,23 @@ func (s *Server) requireFresh(ctx context.Context, core *app.Core, session *doma
 	return nil
 }
 
+// requireFreshStrict enforces the fresh-auth window regardless of the
+// security.requireReauthForSensitive preference. It protects the security
+// settings themselves, settings imports and other flows that could otherwise
+// disable or bypass fresh authentication.
+func (s *Server) requireFreshStrict(core *app.Core, session *domain.Session) error {
+	if core == nil || core.Auth == nil {
+		return APIError(http.StatusServiceUnavailable, "unavailable", "service is unavailable")
+	}
+	if session == nil {
+		return newEnvelope(http.StatusForbidden, "reauth_required", "reauth_required", "fresh authentication required")
+	}
+	if err := core.Auth.RequireFresh(session); err != nil {
+		return MapError(err)
+	}
+	return nil
+}
+
 // validateCSRFForSession is exported within the package for the rare handler
 // (idempotent logout) that validates a session without using authWeb.
 func validateCSRFForSession(session *domain.Session, csrf string) error {

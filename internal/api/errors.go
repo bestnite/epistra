@@ -299,7 +299,7 @@ func MapError(err error) error {
 		e := newEnvelope(http.StatusConflict, "draft_conflict", "draft_conflict", "draft revision conflict")
 		e.cause = err
 		if draftConflict.Current != nil {
-			e.Extra = map[string]any{"current": draftConflict.Current}
+			e.Extra = map[string]any{"current": wrNormalizeDraft(draftConflict.Current)}
 		}
 		return e
 	}
@@ -318,7 +318,7 @@ func MapError(err error) error {
 		e.cause = err
 		extra := map[string]any{}
 		if sendConflict.Attempt != nil {
-			extra["attempt"] = sendConflict.Attempt
+			extra["attempt"] = wrAttemptViewOf(sendConflict.Attempt)
 		}
 		if len(extra) > 0 {
 			e.Extra = extra

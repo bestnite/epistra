@@ -152,6 +152,7 @@ func (s *Server) Handler() http.Handler {
 	router.Use(securityHeadersMiddleware)
 	router.Use(clientIPMiddleware)
 	router.Use(bodyLimitMiddleware)
+	router.Use(runtimeGateMiddleware(s.RT))
 
 	api := humachi.New(router, s.humaConfig())
 	for _, mount := range humaMounts {
@@ -180,6 +181,48 @@ func OpenAPISpec(version string) ([]byte, error) {
 		mount(api, srv)
 	}
 	return api.OpenAPI().MarshalJSON()
+}
+
+// runtimeGateMiddleware holds the runtime's shared request gate for normal
+// requests. The few endpoints that perform exclusive maintenance (database
+// apply, data-dir move, master-key rotation/import and mailbox deletion) are
+// excluded because they take the exclusive gate themselves.
+func runtimeGateMiddleware(rt *app.Runtime) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if rt == nil || runtimeGateExcluded(r) {
+				next.ServeHTTP(w, r)
+				return
+			}
+			release := rt.EnterRequest()
+			defer release()
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+func runtimeGateExcluded(r *http.Request) bool {
+	if r == nil || r.URL == nil {
+		return false
+	}
+	path := r.URL.Path
+	switch r.Method {
+	case http.MethodPost:
+		switch path {
+		case "/api/database/apply", "/api/recovery/apply", "/api/security/master-key/rotate",
+			"/api/security/master-key/import", "/api/recovery/master-key":
+			return true
+		}
+	case http.MethodPut:
+		return path == "/api/instance/data-dir"
+	case http.MethodDelete:
+		const prefix = "/api/mailboxes/"
+		if strings.HasPrefix(path, prefix) {
+			rest := strings.TrimPrefix(path, prefix)
+			return rest != "" && !strings.Contains(rest, "/")
+		}
+	}
+	return false
 }
 
 // recoverMiddleware converts panics into a sanitized 500 response. The panic

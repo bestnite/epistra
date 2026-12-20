@@ -227,7 +227,7 @@ func (s *Server) handleReauth(ctx context.Context, in *reauthInput) (*reauthOutp
 	if err != nil {
 		return nil, err
 	}
-	if err := core.Auth.Reauth(ctx, sess, in.Body.Password); err != nil {
+	if err := core.Auth.ReauthLimited(ctx, sess, in.Body.Password, clientIPFrom(ctx)); err != nil {
 		return nil, MapError(err)
 	}
 	out := &reauthOutput{}
@@ -253,7 +253,7 @@ func (s *Server) handleChangePassword(ctx context.Context, in *changePasswordInp
 	if err != nil {
 		return nil, err
 	}
-	if err := core.Auth.ChangePassword(ctx, sess, in.Body.CurrentPassword, in.Body.NewPassword); err != nil {
+	if err := core.Auth.ChangePasswordLimited(ctx, sess, in.Body.CurrentPassword, in.Body.NewPassword, clientIPFrom(ctx)); err != nil {
 		return nil, MapError(err)
 	}
 	out := &apiOKOutput{}
@@ -337,7 +337,10 @@ func (s *Server) handleRenewRecoveryCredential(ctx context.Context, in *renewRec
 	if err != nil {
 		return nil, err
 	}
-	credential, err := core.Auth.RenewRecoveryCredential(ctx, sess, in.Body.CurrentPassword)
+	if err := s.requireFreshStrict(core, sess); err != nil {
+		return nil, err
+	}
+	credential, err := core.Auth.RenewRecoveryCredentialLimited(ctx, sess, in.Body.CurrentPassword, clientIPFrom(ctx))
 	if err != nil {
 		return nil, MapError(err)
 	}

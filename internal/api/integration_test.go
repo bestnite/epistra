@@ -199,6 +199,15 @@ func intWaitFresh(t *testing.T, client *intTestClient, password string) {
 	}
 }
 
+func intReLogin(t *testing.T, client *intTestClient, password string) {
+	t.Helper()
+	status, _, body := client.mutate(http.MethodPost, "/api/auth/logout", nil)
+	intExpect(t, "re-login logout", status, http.StatusOK, body)
+	status, _, body = client.request(http.MethodPost, "/api/auth/login", map[string]any{"password": password}, "", nil)
+	intExpect(t, "re-login login", status, http.StatusOK, body)
+	client.csrf = intString(t, "re-login login", intJSON(t, "re-login login", body), "csrfToken")
+}
+
 func TestIntegrationSetupAuthSettingsInstanceStatus(t *testing.T) {
 	ctx := context.Background()
 	tmp := t.TempDir()
@@ -629,11 +638,18 @@ func TestIntegrationSetupAuthSettingsInstanceStatus(t *testing.T) {
 	status, _, body = c.mutate(http.MethodPost, "/api/settings/import", map[string]any{
 		"document": exportDoc, "options": map[string]any{"includeExceptions": true},
 	})
+	intExpect(t, "settings import apply without fresh", status, http.StatusForbidden, body)
+	intWaitFresh(t, c, password)
+	status, _, body = c.mutate(http.MethodPost, "/api/settings/import", map[string]any{
+		"document": exportDoc, "options": map[string]any{"includeExceptions": true},
+	})
 	intExpect(t, "settings import apply", status, http.StatusOK, body)
 	doc = intJSON(t, "settings import apply", body)
 	if !intBool(t, "settings import apply", doc, "applied") {
 		t.Fatalf("import apply response = %#v", doc)
 	}
+	// A fresh login resets the fresh-auth window; later gates expect that state.
+	intReLogin(t, c, password)
 	invalidDoc := map[string]any{
 		"version":    99,
 		"exportedAt": time.Now().UTC().Format(time.RFC3339),
@@ -858,6 +874,15 @@ func TestIntegrationSetupAuthSettingsInstanceStatus(t *testing.T) {
 	}
 
 	// --- Fresh-auth gates, data dir, pause/resume ---------------------------
+	// Security settings cannot be changed to disable fresh auth without it.
+	status, _, body = c.mutate(http.MethodPut, "/api/settings", map[string]any{
+		"scope": "global", "ownerId": "global", "values": map[string]any{"security.requireReauthForSensitive": false},
+	})
+	intExpect(t, "security setting without fresh", status, http.StatusForbidden, body)
+	title, _, _ = intErrorTitles(t, "security setting without fresh", body)
+	if title != "reauth_required" {
+		t.Fatalf("security setting fresh title = %q", title)
+	}
 	status, _, body = c.mutate(http.MethodPost, "/api/security/master-key/rotate", map[string]any{"mode": "generate"})
 	intExpect(t, "rotate without fresh", status, http.StatusForbidden, body)
 	title, _, _ = intErrorTitles(t, "rotate without fresh", body)

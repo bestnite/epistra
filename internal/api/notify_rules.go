@@ -645,6 +645,7 @@ type notifyRulePreviewResponse struct {
 	PayloadPreview       *notifyPayloadPreview   `json:"payloadPreview,omitempty"`
 	SubjectSuppressed    bool                    `json:"subjectSuppressed"`
 	ListIDUnavailable    bool                    `json:"listIdUnavailable,omitempty"`
+	NotificationsEnabled bool                    `json:"notificationsEnabled"`
 }
 
 type notifyRulePreviewOutput struct {
@@ -1239,43 +1240,45 @@ func (s *Server) handleNotifyRulePreview(ctx context.Context, in *notifyRulePrev
 	disclosure := notifications.PrivacyGeneric
 	routingAttempted := false
 
-	enabled, err := core.Settings.Bool(ctx, mailbox.ID, settings.KeyNotifyEnabled)
+	notificationsEnabled, err := core.Settings.Bool(ctx, mailbox.ID, settings.KeyNotifyEnabled)
 	if err != nil {
 		return nil, MapError(err)
 	}
-	if enabled {
-		catchUp, err := core.Settings.Int(ctx, mailbox.ID, settings.KeyNotifyCatchUp)
+	// Preview is a dry run for configuring routing before alerts are turned on.
+	// It always evaluates the routing table; whether notifications are
+	// currently enabled is reported separately and never suppresses the
+	// preview result. Delivery-age and unread gates are still reflected.
+	catchUp, err := core.Settings.Int(ctx, mailbox.ID, settings.KeyNotifyCatchUp)
+	if err != nil {
+		return nil, MapError(err)
+	}
+	if catchUp <= 0 {
+		catchUp = 24
+	}
+	cutoff := now.Add(-time.Duration(catchUp) * time.Hour)
+	if receivedAt.Before(cutoff) {
+		outcome.decision = notifications.DecisionOld
+	} else {
+		unreadOnly, err := core.Settings.Bool(ctx, mailbox.ID, settings.KeyNotifyUnreadOnly)
 		if err != nil {
 			return nil, MapError(err)
 		}
-		if catchUp <= 0 {
-			catchUp = 24
-		}
-		cutoff := now.Add(-time.Duration(catchUp) * time.Hour)
-		if receivedAt.Before(cutoff) {
-			outcome.decision = notifications.DecisionOld
+		if unreadOnly && !unread {
+			outcome.decision = notifications.DecisionRead
 		} else {
-			unreadOnly, err := core.Settings.Bool(ctx, mailbox.ID, settings.KeyNotifyUnreadOnly)
+			disclosure, err = core.Settings.String(ctx, mailbox.ID, settings.KeyNotifyDisclosure)
 			if err != nil {
 				return nil, MapError(err)
 			}
-			if unreadOnly && !unread {
-				outcome.decision = notifications.DecisionRead
-			} else {
-				disclosure, err = core.Settings.String(ctx, mailbox.ID, settings.KeyNotifyDisclosure)
-				if err != nil {
-					return nil, MapError(err)
-				}
-				if strings.TrimSpace(disclosure) == "" {
-					disclosure = notifications.PrivacyGeneric
-				}
-				fallbackIDs, err := core.Settings.Strings(ctx, mailbox.ID, settings.KeyNotifyFallback)
-				if err != nil {
-					return nil, MapError(err)
-				}
-				outcome = notifyRoutePreview(eval, mailbox.ID, senderAddr, senderDomain, listID, body.Event.Subject, fallbackIDs, byID)
-				routingAttempted = true
+			if strings.TrimSpace(disclosure) == "" {
+				disclosure = notifications.PrivacyGeneric
 			}
+			fallbackIDs, err := core.Settings.Strings(ctx, mailbox.ID, settings.KeyNotifyFallback)
+			if err != nil {
+				return nil, MapError(err)
+			}
+			outcome = notifyRoutePreview(eval, mailbox.ID, senderAddr, senderDomain, listID, body.Event.Subject, fallbackIDs, byID)
+			routingAttempted = true
 		}
 	}
 
@@ -1283,6 +1286,7 @@ func (s *Server) handleNotifyRulePreview(ctx context.Context, in *notifyRulePrev
 		SelectedDestinations: []notifyPreviewSelected{},
 		SkippedTargets:       []notifyPreviewSkipped{},
 		SubjectSuppressed:    eventFields.subjectSuppressed,
+		NotificationsEnabled: notificationsEnabled,
 	}
 	if routingAttempted {
 		out.WouldBeOverriddenBy = overriddenBy

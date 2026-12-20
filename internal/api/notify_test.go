@@ -468,8 +468,10 @@ func TestNotifyDestinationsAPI(t *testing.T) {
 		notifyTestBool(t, "create ntfy", ntfyDoc, "hasSecret") {
 		t.Fatalf("ntfy view = %#v", ntfyDoc)
 	}
-	if notifyTestStr(t, "create ntfy", ntfyDoc, "endpoint") != target.URL ||
-		notifyTestStr(t, "create ntfy", ntfyDoc, "endpointHost") != targetHost.Host ||
+	if strings.Contains(string(body), target.URL) || strings.Contains(string(body), "endpoint\"") {
+		t.Fatalf("create ntfy response leaked endpoint: %s", body)
+	}
+	if notifyTestStr(t, "create ntfy", ntfyDoc, "endpointHost") != targetHost.Host ||
 		notifyTestStr(t, "create ntfy", ntfyDoc, "topic") != "alerts" ||
 		notifyTestNum(t, "create ntfy", ntfyDoc, "priority") != 4 ||
 		notifyTestStr(t, "create ntfy", ntfyDoc, "titleFormat") != "{mailbox_label}" ||
@@ -605,12 +607,15 @@ func TestNotifyDestinationsAPI(t *testing.T) {
 		"endpoint": newEndpoint,
 	})
 	notifyTestExpect(t, "update endpoint fresh", status, http.StatusOK, body)
-	if notifyTestStr(t, "update endpoint fresh", notifyTestDecode(t, "update endpoint fresh", body), "endpoint") != newEndpoint {
-		t.Fatalf("endpoint was not updated: %s", body)
+	if strings.Contains(string(body), newEndpoint) || strings.Contains(string(body), `"endpoint"`) {
+		t.Fatalf("update endpoint response leaked endpoint: %s", body)
 	}
 	renamed, err := f.core.Store.Destinations().GetDestination(f.ctx, hookID)
 	if err != nil {
 		t.Fatalf("load renamed webhook: %v", err)
+	}
+	if renamed.Endpoint != newEndpoint {
+		t.Fatalf("endpoint was not updated: %q want %q", renamed.Endpoint, newEndpoint)
 	}
 	if renamed.Fingerprint != notifications.Fingerprint(renamed) {
 		t.Fatalf("fingerprint not recomputed: %q", renamed.Fingerprint)
@@ -1261,9 +1266,17 @@ func TestNotifyRulePreviewAPI(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("set mailbox notify disabled: %v", err)
 	}
-	doc = preview("preview disabled gate", map[string]any{"event": event(nil)})
-	if notifyTestStr(t, "preview disabled gate", doc, "decision") != "silent" {
-		t.Fatalf("disabled gate = %#v", doc)
+	doc = preview("preview disabled setting", map[string]any{"event": event(nil)})
+	// Preview is a configuration dry run: it still evaluates routing while
+	// notifications are globally disabled, and reports that separately.
+	if enabled, ok := doc["notificationsEnabled"].(bool); !ok || enabled {
+		t.Fatalf("disabled preview notificationsEnabled = %#v", doc["notificationsEnabled"])
+	}
+	if notifyTestStr(t, "preview disabled setting", doc, "decision") == "silent" {
+		t.Fatalf("routing preview was suppressed by disabled setting = %#v", doc)
+	}
+	if selected := notifyTestArray(t, "preview disabled setting", doc, "selectedDestinations"); len(selected) == 0 {
+		t.Fatalf("disabled preview selectedDestinations = %#v", doc)
 	}
 
 	// Dry-run is fully read-only.

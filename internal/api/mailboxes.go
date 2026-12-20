@@ -487,11 +487,11 @@ func countEditableDrafts(ctx context.Context, core *app.Core, mailboxID string) 
 	return total, nil
 }
 
-func listAllDraftIDs(ctx context.Context, core *app.Core, mailboxID string) ([]string, error) {
+func listAllDraftIDs(ctx context.Context, drafts domain.DraftRepo, mailboxID string) ([]string, error) {
 	var ids []string
 	const page = 500
 	for offset := 0; ; {
-		drafts, err := core.Store.Drafts().ListDrafts(ctx, mailboxID, page, offset)
+		drafts, err := drafts.ListDrafts(ctx, mailboxID, page, offset)
 		if err != nil {
 			return nil, err
 		}
@@ -519,6 +519,10 @@ func (s *Server) handleMailboxDelete(ctx context.Context, in *mailboxDeleteInput
 	if err := s.requireFresh(ctx, core, sess); err != nil {
 		return nil, err
 	}
+	// Deletion runs under the exclusive request gate so no upload, draft save
+	// or send can race the row and file cleanup below.
+	releaseGate := s.RT.EnterExclusive()
+	defer releaseGate()
 	if _, err := loadMailbox(ctx, core, in.ID); err != nil {
 		return nil, err
 	}
@@ -540,35 +544,26 @@ func (s *Server) handleMailboxDelete(ctx context.Context, in *mailboxDeleteInput
 		}
 	}
 
-	if core.Sync != nil {
-		_ = core.Sync.OnMailboxRemoved(ctx, mailboxID)
-	}
-	draftIDs, err := listAllDraftIDs(ctx, core, mailboxID)
-	if err != nil {
-		return nil, MapError(err)
-	}
-	uploads, err := core.Store.Uploads().ListAllUploads(ctx)
-	if err != nil {
-		return nil, MapError(err)
-	}
-	var uploadIDs []string
 	var storageKeys []string
-	for _, u := range uploads {
-		if u.MailboxID == mailboxID {
-			uploadIDs = append(uploadIDs, u.ID)
-			if strings.TrimSpace(u.StorageKey) != "" {
-				storageKeys = append(storageKeys, u.StorageKey)
-			}
-		}
-	}
-	for _, key := range storageKeys {
-		if core.Files != nil {
-			if err := core.Files.Delete(key); err != nil {
-				return nil, APIError(http.StatusInternalServerError, "cleanup_failed", "mailbox cleanup failed")
-			}
-		}
-	}
 	if err := core.Store.InTx(ctx, func(st domain.Store) error {
+		draftIDs, err := listAllDraftIDs(ctx, st.Drafts(), mailboxID)
+		if err != nil {
+			return err
+		}
+		uploads, err := st.Uploads().ListAllUploads(ctx)
+		if err != nil {
+			return err
+		}
+		uploadIDs := make([]string, 0)
+		for _, u := range uploads {
+			if u.MailboxID != mailboxID {
+				continue
+			}
+			uploadIDs = append(uploadIDs, u.ID)
+			if key := strings.TrimSpace(u.StorageKey); key != "" {
+				storageKeys = append(storageKeys, key)
+			}
+		}
 		for _, id := range uploadIDs {
 			if err := st.Uploads().DeleteUpload(ctx, id); err != nil {
 				return err
@@ -626,6 +621,17 @@ func (s *Server) handleMailboxDelete(ctx context.Context, in *mailboxDeleteInput
 		return st.Mailboxes().DeleteMailbox(ctx, mailboxID)
 	}); err != nil {
 		return nil, MapError(err)
+	}
+	// Rows are gone; stop in-memory sync state and remove private files as a
+	// best-effort cleanup. A failed file removal leaves an unreferenced file,
+	// never a live row pointing at a deleted file.
+	if core.Sync != nil {
+		_ = core.Sync.OnMailboxRemoved(ctx, mailboxID)
+	}
+	for _, key := range storageKeys {
+		if core.Files != nil {
+			_ = core.Files.Delete(key)
+		}
 	}
 	out := &mailboxDeleteOutput{}
 	out.Body.OK = true

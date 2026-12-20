@@ -156,6 +156,14 @@ func (r *Runtime) prepareDatabaseTarget(profile *bootstrap.Profile, req Database
 	case store.EnginePostgres:
 		pgIn := req.Postgres
 		pgIn.PasswordCipher = ""
+		if strings.TrimSpace(pgIn.CACertPEM) == "" && profile.Database.Engine == store.EnginePostgres {
+			stored := profile.Database.Postgres
+			candidate := pgIn
+			candidate.CACertPEM = stored.CACertPEM
+			if samePostgresTarget(stored, candidate) {
+				pgIn.CACertPEM = stored.CACertPEM
+			}
+		}
 		pg, verr := normalizePostgresRequest(pgIn)
 		if verr != nil {
 			return nil, verr
@@ -297,9 +305,15 @@ func (r *Runtime) DatabaseApply(ctx context.Context, req DatabaseRequest) error 
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	// Hold the exclusive request gate and opMu so no API mutation or
+	// background worker can touch storage while the target is verified,
+	// recovered and swapped in.
+	releaseGate := r.EnterExclusive()
+	defer releaseGate()
 	r.opMu.Lock()
 	defer r.opMu.Unlock()
 	r.mu.RLock()
+	oldCore := r.core
 	closed := r.closed
 	r.mu.RUnlock()
 	if closed {
@@ -333,6 +347,13 @@ func (r *Runtime) DatabaseApply(ctx context.Context, req DatabaseRequest) error 
 	prevPaused := r.Paused()
 	r.SetPaused(true)
 	defer r.SetPaused(prevPaused)
+	r.stopCoreWorkers(oldCore)
+	swapped := false
+	defer func() {
+		if !swapped {
+			r.startCoreWorkers(oldCore)
+		}
+	}()
 
 	var (
 		st    domain.Store
@@ -386,10 +407,11 @@ func (r *Runtime) DatabaseApply(ctx context.Context, req DatabaseRequest) error 
 		cleanupNew()
 		return fmt.Errorf("%w: %s", domain.ErrUnavailable, initErrStorageUnavailable)
 	}
-	if err := r.runStartupRecovery(ctx, newCore); err != nil {
-		cleanupNew()
-		return fmt.Errorf("%w: %s", domain.ErrUnavailable, msgDatabaseUnavailable)
-	}
+	oldDB := profile.Database
+	// Commit the connection profile before running startup recovery so a
+	// failed save cannot leave the target database mutated without the new
+	// configuration. Recovery mutations happen only after the new profile is
+	// durable; on recovery failure the profile is reverted.
 	if _, err := r.bs.Update(func(p *bootstrap.Profile) error {
 		p.Database = newDB
 		return nil
@@ -397,7 +419,19 @@ func (r *Runtime) DatabaseApply(ctx context.Context, req DatabaseRequest) error 
 		cleanupNew()
 		return fmt.Errorf("%w: %s", domain.ErrUnavailable, msgProfileSaveFailed)
 	}
+	if err := r.runStartupRecovery(ctx, newCore); err != nil {
+		if _, rerr := r.bs.Update(func(p *bootstrap.Profile) error {
+			p.Database = oldDB
+			return nil
+		}); rerr != nil {
+			cleanupNew()
+			return fmt.Errorf("%w: %s", domain.ErrUnavailable, msgProfileSaveFailed)
+		}
+		cleanupNew()
+		return fmt.Errorf("%w: %s", domain.ErrUnavailable, msgDatabaseUnavailable)
+	}
 	r.installCore(newCore, true)
+	swapped = true
 	return nil
 }
 

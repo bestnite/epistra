@@ -31,13 +31,20 @@ type ListenerManager struct {
 	handler http.Handler
 	bs      *bootstrap.Store
 
-	mu       sync.Mutex
-	current  *listenerEntry
-	pending  *listenerEntry
-	closed   bool
-	ttl      time.Duration
-	onChange func()
+	mu         sync.Mutex
+	current    *listenerEntry
+	pending    *listenerEntry
+	retired    []*listenerEntry
+	retireStop chan struct{}
+	retireOnce sync.Once
+	closed     bool
+	ttl        time.Duration
+	onChange   func()
 }
+
+// initialListenerRetireGrace bounds how long the bootstrap listener keeps
+// serving after first-run activation promoted a different saved listener.
+const initialListenerRetireGrace = 2 * time.Minute
 
 // ListenerApplyResult reports the newly bound pending listener.
 type ListenerApplyResult struct {
@@ -117,6 +124,128 @@ func (r *Runtime) StartHTTP(ctx context.Context, handler http.Handler, listenOve
 	m.current = entry
 	m.startServing(entry)
 	r.listener = m
+	return nil
+}
+
+// listenerOwnsAddress reports whether this runtime's active HTTP manager
+// already owns the requested bind address, so a setup bind probe can succeed
+// without fighting the process's own bootstrap listener.
+func (r *Runtime) listenerOwnsAddress(cfg bootstrap.ListenerConfig) bool {
+	m := r.Listener()
+	if m == nil {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, e := range []*listenerEntry{m.current, m.pending} {
+		if e != nil && listenerCovers(e.cfg, cfg) {
+			return true
+		}
+	}
+	return false
+}
+
+func isWildcardHost(host string) bool {
+	h := strings.TrimSpace(host)
+	return h == "" || h == "0.0.0.0" || h == "::"
+}
+
+func hostEqualStrict(a, b string) bool {
+	a, b = strings.TrimSpace(a), strings.TrimSpace(b)
+	if isWildcardHost(a) || isWildcardHost(b) {
+		return isWildcardHost(a) && isWildcardHost(b)
+	}
+	if ipA, ipB := net.ParseIP(a), net.ParseIP(b); ipA != nil && ipB != nil {
+		return ipA.Equal(ipB)
+	}
+	return strings.EqualFold(strings.TrimSuffix(a, "."), strings.TrimSuffix(b, "."))
+}
+
+func listenerCovers(owned, requested bootstrap.ListenerConfig) bool {
+	if owned.Port != requested.Port {
+		return false
+	}
+	if isWildcardHost(requested.Host) {
+		return isWildcardHost(owned.Host)
+	}
+	if isWildcardHost(owned.Host) {
+		return true
+	}
+	return hostEqualStrict(owned.Host, requested.Host)
+}
+
+func sameListenerConfig(a, b bootstrap.ListenerConfig) bool {
+	return a.Port == b.Port && hostEqualStrict(a.Host, b.Host)
+}
+
+// preparedListener is a replacement listener socket bound before setup
+// activation commits, so a port conflict is reported without persisting a
+// profile whose chosen listener cannot serve.
+type preparedListener struct {
+	ln     net.Listener
+	actual bootstrap.ListenerConfig
+}
+
+// prepareSavedListener binds cfg when it differs from the active listener.
+// A nil return with nil error means no replacement is needed.
+func (m *ListenerManager) prepareSavedListener(cfg bootstrap.ListenerConfig) (*preparedListener, error) {
+	if m == nil {
+		return nil, nil
+	}
+	m.mu.Lock()
+	skip := m.closed || m.current == nil || sameListenerConfig(m.current.cfg, cfg)
+	m.mu.Unlock()
+	if skip {
+		return nil, nil
+	}
+	ln, actual, err := bindListener(cfg.Host, cfg.Port)
+	if err != nil {
+		return nil, err
+	}
+	return &preparedListener{ln: ln, actual: actual}, nil
+}
+
+// adoptPreparedListener promotes a socket bound by prepareSavedListener and
+// retires the old listener after a short grace period so the activation
+// response and completion screen can still load from the old origin. It takes
+// ownership of p and closes the socket on failure.
+func (m *ListenerManager) adoptPreparedListener(ctx context.Context, p *preparedListener) error {
+	if p == nil || p.ln == nil {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if m == nil {
+		_ = p.ln.Close()
+		return fmt.Errorf("%w: listener manager unavailable", domain.ErrUnavailable)
+	}
+	entry := newListenerEntry(p.actual, p.ln, m.handler)
+	m.mu.Lock()
+	if m.closed || m.current == nil {
+		m.mu.Unlock()
+		_ = p.ln.Close()
+		return fmt.Errorf("%w: listener manager is closed", domain.ErrUnavailable)
+	}
+	old := m.current
+	m.current = entry
+	m.retired = append(m.retired, old)
+	if m.retireStop == nil {
+		m.retireStop = make(chan struct{})
+	}
+	stop := m.retireStop
+	m.mu.Unlock()
+
+	m.startServing(entry)
+	go func() {
+		timer := time.NewTimer(initialListenerRetireGrace)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+			shutdownEntry(old, 5*time.Second)
+		case <-stop:
+		}
+	}()
 	return nil
 }
 
@@ -422,6 +551,11 @@ func (m *ListenerManager) Close() error {
 	m.closed = true
 	cur := m.current
 	pen := m.pending
+	retired := append([]*listenerEntry(nil), m.retired...)
+	m.retired = nil
+	if m.retireStop != nil {
+		m.retireOnce.Do(func() { close(m.retireStop) })
+	}
 	m.current = nil
 	m.pending = nil
 	if cur != nil && cur.timer != nil {
@@ -434,5 +568,8 @@ func (m *ListenerManager) Close() error {
 
 	shutdownEntry(pen, 2*time.Second)
 	shutdownEntry(cur, 2*time.Second)
+	for _, old := range retired {
+		shutdownEntry(old, 2*time.Second)
+	}
 	return nil
 }

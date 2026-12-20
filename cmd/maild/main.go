@@ -15,6 +15,7 @@ import (
 
 	"mail/internal/api"
 	"mail/internal/app"
+	"mail/web"
 )
 
 // version is overridden at build time with -ldflags "-X main.version=...".
@@ -58,7 +59,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	apiServer := api.NewServer(rt)
+	apiServer := api.NewServerWithAssets(rt, web.Dist())
 	if err := rt.StartHTTP(ctx, apiServer.Handler(), *listen); err != nil {
 		_ = rt.Close()
 		log.Printf("listener failed: %v", err)

@@ -132,6 +132,8 @@ type Service struct {
 	setupGlobal    *rateLimiter
 	recoveryIP     *rateLimiter
 	recoveryGlobal *rateLimiter
+	verifyIP       *rateLimiter
+	verifyGlobal   *rateLimiter
 }
 
 type pendingSetup struct {
@@ -171,6 +173,8 @@ func New(st Store, bs *bootstrap.Store, cipher *crypto.Cipher) *Service {
 	s.setupGlobal = newRateLimiter(now, 20, 10*time.Minute, 30*time.Second, 10*time.Minute)
 	s.recoveryIP = newRateLimiter(now, 5, 15*time.Minute, 30*time.Second, 15*time.Minute)
 	s.recoveryGlobal = newRateLimiter(now, 30, 15*time.Minute, time.Minute, 15*time.Minute)
+	s.verifyIP = newRateLimiter(now, 5, 15*time.Minute, 15*time.Second, 15*time.Minute)
+	s.verifyGlobal = newRateLimiter(now, 50, 15*time.Minute, time.Minute, 30*time.Minute)
 	return s
 }
 

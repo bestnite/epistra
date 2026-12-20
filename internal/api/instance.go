@@ -496,7 +496,7 @@ type listenerTestOutput struct {
 }
 
 func (s *Server) handleListenerTest(ctx context.Context, in *listenerInput) (*listenerTestOutput, error) {
-	if _, _, err := s.authWeb(ctx, in.Session, in.CSRF, false); err != nil {
+	if _, _, err := s.authWeb(ctx, in.Session, in.CSRF, true); err != nil {
 		return nil, err
 	}
 	host := strings.TrimSpace(in.Body.Host)

@@ -573,16 +573,34 @@ func (s *Service) Import(ctx context.Context, doc *ExportDoc, opts ImportOptions
 		return preview, fmt.Errorf("%w: settings store unavailable", domain.ErrUnavailable)
 	}
 	now := time.Now().UTC()
+	apply := func(svc *Service) error {
+		return svc.applyImportPlan(ctx, preview, plan, now)
+	}
+	if tx, ok := s.st.(interface {
+		InTx(context.Context, func(domain.Store) error) error
+	}); ok {
+		if err := tx.InTx(ctx, func(ts domain.Store) error {
+			return apply(&Service{st: ts})
+		}); err != nil {
+			return preview, err
+		}
+	} else if err := apply(s); err != nil {
+		return preview, err
+	}
+	return preview, nil
+}
+
+func (s *Service) applyImportPlan(ctx context.Context, preview *ImportPreview, plan *importPlan, now time.Time) error {
 	for _, ps := range plan.settings {
 		if err := s.putSetting(ctx, ps.scope, ps.owner, ps.key, ps.value, now); err != nil {
-			return preview, err
+			return err
 		}
 	}
 	if plan.replaceRules {
 		repo := s.rulesRepo()
 		existing, err := repo.ListRules(ctx)
 		if err != nil {
-			return preview, err
+			return err
 		}
 		existingByID := make(map[string]domain.Rule, len(existing))
 		for _, r := range existing {
@@ -600,13 +618,13 @@ func (s *Service) Import(ctx context.Context, doc *ExportDoc, opts ImportOptions
 				}
 				r.UpdatedAt = now
 				if err := repo.UpdateRule(ctx, &r); err != nil {
-					return preview, err
+					return err
 				}
 			} else {
 				r.CreatedAt = now
 				r.UpdatedAt = now
 				if err := repo.CreateRule(ctx, &r); err != nil {
-					return preview, err
+					return err
 				}
 			}
 			kept[r.ID] = true
@@ -615,13 +633,13 @@ func (s *Service) Import(ctx context.Context, doc *ExportDoc, opts ImportOptions
 		for _, old := range existing {
 			if !kept[old.ID] {
 				if err := repo.DeleteRule(ctx, old.ID); err != nil && !errors.Is(err, domain.ErrNotFound) {
-					return preview, err
+					return err
 				}
 			}
 		}
 		if len(orderedIDs) > 0 {
 			if err := repo.ReorderRules(ctx, orderedIDs); err != nil {
-				return preview, err
+				return err
 			}
 		}
 	}
@@ -629,11 +647,11 @@ func (s *Service) Import(ctx context.Context, doc *ExportDoc, opts ImportOptions
 		if len(plan.exceptions.Global) > 0 {
 			globalDoc, _, err := s.readExceptionSetting(ctx, ScopeGlobal, "global")
 			if err != nil {
-				return preview, err
+				return err
 			}
 			globalDoc.Global = mergeExceptionLists(globalDoc.Global, plan.exceptions.Global)
 			if err := s.writeExceptionSetting(ctx, ScopeGlobal, "global", globalDoc); err != nil {
-				return preview, err
+				return err
 			}
 		}
 		for _, target := range sortedKeys(plan.exceptions.ByMailbox) {
@@ -643,13 +661,13 @@ func (s *Service) Import(ctx context.Context, doc *ExportDoc, opts ImportOptions
 			}
 			mbDoc, _, err := s.readExceptionSetting(ctx, ScopeMailbox, target)
 			if err != nil {
-				return preview, err
+				return err
 			}
 			mbDoc.ByMailbox[target] = mergeExceptionLists(mbDoc.ByMailbox[target], list)
 			if err := s.writeExceptionSetting(ctx, ScopeMailbox, target, mbDoc); err != nil {
-				return preview, err
+				return err
 			}
 		}
 	}
-	return preview, nil
+	return nil
 }

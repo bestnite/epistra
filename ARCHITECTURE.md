@@ -582,6 +582,7 @@ opaque notification token and redirect to a validated local SPA route
 - `GET /api/recovery/status` → `{database:{engine, host?, port?, database?, sqlitePath?}, healthy, message, installationId}`.
 - `POST /api/recovery/test` `{database, databasePassword?}` → same check shape as setup validate (no data changes).
 - `POST /api/recovery/apply` `{database, databasePassword?}` → verifies installation identity, schema compatibility and draft file access, saves profile, swaps store, resumes; on failure preserves previous config. `{ok:true}`.
+- `POST /api/recovery/master-key` `{masterKey}` (recovery session, CSRF) → validates a base64url 32-byte key, refuses to overwrite a different existing key, saves the missing key and reinitializes the runtime; `{ok, ready}`.
 
 ### 6.2 Connections and mailboxes
 
@@ -672,13 +673,13 @@ opaque notification token and redirect to a validated local SPA route
 ### 6.5 Settings, instance, database, maintenance, notifications
 
 - `GET /api/settings?mailboxId=` → `{mailboxId, definitions:[Definition + current resolved value/source for this scope], snapshot: {items}, overrides:{global, mailbox}}`.
-- `PUT /api/settings` `{scope, ownerId?, values:{key:value}}` → validates as unit, requires mailboxId for mailbox scope; returns updated `GET` shape. Mailbox scope writes overrides only (inheritance); no silent partial saves.
+- `PUT /api/settings` `{scope, ownerId?, values:{key:value}}` → validates as unit, requires mailboxId for mailbox scope; returns updated `GET` shape. Mailbox scope writes overrides only (inheritance); no silent partial saves. Writes touching `security.*` require fresh auth (strict, even when `security.requireReauthForSensitive` is false); deleting or resetting security keys does too.
 - `DELETE /api/settings/{scope}/{ownerId}/{key}` → removes override (reset inherits). OwnerID for global is `"global"`.
 - `POST /api/settings/reset` `{scope, ownerId, keys?}` → section/keys reset; empty keys resets all overrides for scope/owner.
 - `GET /api/settings/export?includeExceptions=false` → ExportDoc JSON (download).
 - `POST /api/settings/import/preview` `{document, options:{includeExceptions?, mailboxMap?, destinationMap?}}` → ImportPreview (including new automatic image hosts if exceptions selected, unresolved references, disabled rules).
-- `POST /api/settings/import` same body → applies validated import; unresolved references stay disabled, never guessed; returns preview + applied.
-- `GET /api/notifications/destinations` → `{destinations:[DestinationView]}` (no secret values; `hasToken/hasSecret`, endpoint host, topic).
+- `POST /api/settings/import` same body (fresh auth) → applies the validated import atomically in one store transaction; unresolved references stay disabled, never guessed; returns preview + applied.
+- `GET /api/notifications/destinations` → `{destinations:[DestinationView]}` (no secret values and no full endpoint URL; `hasToken/hasSecret`, endpoint host, topic).
 - `POST /api/notifications/destinations` `{name, kind, enabled, privacyMax, endpoint?, topic?, token?, priority?, titleFormat?, clickLink?, secret?, header?}` (fresh auth if secret/token present) → validates target policy, encrypts secrets, returns DestinationView.
 - `PUT /api/notifications/destinations/{id}` non-secret fields; `POST /api/notifications/destinations/{id}/secret` `{token?, secret?, header?, clear?:bool}` (fresh auth) rotates/revokes write-only secrets; `DELETE /api/notifications/destinations/{id}` disables/cancels queued jobs and removes destination.
 - `POST /api/notifications/destinations/{id}/test` → explicit synthetic test delivery (not a mail event, no job); `{ok, status?, error?}` sanitized.

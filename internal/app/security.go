@@ -40,6 +40,8 @@ func (r *Runtime) RotateMasterKey(ctx context.Context, mode, importedKey string)
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
+	releaseGate := r.EnterExclusive()
+	defer releaseGate()
 	r.opMu.Lock()
 	defer r.opMu.Unlock()
 	r.mu.RLock()
@@ -290,6 +292,8 @@ func (r *Runtime) ImportMasterKey(ctx context.Context, encoded string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	releaseGate := r.EnterExclusive()
+	defer releaseGate()
 	r.opMu.Lock()
 	defer r.opMu.Unlock()
 	r.mu.RLock()
@@ -351,6 +355,8 @@ func (r *Runtime) RelocateDataDir(ctx context.Context, newDir string) (int, erro
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
+	releaseGate := r.EnterExclusive()
+	defer releaseGate()
 	r.opMu.Lock()
 	defer r.opMu.Unlock()
 	r.mu.RLock()
@@ -367,6 +373,13 @@ func (r *Runtime) RelocateDataDir(ctx context.Context, newDir string) (int, erro
 	if !r.Paused() {
 		return 0, fmt.Errorf("%w: workers_must_be_paused", domain.ErrConflict)
 	}
+	r.stopCoreWorkers(core)
+	swapped := false
+	defer func() {
+		if !swapped {
+			r.startCoreWorkers(core)
+		}
+	}()
 	if err := validateAbsoluteCleanPath(newDir); err != nil {
 		return 0, &domain.ValidationError{Fields: []domain.FieldError{{Field: "dataDir", Message: err.Error()}}}
 	}
@@ -434,6 +447,7 @@ func (r *Runtime) RelocateDataDir(ctx context.Context, newDir string) (int, erro
 		return copied, fmt.Errorf("%w: %s", domain.ErrUnavailable, initErrStorageUnavailable)
 	}
 	r.installCore(newCore, true)
+	swapped = true
 	return copied, nil
 }
 
