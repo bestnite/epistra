@@ -9,6 +9,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"mail/internal/app"
 	"mail/internal/domain"
 )
 
@@ -98,6 +99,16 @@ func (s *Server) handleStatus(ctx context.Context, in *struct {
 	if err != nil {
 		return nil, err
 	}
+	resp, err := s.buildStatus(ctx, core)
+	if err != nil {
+		return nil, err
+	}
+	return &statusOutput{Body: resp}, nil
+}
+
+// buildStatus is the shared status snapshot used by the HTTP status endpoint
+// and the MCP get_mail_status tool.
+func (s *Server) buildStatus(ctx context.Context, core *app.Core) (*statusResponse, error) {
 	resp := &statusResponse{
 		Version:       s.versionString(),
 		SetupComplete: s.RT.Initialized(),
@@ -255,7 +266,7 @@ func (s *Server) handleStatus(ctx context.Context, in *struct {
 	if profile, err := s.loadProfile(); err == nil {
 		resp.PendingListener = s.pendingListenerForProfile(profile)
 	}
-	return &statusOutput{Body: resp}, nil
+	return resp, nil
 }
 
 type maintenanceInput struct {

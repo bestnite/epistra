@@ -495,3 +495,16 @@ type CacheStats struct {
 	FailedJobs        int64 `json:"failedJobs"`
 	UnresolvedAug     int64 `json:"unresolvedAttempts"`
 }
+
+// MCPToken is an independently authenticated bearer credential for the MCP
+// endpoint. Its raw value is shown once at creation and only TokenHash is
+// stored. Scopes are normalized lowercase values from the MCP scope set.
+type MCPToken struct {
+	ID          string     `json:"id"`
+	Name        string     `json:"name"`
+	TokenPrefix string     `json:"tokenPrefix"`
+	TokenHash   string     `json:"-"`
+	Scopes      []string   `json:"scopes"`
+	CreatedAt   time.Time  `json:"createdAt"`
+	LastUsedAt  *time.Time `json:"lastUsedAt,omitempty"`
+}

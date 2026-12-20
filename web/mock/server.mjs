@@ -150,6 +150,7 @@ function initialState() {
     receiptSent: new Map(),
     sendAttempts: new Map(),
     attemptsByKey: new Map(),
+    mcpTokens: [],
     exports: [],
     privacy: {
       global: [
@@ -603,6 +604,32 @@ async function handleApi(req, res, url) {
     ] });
   }
   if (/^\/api\/auth\/sessions\/[^/]+$/.test(p) && method === 'DELETE') return send(res, 200, { ok: true });
+  if (p === '/api/mcp/tokens' && method === 'GET') {
+    return send(res, 200, { tokens: state.mcpTokens.map((x) => ({ ...x, scopes: [...x.scopes] })) });
+  }
+  if (p === '/api/mcp/tokens' && method === 'POST') {
+    const scopes = Array.isArray(jsonBody.scopes) && jsonBody.scopes.length ? jsonBody.scopes : ['read'];
+    const allowed = ['read', 'triage', 'compose', 'send'];
+    if (scopes.some((scope) => !allowed.includes(scope))) {
+      return sendError(res, 422, 'validation_failed', 'Validation failed', { errors: [{ field: 'scopes', message: 'scope is not supported' }] });
+    }
+    const raw = `mcp_mock_${Math.random().toString(36).slice(2)}${Math.random().toString(36).slice(2)}`;
+    const meta = {
+      id: uid('mtok'),
+      name: String(jsonBody.name || '').trim() || 'MCP client',
+      tokenPrefix: raw.slice(0, 16),
+      scopes: allowed.filter((scope) => scopes.includes(scope)),
+      createdAt: iso()
+    };
+    state.mcpTokens.unshift(meta);
+    return send(res, 200, { token: raw, mcpToken: meta });
+  }
+  const mcpTokenMatch = /^\/api\/mcp\/tokens\/([^/]+)$/.exec(p);
+  if (mcpTokenMatch && method === 'DELETE') {
+    const id = decodeURIComponent(mcpTokenMatch[1]);
+    state.mcpTokens = state.mcpTokens.filter((x) => x.id !== id);
+    return send(res, 200, { ok: true });
+  }
   if (p === '/api/auth/recovery-credential/renew') {
     if (!jsonBody.currentPassword) return sendError(res, 401, 'invalid_password', 'Password required');
     return send(res, 200, { recoveryCredential: 'rec_mock_NEW9-2K7P-LQ4X-8ZVD' });

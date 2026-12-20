@@ -111,7 +111,7 @@ func openTestPostgres(t *testing.T) *Store {
 		schema_migrations, meta, mailboxes, mailbox_credentials, folders, messages, message_folders,
 		sync_states, arrivals, settings, drafts, uploads, send_attempts,
 		destinations, rules, notification_jobs, notify_links, sessions,
-		oauth_states, unsubscribe_attempts, receipts
+		oauth_states, unsubscribe_attempts, receipts, mcp_tokens
 		CASCADE`)
 	noErr(t, err)
 	noErr(t, s.Migrate(ctx))
@@ -235,7 +235,7 @@ func testMigrationsMetaInstallation(t *testing.T, s *Store) {
 		"messages", "message_folders", "sync_states", "arrivals", "settings",
 		"drafts", "uploads", "send_attempts", "destinations", "rules",
 		"notification_jobs", "notify_links", "sessions", "oauth_states",
-		"unsubscribe_attempts", "receipts",
+		"unsubscribe_attempts", "receipts", "mcp_tokens",
 	}
 	quoted := make([]string, len(wantTables))
 	for i, name := range wantTables {

@@ -15,6 +15,7 @@ import type {
   MailboxDiscovery,
   MailboxTestResult,
   MailboxView,
+  MCPToken,
   MFAStatus,
   MessageDetail,
   MessagePage,
@@ -383,6 +384,12 @@ export const api = {
   security: {
     rotateMasterKey: (input: { mode: 'generate' | 'import'; masterKey?: string }) =>
       POST<{ ok: boolean; fingerprint?: string }>('/api/security/master-key/rotate', input)
+  },
+  mcp: {
+    tokens: () => GET<{ tokens: MCPToken[] }>('/api/mcp/tokens'),
+    createToken: (input: { name?: string; scopes: string[] }) =>
+      POST<{ token: string; mcpToken: MCPToken }>('/api/mcp/tokens', input),
+    revokeToken: (id: string) => DELETE<{ ok: boolean }>(`/api/mcp/tokens/${enc(id)}`)
   }
 };
 

@@ -56,6 +56,10 @@ type Server struct {
 	StartedAt time.Time
 
 	assets fs.FS
+
+	// uploadTickets holds one-shot MCP upload tickets in memory. It is process
+	// local by design: tickets are short-lived, single-use capabilities.
+	uploadTickets uploadTicketStore
 }
 
 // NewServer builds an API server around rt without embedded web assets.
@@ -317,7 +321,8 @@ func bodyLimitMiddleware(next http.Handler) http.Handler {
 		p := r.URL.Path
 		if (p == APIPrefix || strings.HasPrefix(p, APIPrefix+"/")) &&
 			r.Body != nil && methodMayHaveBody(r.Method) &&
-			!isMultipart(r.Header.Get("Content-Type")) {
+			!isMultipart(r.Header.Get("Content-Type")) &&
+			!strings.HasPrefix(p, mcpUploadTicketPathPrefix) {
 			r.Body = http.MaxBytesReader(w, r.Body, MaxRequestBodyBytes)
 		}
 		next.ServeHTTP(w, r)

@@ -200,6 +200,15 @@ func (s *Service) uploadBudgetBytes(ctx context.Context, mailboxID string) (int6
 	return int64(mb) * 1024 * 1024, mb, nil
 }
 
+// UploadBudget reports the effective max upload bytes and limit in MiB for a
+// mailbox, honoring mailbox overrides exactly as UploadFile does.
+func (s *Service) UploadBudget(ctx context.Context, mailboxID string) (int64, int, error) {
+	if err := s.requireStore(); err != nil {
+		return 0, 0, err
+	}
+	return s.uploadBudgetBytes(ctx, strings.TrimSpace(mailboxID))
+}
+
 func (s *Service) defaultMode(ctx context.Context, mailboxID string) (string, error) {
 	mode, err := s.settingString(ctx, mailboxID, settings.KeyComposeMode, defaultComposeMode)
 	if err != nil {

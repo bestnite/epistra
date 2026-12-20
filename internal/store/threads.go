@@ -252,6 +252,10 @@ func (r *messageRepo) baseMessageWhere(ctx context.Context, q domain.MessageQuer
 		where = append(where, `m.mailbox_id = ?`)
 		args = append(args, q.MailboxID)
 	}
+	if q.ThreadKey != "" {
+		where = append(where, threadKeySQL+` = ?`)
+		args = append(args, q.ThreadKey)
+	}
 	if q.FolderID != "" || q.FolderRole != "" {
 		subquery, subArgs, err := r.folderFilterSubquery(ctx, q)
 		if err != nil {

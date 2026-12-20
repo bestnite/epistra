@@ -75,6 +75,12 @@ func (s *Server) handleMessagesList(ctx context.Context, in *messagesListInput) 
 	if err != nil {
 		return nil, err
 	}
+	return s.listMessages(ctx, core, in)
+}
+
+// listMessages is the shared message listing implementation used by the HTTP
+// handler and the MCP tool layer.
+func (s *Server) listMessages(ctx context.Context, core *app.Core, in *messagesListInput) (*messagesListOutput, error) {
 	mailboxID := strings.TrimSpace(in.MailboxID)
 	folderID := strings.TrimSpace(in.FolderID)
 	beforeID := strings.TrimSpace(in.BeforeID)
@@ -525,13 +531,29 @@ func (s *Server) handleMessageDetail(ctx context.Context, in *messageDetailInput
 	if err != nil {
 		return nil, err
 	}
-	mode := strings.ToLower(strings.TrimSpace(in.Mode))
+	detail, err := s.messageDetail(ctx, core, sess.ID, in.ID, in.Mode)
+	if err != nil {
+		return nil, err
+	}
+	out := &messageDetailOutput{}
+	out.Body = detail
+	return out, nil
+}
+
+// messageDetail is the shared sanitized viewer read used by the HTTP handler
+// and MCP. Callers pass a stable, namespace-separated session id; MCP passes
+// a token-scoped id with no persisted one-time remote-content grants.
+func (s *Server) messageDetail(ctx context.Context, core *app.Core, sessionID, id, rawMode string) (*reader.Detail, error) {
+	if core == nil || core.Reader == nil {
+		return nil, APIError(http.StatusServiceUnavailable, "unavailable", "reader is unavailable")
+	}
+	mode := strings.ToLower(strings.TrimSpace(rawMode))
 	switch mode {
 	case "", "html", "simplified", "text":
 	default:
 		return nil, FieldError("mode", "mode must be html, simplified or text")
 	}
-	mailboxID, _, err := domain.ParseMessageID(in.ID)
+	mailboxID, _, err := domain.ParseMessageID(id)
 	if err != nil {
 		return nil, APIError(http.StatusNotFound, "not_found", "message not found")
 	}
@@ -542,19 +564,14 @@ func (s *Server) handleMessageDetail(ctx context.Context, in *messageDetailInput
 	if mb.State == domain.MailboxNeedsReauth {
 		return nil, APIError(http.StatusConflict, "reauthorization_required", "mailbox requires reauthorization")
 	}
-	if core.Reader == nil {
-		return nil, APIError(http.StatusServiceUnavailable, "unavailable", "reader is unavailable")
-	}
-	detail, err := core.Reader.Detail(ctx, sess.ID, in.ID, mode)
+	detail, err := core.Reader.Detail(ctx, sessionID, id, mode)
 	if err != nil {
 		return nil, MapError(err)
 	}
 	if detail == nil {
 		return nil, APIError(http.StatusNotFound, "not_found", "message not found")
 	}
-	out := &messageDetailOutput{}
-	out.Body = detail
-	return out, nil
+	return detail, nil
 }
 
 type mutationResult struct {
@@ -567,18 +584,24 @@ type mutationResult struct {
 type messagesMutateInput struct {
 	Session string `cookie:"mail_session"`
 	CSRF    string `header:"X-CSRF-Token"`
-	Body    struct {
-		IDs      []string `json:"ids,omitempty"`
-		ID       string   `json:"id,omitempty"`
-		Op       string   `json:"op,omitempty"`
-		FolderID string   `json:"folderId,omitempty"`
-	}
+	Body    messagesMutateBody
+}
+
+// messagesMutateBody is shared by the HTTP mutation endpoint and the MCP
+// update_messages tool.
+type messagesMutateBody struct {
+	IDs      []string `json:"ids,omitempty" jsonschema:"message ids to mutate"`
+	ID       string   `json:"id,omitempty" jsonschema:"a single message id to mutate"`
+	Op       string   `json:"op,omitempty" jsonschema:"operation: read, unread, flag, unflag, archive, trash, junk, not_junk, move, add_label or remove_label"`
+	FolderID string   `json:"folderId,omitempty" jsonschema:"folder id required for move, add_label and remove_label"`
+}
+
+type messagesMutateResponse struct {
+	Results []mutationResult `json:"results"`
 }
 
 type messagesMutateOutput struct {
-	Body struct {
-		Results []mutationResult `json:"results"`
-	}
+	Body messagesMutateResponse
 }
 
 func validMutationOp(op string) bool {
@@ -616,8 +639,14 @@ func (s *Server) handleMessagesMutate(ctx context.Context, in *messagesMutateInp
 	if err != nil {
 		return nil, err
 	}
-	op := strings.ToLower(strings.TrimSpace(in.Body.Op))
-	folderID := strings.TrimSpace(in.Body.FolderID)
+	return s.mutateMessages(ctx, core, in.Body)
+}
+
+// mutateMessages is the shared batch mutation implementation used by the HTTP
+// handler and MCP. Provider failures are isolated per message.
+func (s *Server) mutateMessages(ctx context.Context, core *app.Core, body messagesMutateBody) (*messagesMutateOutput, error) {
+	op := strings.ToLower(strings.TrimSpace(body.Op))
+	folderID := strings.TrimSpace(body.FolderID)
 	var fields []domain.FieldError
 	if !validMutationOp(op) {
 		fields = append(fields, domain.FieldError{Field: "op", Message: "op is not supported"})
@@ -629,8 +658,8 @@ func (s *Server) handleMessagesMutate(ctx context.Context, in *messagesMutateInp
 			fields = append(fields, domain.FieldError{Field: "folderId", Message: "folderId is invalid"})
 		}
 	}
-	rawIDs := append([]string(nil), in.Body.IDs...)
-	if single := strings.TrimSpace(in.Body.ID); single != "" {
+	rawIDs := append([]string(nil), body.IDs...)
+	if single := strings.TrimSpace(body.ID); single != "" {
 		found := false
 		for _, id := range rawIDs {
 			if strings.TrimSpace(id) == single {

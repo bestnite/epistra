@@ -27,6 +27,7 @@ func (s *Store) OAuthStates() domain.OAuthStateRepo   { return &oauthStateRepo{s
 func (s *Store) Unsubscribes() domain.UnsubscribeRepo { return &unsubscribeRepo{s} }
 func (s *Store) Receipts() domain.ReceiptRepo         { return &receiptRepo{s} }
 func (s *Store) Stats() domain.StatsRepo              { return &statsRepo{s} }
+func (s *Store) MCPTokens() domain.MCPTokenRepo       { return &mcpTokenRepo{s} }
 
 type metaRepo struct{ s *Store }
 

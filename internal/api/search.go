@@ -11,6 +11,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"mail/internal/app"
 	"mail/internal/domain"
 	"mail/internal/settings"
 )
@@ -341,6 +342,12 @@ func (s *Server) handleSearchLocal(ctx context.Context, in *searchLocalInput) (*
 	if err != nil {
 		return nil, err
 	}
+	return s.searchLocalCore(ctx, core, in)
+}
+
+// searchLocalCore is the shared local metadata search implementation used by
+// the HTTP handler and the MCP search_messages tool.
+func (s *Server) searchLocalCore(ctx context.Context, core *app.Core, in *searchLocalInput) (*searchLocalOutput, error) {
 	mailboxID := strings.TrimSpace(in.MailboxID)
 	folderID := strings.TrimSpace(in.FolderID)
 	text := strings.TrimSpace(in.Q)
@@ -663,6 +670,12 @@ func (s *Server) handleSearchProviders(ctx context.Context, in *searchProvidersI
 	if err != nil {
 		return nil, err
 	}
+	return s.searchProvidersCore(ctx, core, in)
+}
+
+// searchProvidersCore is the shared provider search implementation used by
+// the HTTP handler and the MCP search_messages tool.
+func (s *Server) searchProvidersCore(ctx context.Context, core *app.Core, in *searchProvidersInput) (*searchProvidersOutput, error) {
 	body := in.Body
 	var fields []domain.FieldError
 	rawMailboxes := body.Mailboxes

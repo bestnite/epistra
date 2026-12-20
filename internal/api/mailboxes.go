@@ -869,14 +869,16 @@ func (s *Server) handleMailboxClearCache(ctx context.Context, in *mailboxIDInput
 	return out, nil
 }
 
+type mailboxRefreshResponse struct {
+	MailboxID string `json:"mailboxId"`
+	Started   bool   `json:"started"`
+	Coalesced bool   `json:"coalesced"`
+	Skipped   bool   `json:"skipped"`
+	Reason    string `json:"reason,omitempty"`
+}
+
 type mailboxRefreshOutput struct {
-	Body struct {
-		MailboxID string `json:"mailboxId"`
-		Started   bool   `json:"started"`
-		Coalesced bool   `json:"coalesced"`
-		Skipped   bool   `json:"skipped"`
-		Reason    string `json:"reason,omitempty"`
-	}
+	Body mailboxRefreshResponse
 }
 
 func (s *Server) handleMailboxRefresh(ctx context.Context, in *mailboxIDInput) (*mailboxRefreshOutput, error) {
@@ -884,29 +886,39 @@ func (s *Server) handleMailboxRefresh(ctx context.Context, in *mailboxIDInput) (
 	if err != nil {
 		return nil, err
 	}
-	if _, err := loadMailbox(ctx, core, in.ID); err != nil {
+	body, err := s.refreshMailbox(ctx, core, in.ID)
+	if err != nil {
 		return nil, err
 	}
+	return &mailboxRefreshOutput{Body: body}, nil
+}
+
+// refreshMailbox is the shared coalesced inbox-trigger used by the HTTP
+// handler and the MCP refresh_mailbox tool.
+func (s *Server) refreshMailbox(ctx context.Context, core *app.Core, mailboxID string) (mailboxRefreshResponse, error) {
+	if _, err := loadMailbox(ctx, core, mailboxID); err != nil {
+		return mailboxRefreshResponse{}, err
+	}
 	if core.Sync == nil {
-		return nil, APIError(http.StatusServiceUnavailable, "unavailable", "sync is unavailable")
+		return mailboxRefreshResponse{}, APIError(http.StatusServiceUnavailable, "unavailable", "sync is unavailable")
 	}
 	if s.RT.Paused() {
-		return nil, APIError(http.StatusConflict, "workers_paused", "background workers are paused")
+		return mailboxRefreshResponse{}, APIError(http.StatusConflict, "workers_paused", "background workers are paused")
 	}
-	res, err := core.Sync.StartInbox(ctx, in.ID)
+	res, err := core.Sync.StartInbox(ctx, mailboxID)
 	if err != nil {
-		return nil, MapError(err)
+		return mailboxRefreshResponse{}, MapError(err)
 	}
 	if res.Skipped && res.Reason == "paused" && s.RT.Paused() {
-		return nil, APIError(http.StatusConflict, "workers_paused", "background workers are paused")
+		return mailboxRefreshResponse{}, APIError(http.StatusConflict, "workers_paused", "background workers are paused")
 	}
-	out := &mailboxRefreshOutput{}
-	out.Body.MailboxID = res.MailboxID
-	out.Body.Started = res.Started
-	out.Body.Coalesced = res.Coalesced
-	out.Body.Skipped = res.Skipped
-	out.Body.Reason = res.Reason
-	return out, nil
+	return mailboxRefreshResponse{
+		MailboxID: res.MailboxID,
+		Started:   res.Started,
+		Coalesced: res.Coalesced,
+		Skipped:   res.Skipped,
+		Reason:    res.Reason,
+	}, nil
 }
 
 type mailboxSyncOutput struct {

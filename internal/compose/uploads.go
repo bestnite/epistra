@@ -34,6 +34,10 @@ type UploadInput struct {
 	MailboxID           string
 	DraftID             string
 	Inline              bool
+	// UploadID optionally reserves the stored upload identifier. MCP upload
+	// tickets use it so the caller learns the final id before the one-shot
+	// upload URL is redeemed. Empty lets the service generate an id.
+	UploadID string
 }
 
 // UploadContent is a streamed authenticated preview/read handle.
@@ -238,7 +242,7 @@ func (s *Service) UploadFile(ctx context.Context, in UploadInput) (*domain.Uploa
 		contentType = detectAttachmentContentType(in.DeclaredContentType, data)
 	}
 
-	u, err := s.storeUploadBytes(ctx, mailboxID, draftID, filename, contentType, data, in.Inline, s.currentTime())
+	u, err := s.storeUploadBytesWithID(ctx, mailboxID, draftID, filename, contentType, data, in.Inline, s.currentTime(), in.UploadID)
 	if err != nil {
 		return nil, err
 	}
@@ -282,6 +286,10 @@ func detectAttachmentContentType(declared string, data []byte) string {
 // removing the file if the row cannot be committed. It is shared by uploads,
 // quoted embedded images, forwarded attachments and signature snapshots.
 func (s *Service) storeUploadBytes(ctx context.Context, mailboxID, draftID, filename, contentType string, data []byte, inline bool, now time.Time) (*domain.Upload, error) {
+	return s.storeUploadBytesWithID(ctx, mailboxID, draftID, filename, contentType, data, inline, now, "")
+}
+
+func (s *Service) storeUploadBytesWithID(ctx context.Context, mailboxID, draftID, filename, contentType string, data []byte, inline bool, now time.Time, preferredID string) (*domain.Upload, error) {
 	if err := s.requireStore(); err != nil {
 		return nil, err
 	}
@@ -293,7 +301,10 @@ func (s *Service) storeUploadBytes(ctx context.Context, mailboxID, draftID, file
 		contentType = strings.ToLower(strings.TrimSpace(contentType))
 		filename = cleanInlineFilename(filename)
 	}
-	unitID := domain.NewID("upl")
+	unitID := strings.TrimSpace(preferredID)
+	if unitID == "" {
+		unitID = domain.NewID("upl")
+	}
 	key := domain.NewID("f")
 	size, sum, err := s.files.Save(ctx, key, bytes.NewReader(data), int64(len(data))+1)
 	if err != nil {

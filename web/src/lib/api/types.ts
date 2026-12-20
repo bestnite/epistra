@@ -1025,3 +1025,14 @@ export interface ApiMessagePage {
   messages: MessageRow[];
   nextCursor?: { beforeTime: string; beforeId: string };
 }
+
+export type MCPScope = 'read' | 'triage' | 'compose' | 'send';
+
+export interface MCPToken {
+  id: string;
+  name: string;
+  tokenPrefix: string;
+  scopes: MCPScope[];
+  createdAt: string;
+  lastUsedAt?: string;
+}

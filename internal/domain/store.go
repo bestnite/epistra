@@ -37,6 +37,7 @@ type Store interface {
 	Unsubscribes() UnsubscribeRepo
 	Receipts() ReceiptRepo
 	Stats() StatsRepo
+	MCPTokens() MCPTokenRepo
 }
 
 type MetaRepo interface {
@@ -67,6 +68,7 @@ type FolderRepo interface {
 
 type MessageQuery struct {
 	MailboxID   string
+	ThreadKey   string // optional exact conversation key within MailboxID
 	FolderID    string // provider folder id; requires MailboxID when set
 	FolderRole  FolderRole
 	UnreadOnly  bool
@@ -242,6 +244,17 @@ type ReceiptRepo interface {
 
 type StatsRepo interface {
 	CacheStats(ctx context.Context) (CacheStats, error)
+}
+
+// MCPTokenRepo stores hashed bearer-token credentials for the built-in MCP
+// endpoint. Raw tokens are never persisted; TokenPrefix is only a short,
+// non-secret display hint and TokenHash is the lookup key.
+type MCPTokenRepo interface {
+	CreateToken(ctx context.Context, t *MCPToken) error
+	ListTokens(ctx context.Context) ([]MCPToken, error)
+	GetTokenByHash(ctx context.Context, hash string) (*MCPToken, error)
+	TouchToken(ctx context.Context, id string, at time.Time) error
+	DeleteToken(ctx context.Context, id string) error
 }
 
 // HistoryRetentionRepo is an optional store capability used by the background

@@ -46,7 +46,7 @@ internal/notifications/ rule evaluation, privacy filtering, ntfy/webhook jobs an
 internal/compose/     drafts, autosave versions, uploads, reply/forward drafts, MIME build, send attempts
 internal/reader/      sanitization, remote-content policy, links, shortcuts, unsubscribe, receipts
 internal/app/         composition root, services wiring, maintenance, key rotation, listener manager
-internal/api/         chi + Huma operations, middleware, error mapping, embedded SPA handler
+internal/api/         chi + Huma operations, built-in /mcp endpoint, middleware, error mapping, embedded SPA handler
 web/                  Svelte 5 + Vite SPA; web/embed.go embeds web/dist
 scripts/              build/check/openapi/test helpers
 ```
@@ -584,6 +584,10 @@ restart or launch overlapping runs.
   http_status, detail, created_at, updated_at).
 - `receipts` (id PK, mailbox_id, message_id, recipient, status, attempt_id, detail,
   created_at, updated_at; UNIQUE(mailbox_id, message_id, recipient)).
+- `mcp_tokens` (id PK, name, token_prefix, token_hash UNIQUE, scopes_json,
+  created_at, last_used_at). Schema migration 6 adds this table. Raw bearer
+  tokens are shown once at creation and never persisted; only SHA-256 hashes and
+  a short non-secret prefix are stored.
 
 Timestamps are stored as integer Unix milliseconds (or portable TEXT RFC3339) —
 pick one and keep it consistent; adapters convert to `time.Time`. Booleans as
@@ -758,6 +762,49 @@ opaque notification token and redirect to a validated local SPA route
 - `POST /api/database/test` `{engine, sqlitePath?, postgres?, password?, approvePrivate?:bool}` → connectivity/permissions/schema test without modifying data. Private endpoints allowed only when the exact host/port/database was approved in the same request (`approvePrivate: true` bound to the destination); PostgreSQL requires verified TLS (verify-ca/verify-full; require for local CA? `verify-full`/`verify-ca` with CA PEM; accept `require` only when no CA verification? Design requires server identity verification → allow `verify-full`/`verify-ca` only, reject `require`). Returns `{ok, checks:[{name, ok, message}]}`.
 - `POST /api/database/apply` `{engine, sqlitePath?, postgres?, password?, approvePrivate?:bool}` (fresh auth) → accepts only the installation's current engine; pauses workers; verifies installation identity and schema compatibility, file access, then saves profile and swaps the store; on failure keeps previous config and reports. Never creates/replaces with an empty store or mismatched installation. `{ok:true}`.
 - Security endpoints: `POST /api/security/master-key/rotate` `{mode:"generate"|"import", masterKey?}` (fresh auth) → re-encrypts all stored secrets under a new master key atomically; old key file replaced only after all records succeed; returns `{fingerprint, ok}` (does not print the key). `POST /api/security/master-key/import` optional variant. Master key operations must fail safely with no partial re-encryption (write new ciphertexts in a transaction after computing them).
+
+### 6.6 MCP endpoint and upload tickets
+
+- `POST /mcp` is the built-in stateless Streamable HTTP MCP endpoint (JSON
+  responses, no MCP session id). It requires `Authorization: Bearer <token>`;
+  cookies and CSRF are never accepted. The handler uses the official Go MCP SDK
+  and validates tokens by hash on every request. Tool annotations are hints only:
+  the server registers and enforces tools by the token's scopes.
+- `GET /api/mcp/tokens` (session) → `{tokens:[{id,name,tokenPrefix,scopes,createdAt,lastUsedAt?}]}`.
+  `POST /api/mcp/tokens` `{name?, scopes?:["read"|"triage"|"compose"|"send"]}`
+  (session, CSRF, fresh auth strict) → `{token, mcpToken}`; the raw token is
+  returned only here. Empty scopes default to `["read"]`; unknown scopes fail
+  validation. `DELETE /api/mcp/tokens/{id}` (session, CSRF, fresh auth strict) →
+  `{ok:true}` and revokes access immediately.
+- MCP tools by scope:
+  - `read`: `get_mail_status`, `list_messages`, `search_messages`, `get_message`,
+    `get_thread`, `get_draft`, `list_drafts`, `get_send_attempt`. `get_message`
+    uses the sanitized reader with a token-scoped synthetic session id, never
+    marks mail read, and never enables remote content. `search_messages` can
+    search cached metadata locally or selected mailboxes at providers, surfacing
+    per-mailbox errors and unsupported conditions.
+  - `triage`: `update_messages` (batch read/unread/flag/unflag/archive/trash/
+    junk/not_junk/move/label operations with per-message results) and
+    `refresh_mailbox` (coalesced inbox trigger).
+  - `compose`: `create_draft` (new full draft or server-prefilled reply/
+    reply_all/forward), `update_draft` (partial patch with expectedVersion
+    conflict payload), `delete_draft`, and `request_upload_url`.
+  - `send`: `send_draft` only; it freezes one saved revision, requires
+    `expectedVersion` and a caller `idempotencyKey`, records an attempt, and
+    never retries automatically. There is no one-step send tool.
+- `request_upload_url` accepts `{mailboxId, draftId, filename, inline?,
+  contentType?}` and returns `{uploadId, url, method:"PUT", expiresAt, maxBytes}`.
+  The URL is an absolute `publicBaseUrl` URL under `/api/uploads/ticket/{token}`
+  and is bound to the mailbox, editable draft and reserved upload id. The raw
+  token has 256 bits of entropy, is stored only as a hash in a bounded in-memory
+  map, expires after 10 minutes, and works once.
+  `PUT /api/uploads/ticket/{token}` accepts raw bytes (no cookies or CSRF),
+  returns `{upload: Upload}` with the reserved upload id, and delegates all
+  budget, filename sanitization, inline raster validation, ownership, storage
+  and orphan-cleanup behavior to `compose.Service.UploadFile`. Expired or unknown
+  tickets return 404; an already-used ticket returns 410. Both endpoints are
+  `no-store`. Deployment proxies must forward `/mcp` and `/api/uploads/ticket/`
+  to the mail server on the same public origin as `publicBaseUrl`.
 
 ## 7. Package behavior requirements (summary)
 
@@ -1053,7 +1100,10 @@ This is getting long; let's continue but avoid overanalyzing inside doc. Worker 
     redacted payload, higher-priority override, undo mute), Resource limits,
     Security (password change, session lifetime, sessions list/revoke, fresh-auth
     prompt, TOTP enrollment/disable, passkey add/remove, master key rotate/import, recovery credential renew, setup status
-    permanently disabled), Server & network (public URL with callback preview,
+    permanently disabled), MCP (built-in endpoint URL with copy, token creation
+    with read/triage/compose/send scope selection, one-time token reveal and
+    copy, token list with prefix/scopes/created/last-used, revoke confirmation),
+    Server & network (public URL with callback preview,
     listener test/apply with reconnect confirmation modal + auto-revert notice,
     allowlist entries, data directory move with paused workers), Database (engine
     fixed label, SQLite path / Postgres connection form with TLS settings, CA,
@@ -1103,7 +1153,8 @@ This is getting long; let's continue but avoid overanalyzing inside doc. Worker 
   rule evaluation/preview/delivery retry/cancel/redaction/unique jobs, compose
   MIME alternatives/cid/attachments/Bcc/size/idempotency/draft conflicts/uploads,
   reader sanitize/remote policy/links/unsubscribe eligibility+submission idempotency/
-  receipts/code detection.
+  receipts/code detection; MCP token hashing/revocation/scope filtering, built-in
+  tool round trips, and one-shot upload tickets/expiry/upload-id binding.
 - Frontend: `svelte-check`, production build; browser smoke/screenshots at 1280 and
   390 widths after integration.
 - CI workflow builds pure-Go release matrix with `CGO_ENABLED=0`, runs backend tests

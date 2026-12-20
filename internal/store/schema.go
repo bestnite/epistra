@@ -1,7 +1,7 @@
 package store
 
 // SchemaVersion is the latest schema version known to this binary.
-const SchemaVersion int64 = 5
+const SchemaVersion int64 = 6
 
 type migration struct {
 	Version    int64
@@ -367,6 +367,21 @@ var migrations = []migration{
 			`UPDATE messages SET thread_key = CASE WHEN thread_id <> '' THEN 'p:' || thread_id ELSE 'm:' || id END WHERE thread_key = ''`,
 			`CREATE INDEX IF NOT EXISTS idx_messages_mailbox_thread ON messages(mailbox_id, thread_key, received_ms DESC, id DESC)`,
 			`CREATE INDEX IF NOT EXISTS idx_messages_mailbox_rfc_id ON messages(mailbox_id, rfc_message_id)`,
+		},
+	},
+	{
+		Version: 6,
+		Statements: []string{
+			`CREATE TABLE IF NOT EXISTS mcp_tokens (
+				id TEXT PRIMARY KEY,
+				name TEXT NOT NULL,
+				token_prefix TEXT NOT NULL,
+				token_hash TEXT NOT NULL UNIQUE,
+				scopes_json TEXT NOT NULL DEFAULT '[]',
+				created_at BIGINT NOT NULL,
+				last_used_at BIGINT NOT NULL DEFAULT 0
+			)`,
+			`CREATE INDEX IF NOT EXISTS idx_mcp_tokens_created ON mcp_tokens(created_at DESC, id DESC)`,
 		},
 	},
 }
