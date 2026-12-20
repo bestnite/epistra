@@ -454,6 +454,11 @@ export const zhCN = {
   'list.mailboxTag': '收件邮箱：{mailbox}',
   'list.noSubject': '（无主题）',
   'list.justNow': '刚刚',
+  'list.threadCount': '{count} 封',
+  'list.threadMessages': '会话内共 {count} 封',
+  'list.expandThread': '展开会话（{count} 封）',
+  'list.collapseThread': '折叠会话（{count} 封）',
+  'list.selectThread': '选择会话：{subject}（{count} 封）',
 
   // Reader
   'reader.back': '返回列表',
@@ -1010,9 +1015,16 @@ export const zhCN = {
 
   // Search
   'search.title': '搜索邮件',
-  'search.subtitle': '搜索本地近期元数据，或通过服务商搜索旧邮件。',
+  'search.subtitle': '默认搜索本地缓存，可按需开启上游邮件服务器搜索。',
   'search.tabLocal': '本地缓存',
   'search.tabProviders': '服务商搜索',
+  'search.upstreamToggle': '搜索邮件服务器',
+  'search.upstreamHint': '默认关闭；开启后会调用上游搜索并合并结果。',
+  'search.upstreamStatusTitle': '上游搜索状态',
+  'search.shownCount': '已显示 {count} 封邮件',
+  'search.localBodyOnlyUpstream': '本地缓存不支持“正文”条件，请开启“搜索邮件服务器”或移除该条件。',
+  'search.emptyPartial': '在已完成的来源中未找到匹配邮件；部分邮箱查询未成功。',
+  'search.emptyUpstream': '没有找到匹配的邮件。',
   'search.query': '关键词',
   'search.queryPlaceholder': '搜索主题、发件人、片段…',
   'search.filters': '筛选条件',

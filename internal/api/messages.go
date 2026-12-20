@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"mime"
 	"net/http"
@@ -25,10 +26,23 @@ type messageCursor struct {
 
 type messagePageResponse struct {
 	Messages       []messageRow           `json:"messages"`
+	Threads        []messageThreadRow     `json:"threads,omitempty"`
 	NextCursor     *messageCursor         `json:"nextCursor,omitempty"`
 	Source         string                 `json:"source"`
 	Exhausted      bool                   `json:"exhausted,omitempty"`
 	ProviderErrors []messageProviderError `json:"providerErrors,omitempty"`
+}
+
+type messageThreadRow struct {
+	Key            string       `json:"key"`
+	MailboxID      string       `json:"mailboxId"`
+	ThreadKey      string       `json:"threadKey"`
+	LatestID       string       `json:"latestId"`
+	MessageCount   int          `json:"messageCount"`
+	UnreadCount    int          `json:"unreadCount"`
+	FlaggedCount   int          `json:"flaggedCount"`
+	HasAttachments bool         `json:"hasAttachments"`
+	Messages       []messageRow `json:"messages"`
 }
 
 type messageProviderError struct {
@@ -49,6 +63,7 @@ type messagesListInput struct {
 	BeforeID   string `query:"beforeId"`
 	Limit      int    `query:"limit"`
 	Fallback   bool   `query:"fallback"`
+	Threaded   bool   `query:"threaded"`
 }
 
 type messagesListOutput struct {
@@ -135,11 +150,6 @@ func (s *Server) handleMessagesList(ctx context.Context, in *messagesListInput) 
 		BeforeID:    beforeID,
 		Limit:       reqLimit,
 	}
-	rows, err := core.Store.Messages().ListMessages(ctx, query)
-	if err != nil {
-		return nil, MapError(err)
-	}
-	rows, hasMore := trimMessagePage(rows, limit)
 	mailboxList, err := core.Store.Mailboxes().ListMailboxes(ctx)
 	if err != nil {
 		return nil, MapError(err)
@@ -151,6 +161,82 @@ func (s *Server) handleMessagesList(ctx context.Context, in *messagesListInput) 
 	source := "cache"
 	exhausted := false
 	var providerErrors []messageProviderError
+	out := &messagesListOutput{Body: messagePageResponse{Source: "cache"}}
+	if in.Threaded {
+		threads, err := core.Store.Messages().ListThreads(ctx, query)
+		if err != nil {
+			return nil, MapError(err)
+		}
+		threads, hasMore := trimThreadPage(threads, limit)
+		if in.Fallback {
+			fallbackScope := search == "" && (folderID != "" || roleFilter == domain.FolderInbox)
+			switch {
+			case !fallbackScope:
+				exhausted = !hasMore
+			case !hasMore:
+				boundary := time.Time{}
+				if len(threads) > 0 {
+					boundary = threads[len(threads)-1].LatestAt
+				} else if !beforeTime.IsZero() {
+					boundary = beforeTime
+				}
+				fetch, ferr := s.fetchOlderMessages(ctx, core, mailboxList, mailboxID, folderID, roleFilter, unreadOnly, flaggedOnly, boundary, limit)
+				if ferr != nil {
+					return nil, MapError(ferr)
+				}
+				if fetch.queried {
+					source = "provider"
+					threads, err = core.Store.Messages().ListThreads(ctx, query)
+					if err != nil {
+						return nil, MapError(err)
+					}
+					threads, hasMore = trimThreadPage(threads, limit)
+				}
+				exhausted = fetch.exhausted && !hasMore
+				providerErrors = fetch.errors
+			}
+		}
+		out.Body.Threads = make([]messageThreadRow, 0, len(threads))
+		for _, thread := range threads {
+			mb := mailboxes[thread.MailboxID]
+			row := messageThreadRow{
+				Key:          threadResponseKey(thread.MailboxID, thread.ThreadKey),
+				MailboxID:    thread.MailboxID,
+				ThreadKey:    thread.ThreadKey,
+				LatestID:     thread.LatestID,
+				MessageCount: len(thread.Messages),
+				Messages:     make([]messageRow, 0, len(thread.Messages)),
+			}
+			for _, m := range thread.Messages {
+				if m.Unread {
+					row.UnreadCount++
+				}
+				if m.Flagged {
+					row.FlaggedCount++
+				}
+				if m.HasAttachments {
+					row.HasAttachments = true
+				}
+				row.Messages = append(row.Messages, makeMessageRow(m, mb.Name, mb.Email))
+			}
+			out.Body.Threads = append(out.Body.Threads, row)
+		}
+		out.Body.Source = source
+		out.Body.Exhausted = exhausted
+		out.Body.ProviderErrors = providerErrors
+		// Keep the boundary cursor even when the cache has no more threads:
+		// the client uses it to request older provider pages through fallback.
+		if len(threads) > 0 {
+			last := threads[len(threads)-1]
+			out.Body.NextCursor = &messageCursor{BeforeTime: last.LatestAt.UTC(), BeforeID: last.LatestID}
+		}
+		return out, nil
+	}
+	rows, err := core.Store.Messages().ListMessages(ctx, query)
+	if err != nil {
+		return nil, MapError(err)
+	}
+	rows, hasMore := trimMessagePage(rows, limit)
 	if in.Fallback {
 		fallbackScope := search == "" && (folderID != "" || roleFilter == domain.FolderInbox)
 		switch {
@@ -186,7 +272,6 @@ func (s *Server) handleMessagesList(ctx context.Context, in *messagesListInput) 
 		mb := mailboxes[m.MailboxID]
 		outRows = append(outRows, makeMessageRow(m, mb.Name, mb.Email))
 	}
-	out := &messagesListOutput{}
 	out.Body.Messages = outRows
 	out.Body.Source = source
 	out.Body.Exhausted = exhausted
@@ -196,6 +281,20 @@ func (s *Server) handleMessagesList(ctx context.Context, in *messagesListInput) 
 		out.Body.NextCursor = &messageCursor{BeforeTime: last.ReceivedAt.UTC(), BeforeID: last.ID}
 	}
 	return out, nil
+}
+
+func threadResponseKey(mailboxID, threadKey string) string {
+	return base64.RawURLEncoding.EncodeToString([]byte(mailboxID + "\x00" + threadKey))
+}
+
+func trimThreadPage(threads []domain.MessageThread, limit int) ([]domain.MessageThread, bool) {
+	if len(threads) > limit {
+		return threads[:limit], true
+	}
+	if limit >= mailMaxPageLimit && len(threads) == limit {
+		return threads, true
+	}
+	return threads, false
 }
 
 func trimMessagePage(rows []domain.MessageMeta, limit int) ([]domain.MessageMeta, bool) {

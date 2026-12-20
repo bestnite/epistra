@@ -455,6 +455,11 @@ export const en: Record<MessageKey, string> = {
   'list.mailboxTag': 'Receiving mailbox: {mailbox}',
   'list.noSubject': '(No subject)',
   'list.justNow': 'Just now',
+  'list.threadCount': '{count}',
+  'list.threadMessages': '{count} messages in conversation',
+  'list.expandThread': 'Expand conversation ({count} messages)',
+  'list.collapseThread': 'Collapse conversation ({count} messages)',
+  'list.selectThread': 'Select conversation: {subject} ({count} messages)',
 
   // Reader
   'reader.back': 'Back to list',
@@ -1011,9 +1016,16 @@ export const en: Record<MessageKey, string> = {
 
   // Search
   'search.title': 'Search mail',
-  'search.subtitle': 'Search recent local metadata, or find older mail through providers.',
+  'search.subtitle': 'Searches local cache by default; enable upstream mail server search when needed.',
   'search.tabLocal': 'Local cache',
   'search.tabProviders': 'Provider search',
+  'search.upstreamToggle': 'Search mail servers',
+  'search.upstreamHint': 'Off by default; when on, upstream search runs and results are merged.',
+  'search.upstreamStatusTitle': 'Upstream search status',
+  'search.shownCount': '{count} messages shown',
+  'search.localBodyOnlyUpstream': 'Local cache does not support a body condition. Turn on "Search mail servers" or remove that condition.',
+  'search.emptyPartial': 'No matching mail found in completed sources; some mailboxes failed to search.',
+  'search.emptyUpstream': 'No matching mail found.',
   'search.query': 'Keywords',
   'search.queryPlaceholder': 'Search subject, sender, snippet…',
   'search.filters': 'Filters',

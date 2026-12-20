@@ -296,10 +296,10 @@ func TestBaselineSyncPaginationAndMetadataMapping(t *testing.T) {
 				t.Errorf("m1 format = %q", r.URL.Query().Get("format"))
 			}
 			headers := r.URL.Query()["metadataHeaders"]
-			if len(headers) != 8 {
+			if len(headers) != 10 {
 				t.Errorf("metadataHeaders = %v", headers)
 			}
-			for _, want := range []string{"From", "To", "Cc", "Reply-To", "Subject", "List-ID", "Message-ID", "Date"} {
+			for _, want := range []string{"From", "To", "Cc", "Reply-To", "Subject", "List-ID", "Message-ID", "In-Reply-To", "References", "Date"} {
 				found := false
 				for _, h := range headers {
 					if h == want {

@@ -13,7 +13,7 @@ import (
 
 type messageRepo struct{ s *Store }
 
-const messageCols = `id, mailbox_id, provider_id, thread_id, subject, from_name,
+const messageCols = `id, mailbox_id, provider_id, thread_id, thread_key, subject, from_name,
 	from_address, reply_to, to_json, cc_json, list_id, snippet, received_ms, date_ms,
 	unread, flagged, junk, phishing, has_attachments, size, cached_at`
 
@@ -22,7 +22,7 @@ func scanMessageBasics(row rowScanner) (*domain.MessageMeta, error) {
 	var toJSON, ccJSON string
 	var receivedMS, dateMS, size, cachedMS int64
 	var unread, flagged, junk, phishing, hasAttachments int64
-	err := row.Scan(&m.ID, &m.MailboxID, &m.ProviderID, &m.ThreadID, &m.Subject,
+	err := row.Scan(&m.ID, &m.MailboxID, &m.ProviderID, &m.ThreadID, &m.ThreadKey, &m.Subject,
 		&m.FromName, &m.FromAddress, &m.ReplyTo, &toJSON, &ccJSON, &m.ListID,
 		&m.Snippet, &receivedMS, &dateMS, &unread, &flagged, &junk, &phishing,
 		&hasAttachments, &size, &cachedMS)
@@ -103,6 +103,19 @@ func (r *messageRepo) upsertOne(ctx context.Context, ts *Store, m *domain.Messag
 	if m.ID == "" {
 		m.ID = domain.MessageID(m.MailboxID, m.ProviderID)
 	}
+	rfcID := normalizeRFCID(m.MessageIDHeader)
+	refs := mergeRFCIDs(parseRFCIDs(m.InReplyToHeader), parseRFCIDs(m.ReferencesHeader))
+	filteredRefs := refs[:0]
+	for _, id := range refs {
+		if id != rfcID {
+			filteredRefs = append(filteredRefs, id)
+		}
+	}
+	refs = filteredRefs
+	threadKey, err := r.assignThread(ctx, ts, m, rfcID, refs)
+	if err != nil {
+		return err
+	}
 	toJSON, err := jsonSlice(m.To)
 	if err != nil {
 		return err
@@ -113,12 +126,14 @@ func (r *messageRepo) upsertOne(ctx context.Context, ts *Store, m *domain.Messag
 	}
 	var id string
 	err = ts.queryRow(ctx, `INSERT INTO messages (
-		id, mailbox_id, provider_id, thread_id, subject, from_name, from_address,
+		id, mailbox_id, provider_id, thread_id, thread_key, rfc_message_id, subject, from_name, from_address,
 		reply_to, to_json, cc_json, list_id, snippet, received_ms, date_ms,
 		unread, flagged, junk, phishing, has_attachments, size, cached_at
-	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	ON CONFLICT(mailbox_id, provider_id) DO UPDATE SET
 		thread_id = excluded.thread_id,
+		thread_key = excluded.thread_key,
+		rfc_message_id = excluded.rfc_message_id,
 		subject = excluded.subject,
 		from_name = excluded.from_name,
 		from_address = excluded.from_address,
@@ -137,7 +152,7 @@ func (r *messageRepo) upsertOne(ctx context.Context, ts *Store, m *domain.Messag
 		size = excluded.size,
 		cached_at = excluded.cached_at
 	RETURNING id`,
-		m.ID, m.MailboxID, m.ProviderID, m.ThreadID, m.Subject, m.FromName,
+		m.ID, m.MailboxID, m.ProviderID, m.ThreadID, threadKey, rfcID, m.Subject, m.FromName,
 		m.FromAddress, m.ReplyTo, toJSON, ccJSON, m.ListID, m.Snippet,
 		ms(m.ReceivedAt), ms(m.DateHeader), boolInt(m.Unread), boolInt(m.Flagged),
 		boolInt(m.Junk), boolInt(m.Phishing), boolInt(m.HasAttachments), m.Size,
@@ -154,6 +169,9 @@ func (r *messageRepo) upsertOne(ctx context.Context, ts *Store, m *domain.Messag
 			VALUES (?, ?, ?)`, id, m.MailboxID, folderID); err != nil {
 			return mapWriteError("upsert message folder", err)
 		}
+	}
+	if err := r.replaceMessageRefs(ctx, ts, *m, refs); err != nil {
+		return err
 	}
 	return nil
 }

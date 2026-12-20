@@ -26,18 +26,28 @@
     Menu, Pencil, Search, RefreshCw, Inbox, Mail, MailOpen, Star,
     StarOff, Archive, Trash2, Paperclip, TriangleAlert, LoaderCircle, X, CheckCircle2,
     Settings, WifiOff, CheckCheck, MoreHorizontal, Reply, ReplyAll, Forward,
-    FolderInput, ShieldX, ShieldCheck, SlidersHorizontal
+    FolderInput, ShieldX, ShieldCheck, SlidersHorizontal, ChevronRight, ChevronDown
   } from '@lucide/svelte';
 
   type Filter = 'all' | 'unread' | 'flagged';
   type BatchOp = 'read' | 'unread' | 'flag' | 'unflag' | 'archive' | 'trash' | 'junk';
   type SingleOp = 'read' | 'unread' | 'flag' | 'unflag' | 'archive' | 'trash' | 'junk' | 'not_junk' | 'move';
+  type ThreadGroup = {
+    key: string;
+    messages: MessageRow[];
+    latest: MessageRow;
+    unreadCount: number;
+    flaggedCount: number;
+    hasAttachments: boolean;
+  };
   const NORMAL_REFRESH_MS = 30000;
   const SYNC_ACTIVE_REFRESH_MS = 2000;
 
   let mailboxes = $state<MailboxView[]>([]);
   let status = $state<StatusResponse | null>(null);
   let messages = $state<MessageRow[]>([]);
+  let nextCursor = $state<{ beforeTime: string; beforeId: string } | null>(null);
+  let expandedThreads = $state<Set<string>>(new Set());
   let listLoading = $state(true);
   let listLoaded = $state(false);
   let listError = $state('');
@@ -76,7 +86,7 @@
   let quickSearch = $state('');
   let advancedOpen = $state(false);
   let advancedInitial = $state<SearchFormState>({
-    tab: 'local',
+    upstream: false,
     q: '',
     matchAny: false,
     conditions: [newConditionDraft()],
@@ -115,6 +125,36 @@
   const unified = $derived(!mailboxId && !folderId);
   const singlePane = $derived(isNarrow || layout === 'single');
   const contextKey = $derived(`${mailboxId || 'all'}|${folderId || folderRole}|${filter}`);
+  const threadGroups = $derived.by<ThreadGroup[]>(() => {
+    const map = new Map<string, MessageRow[]>();
+    for (const m of messages) {
+      const key = `${m.mailboxId}\u0000${m.threadKey || m.id}`;
+      const list = map.get(key);
+      if (list) list.push(m);
+      else map.set(key, [m]);
+    }
+    const groups: ThreadGroup[] = [];
+    for (const [key, list] of map) {
+      list.sort((a, b) => {
+        const diff = new Date(a.receivedAt).getTime() - new Date(b.receivedAt).getTime();
+        return diff !== 0 ? diff : a.id.localeCompare(b.id);
+      });
+      const latest = list[list.length - 1];
+      groups.push({
+        key,
+        messages: list,
+        latest,
+        unreadCount: list.filter((m) => m.unread).length,
+        flaggedCount: list.filter((m) => m.flagged).length,
+        hasAttachments: list.some((m) => m.hasAttachments)
+      });
+    }
+    groups.sort((a, b) => {
+      const diff = new Date(b.latest.receivedAt).getTime() - new Date(a.latest.receivedAt).getTime();
+      return diff !== 0 ? diff : b.latest.id.localeCompare(a.latest.id);
+    });
+    return groups;
+  });
   const selectedMailbox = $derived(mailboxes.find((m) => m.id === mailboxId) || null);
   const currentFolder = $derived.by(() => {
     if (!folderId) return null;
@@ -475,6 +515,8 @@
     listSeq += 1;
     moreSeq += 1;
     messages = [];
+    nextCursor = null;
+    restoreThreadExpansion(key);
     listError = '';
     listLoaded = false;
     listLoading = true;
@@ -547,13 +589,17 @@
       const params: Parameters<typeof api.messages.list>[0] = {
         limit: pageSize,
         filter: ctx.filter === 'all' ? undefined : ctx.filter,
-        mailboxId: ctx.mailboxId || undefined
+        mailboxId: ctx.mailboxId || undefined,
+        threaded: true
       };
       if (ctx.folderId) params.folderId = ctx.folderId;
       else params.folderRole = 'inbox';
       const res = await api.messages.list(params);
       if (token !== listSeq || ctxKey !== contextKey) return;
-      const rows = (res.messages || []).map((m) => ({
+      const rawRows = res.threads?.length
+        ? res.threads.flatMap((thread) => thread.messages || [])
+        : (res.messages || []);
+      const rows = rawRows.map((m) => ({
         ...m,
         mailboxName: m.mailboxName || '',
         mailboxEmail: m.mailboxEmail || ''
@@ -574,12 +620,14 @@
         messages = merged;
       } else {
         messages = rows;
+        nextCursor = res.nextCursor ?? null;
         exhausted = false;
         moreError = '';
         providerErrors = [];
         moreSeq += 1;
         loadingMore = false;
       }
+      if (merge && !nextCursor) nextCursor = res.nextCursor ?? null;
       listError = '';
       listLoaded = true;
       listLoading = false;
@@ -616,6 +664,7 @@
     const ctxMailboxName = selectedMailbox?.name || '';
     const ctxMailboxEmail = selectedMailbox?.email || '';
     const last = messages[messages.length - 1];
+    const cursor = nextCursor;
     loadingMore = true;
     moreError = '';
     providerErrors = [];
@@ -626,17 +675,24 @@
         limit: pageSize,
         filter: ctxFilter === 'all' ? undefined : ctxFilter,
         mailboxId: ctxMailboxId || undefined,
-        fallback: true
+        fallback: true,
+        threaded: true
       };
       if (ctxFolderId) params.folderId = ctxFolderId;
       else params.folderRole = 'inbox';
-      if (last) {
+      if (cursor) {
+        params.beforeTime = cursor.beforeTime;
+        params.beforeId = cursor.beforeId;
+      } else if (last) {
         params.beforeTime = last.receivedAt;
         params.beforeId = last.id;
       }
       const res = await api.messages.list(params);
       if (token !== listSeq || ctxKey !== contextKey || seq !== moreSeq) return;
-      const rows = (res.messages || []).map((m) => ({
+      const rawRows = res.threads?.length
+        ? res.threads.flatMap((thread) => thread.messages || [])
+        : (res.messages || []);
+      const rows = rawRows.map((m) => ({
         ...m,
         mailboxName: m.mailboxName || ctxMailboxName,
         mailboxEmail: m.mailboxEmail || ctxMailboxEmail
@@ -644,6 +700,7 @@
       const seen = new Set(messages.map((m) => m.id));
       const fresh = rows.filter((m) => !seen.has(m.id));
       if (fresh.length > 0) messages = [...messages, ...fresh];
+      nextCursor = res.nextCursor ?? null;
       added = fresh.length;
       exhausted = Boolean(res.exhausted);
       providerErrors = res.providerErrors || [];
@@ -760,6 +817,54 @@
     selectedIds = next;
   }
 
+  const EXPANDED_THREADS_KEY = 'mail.expandedThreads.v1';
+
+  function readExpandedStore(): Record<string, string[]> {
+    try {
+      const raw = sessionStorage.getItem(EXPANDED_THREADS_KEY);
+      if (!raw) return {};
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+
+  function restoreThreadExpansion(key: string) {
+    const stored = readExpandedStore()[key];
+    expandedThreads = new Set(Array.isArray(stored) ? stored : []);
+  }
+
+  function saveThreadExpansion() {
+    try {
+      const store = readExpandedStore();
+      store[contextKey] = [...expandedThreads];
+      sessionStorage.setItem(EXPANDED_THREADS_KEY, JSON.stringify(store));
+    } catch { /* ignore */ }
+  }
+
+  function toggleThread(key: string) {
+    const next = new Set(expandedThreads);
+    if (next.has(key)) next.delete(key);
+    else next.add(key);
+    expandedThreads = next;
+    saveThreadExpansion();
+  }
+
+  function threadSelection(group: ThreadGroup): { all: boolean; some: boolean } {
+    const count = group.messages.filter((m) => selectedIds.has(m.id)).length;
+    return { all: count === group.messages.length, some: count > 0 && count < group.messages.length };
+  }
+
+  function toggleThreadSelect(group: ThreadGroup, checked: boolean) {
+    const next = new Set(selectedIds);
+    for (const m of group.messages) {
+      if (checked) next.add(m.id);
+      else next.delete(m.id);
+    }
+    selectedIds = next;
+  }
+
   function clearSelection() {
     selectedIds = new Set();
     selectMode = false;
@@ -767,7 +872,7 @@
 
   function submitQuickSearch() {
     const q = quickSearch.trim();
-    const qs = new URLSearchParams({ tab: 'local', ran: '1' });
+    const qs = new URLSearchParams({ ran: '1' });
     if (q) qs.set('q', q);
     if (mailboxId) qs.set('mailboxId', mailboxId);
     if (folderId) qs.set('folderId', folderId);
@@ -776,7 +881,7 @@
 
   function openAdvancedSearch() {
     advancedInitial = {
-      tab: 'local',
+      upstream: false,
       q: quickSearch.trim(),
       matchAny: false,
       conditions: [newConditionDraft()],
@@ -1290,64 +1395,116 @@
             </div>
           {/if}
           <div class={cn('message-list', selectMode && 'select-mode')} role="list">
-            {#each messages as msg (msg.id)}
-              <div
-                role="listitem"
-                class={cn(
-                  'message-card',
-                  msg.unread && 'unread',
-                  selectedId === msg.id && 'selected'
-                )}
-                data-message-card={msg.id}
-                oncontextmenu={(e) => openContextMenu(e, msg)}
-              >
-                {#if selectMode}
-                  <div class="msg-check">
-                    <Checkbox
-                      checked={selectedIds.has(msg.id)}
-                      ariaLabel={t('list.selectMessage', { subject: msg.subject || t('list.noSubject') })}
-                      onCheckedChange={(v) => toggleSelect(msg.id, v)}
-                    />
-                  </div>
-                {/if}
-                <button
-                  type="button"
-                  data-message-row={msg.id}
-                  class="msg-main"
-                  aria-current={selectedId === msg.id ? 'true' : undefined}
-                  onclick={() => openMessage(msg.id)}
-                >
-                  <span class="msg-top">
-                    <span class="msg-unread-dot" aria-hidden="true"></span>
-                    <span class="msg-sender">{msg.fromName || msg.fromAddress}</span>
-                    {#if msg.unread}<span class="sr-only">{t('list.unread')}</span>{/if}
-                    <span class="msg-flags">
-                      {#if msg.flagged}<Star class="size-3.5 fill-current text-foreground" role="img" aria-label={t('list.flagged')} />{/if}
-                      {#if msg.hasAttachments}<Paperclip class="size-3.5" role="img" aria-label={t('list.hasAttachment')} />{/if}
-                    </span>
-                    <span class="msg-time" title={formatDate(msg.receivedAt, dateFormat, timeZone)}>{formatMessageDate(msg.receivedAt, relativeDates, dateFormat, timeZone, clock.now, currentLocale())}</span>
-                  </span>
-                  <span class="msg-subject-row">
-                    <span class="msg-subject">{msg.subject || t('list.noSubject')}</span>
-                    {#if msg.phishing}
-                      <Badge variant="destructive" className="shrink-0">{t('list.phishing')}</Badge>
-                    {:else if msg.junk}
-                      <Badge variant="warning" className="shrink-0">{t('list.junk')}</Badge>
+            {#each threadGroups as group (group.key)}
+              {@const expanded = expandedThreads.has(group.key)}
+              {@const older = expanded ? group.messages.slice(0, -1).reverse() : []}
+              <div class="thread-group" role="group" data-thread-key={group.key}>
+                {#each [group.latest, ...older] as msg, idx (msg.id)}
+                  {@const isSummary = idx === 0}
+                  {@const hasThread = isSummary && group.messages.length > 1}
+                  {@const shownUnread = isSummary ? group.unreadCount > 0 : msg.unread}
+                  {@const shownFlagged = isSummary ? group.flaggedCount > 0 : msg.flagged}
+                  {@const shownAttach = isSummary ? group.hasAttachments : Boolean(msg.hasAttachments)}
+                  <div
+                    role="listitem"
+                    class={cn(
+                      'message-card',
+                      shownUnread && 'unread',
+                      idx > 0 && 'thread-child',
+                      selectedId === msg.id && 'selected'
+                    )}
+                    data-message-card={msg.id}
+                    oncontextmenu={(e) => openContextMenu(e, msg)}
+                  >
+                    {#if hasThread}
+                      <button
+                        type="button"
+                        class="thread-toggle"
+                        aria-expanded={expanded}
+                        aria-label={expanded ? t('list.collapseThread', { count: group.messages.length }) : t('list.expandThread', { count: group.messages.length })}
+                        title={expanded ? t('list.collapseThread', { count: group.messages.length }) : t('list.expandThread', { count: group.messages.length })}
+                        onclick={() => toggleThread(group.key)}
+                        onkeydown={(e) => {
+                          if (e.key === 'ArrowRight' && !expanded) {
+                            e.preventDefault();
+                            toggleThread(group.key);
+                          } else if (e.key === 'ArrowLeft' && expanded) {
+                            e.preventDefault();
+                            toggleThread(group.key);
+                          }
+                        }}
+                      >
+                        {#if expanded}
+                          <ChevronDown class="size-4" aria-hidden="true" />
+                        {:else}
+                          <ChevronRight class="size-4" aria-hidden="true" />
+                        {/if}
+                      </button>
+                    {:else}
+                      <span class="thread-toggle-spacer" aria-hidden="true"></span>
                     {/if}
-                  </span>
-                  <span class="msg-snippet">{msg.snippet || ''}</span>
-                </button>
-                <button
-                  type="button"
-                  class="inline-flex h-7 w-7 shrink-0 items-center justify-center self-start rounded-[var(--radius-sm)] text-muted-foreground transition-colors hover:bg-background hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--foreground)]"
-                  aria-label={t('actions.openMenu', { subject: msg.subject || t('list.noSubject') })}
-                  aria-haspopup="menu"
-                  aria-expanded={menuOpen && menuMessage?.id === msg.id}
-                  title={t('common.more')}
-                  onclick={(e) => openMoreMenu(e, msg)}
-                >
-                  <MoreHorizontal class="size-4" aria-hidden="true" />
-                </button>
+                    {#if selectMode}
+                      <div class="msg-check">
+                        {#if hasThread}
+                          {@const sel = threadSelection(group)}
+                          <Checkbox
+                            checked={sel.all}
+                            indeterminate={sel.some}
+                            ariaLabel={t('list.selectThread', { count: group.messages.length, subject: group.latest.subject || t('list.noSubject') })}
+                            onCheckedChange={(v) => toggleThreadSelect(group, v)}
+                          />
+                        {:else}
+                          <Checkbox
+                            checked={selectedIds.has(msg.id)}
+                            ariaLabel={t('list.selectMessage', { subject: msg.subject || t('list.noSubject') })}
+                            onCheckedChange={(v) => toggleSelect(msg.id, v)}
+                          />
+                        {/if}
+                      </div>
+                    {/if}
+                    <button
+                      type="button"
+                      data-message-row={msg.id}
+                      class="msg-main"
+                      aria-current={selectedId === msg.id ? 'true' : undefined}
+                      onclick={() => openMessage(msg.id)}
+                    >
+                      <span class="msg-top">
+                        <span class="msg-unread-dot" aria-hidden="true"></span>
+                        <span class="msg-sender">{msg.fromName || msg.fromAddress}</span>
+                        {#if shownUnread}<span class="sr-only">{t('list.unread')}</span>{/if}
+                        {#if hasThread}
+                          <span class="thread-count" title={t('list.threadMessages', { count: group.messages.length })}>{t('list.threadCount', { count: group.messages.length })}</span>
+                        {/if}
+                        <span class="msg-flags">
+                          {#if shownFlagged}<Star class="size-3.5 fill-current text-foreground" role="img" aria-label={t('list.flagged')} />{/if}
+                          {#if shownAttach}<Paperclip class="size-3.5" role="img" aria-label={t('list.hasAttachment')} />{/if}
+                        </span>
+                        <span class="msg-time" title={formatDate(msg.receivedAt, dateFormat, timeZone)}>{formatMessageDate(msg.receivedAt, relativeDates, dateFormat, timeZone, clock.now, currentLocale())}</span>
+                      </span>
+                      <span class="msg-subject-row">
+                        <span class="msg-subject">{msg.subject || t('list.noSubject')}</span>
+                        {#if msg.phishing}
+                          <Badge variant="destructive" className="shrink-0">{t('list.phishing')}</Badge>
+                        {:else if msg.junk}
+                          <Badge variant="warning" className="shrink-0">{t('list.junk')}</Badge>
+                        {/if}
+                      </span>
+                      <span class="msg-snippet">{msg.snippet || ''}</span>
+                    </button>
+                    <button
+                      type="button"
+                      class="inline-flex h-7 w-7 shrink-0 items-center justify-center self-start rounded-[var(--radius-sm)] text-muted-foreground transition-colors hover:bg-background hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--foreground)]"
+                      aria-label={t('actions.openMenu', { subject: msg.subject || t('list.noSubject') })}
+                      aria-haspopup="menu"
+                      aria-expanded={menuOpen && menuMessage?.id === msg.id}
+                      title={t('common.more')}
+                      onclick={(e) => openMoreMenu(e, msg)}
+                    >
+                      <MoreHorizontal class="size-4" aria-hidden="true" />
+                    </button>
+                  </div>
+                {/each}
               </div>
             {/each}
           </div>

@@ -7,6 +7,7 @@
   import Input from '$lib/components/ui/Input.svelte';
   import Select from '$lib/components/ui/Select.svelte';
   import Checkbox from '$lib/components/ui/Checkbox.svelte';
+  import Switch from '$lib/components/ui/Switch.svelte';
   import {
     defaultOp,
     draftsToConditions,
@@ -17,8 +18,7 @@
     opLabel,
     opOptions,
     type ConditionDraft,
-    type SearchFormState,
-    type SearchScope
+    type SearchFormState
   } from '$lib/search-conditions';
   import { Plus, Search, Trash2, X } from '@lucide/svelte';
 
@@ -34,7 +34,7 @@
     onSearch: (state: SearchFormState) => void;
   } = $props();
 
-  let tab = $state<SearchScope>('local');
+  let upstream = $state(false);
   let q = $state('');
   let matchAny = $state(false);
   let drafts = $state<ConditionDraft[]>([newConditionDraft()]);
@@ -62,7 +62,7 @@
     }
     if (loadedForOpen) return;
     loadedForOpen = true;
-    tab = initial.tab;
+    upstream = initial.upstream;
     q = initial.q;
     matchAny = initial.matchAny;
     drafts = initial.conditions.length ? initial.conditions.map((d) => ({ ...d })) : [newConditionDraft()];
@@ -80,11 +80,11 @@
     if (invalidIds.size) invalidIds = new Set();
   }
 
-  function switchScope(next: SearchScope) {
-    if (tab === next) return;
-    tab = next;
+  function setUpstream(next: boolean) {
+    if (upstream === next) return;
+    upstream = next;
     clearError();
-    if (next === 'providers' && selectedMailboxes.length === 0) {
+    if (next && selectedMailboxes.length === 0) {
       selectedMailboxes = mailboxes.map((m) => m.id);
     }
   }
@@ -144,16 +144,16 @@
       formError = t('search.error.size');
       return;
     }
-    if (tab === 'local' && conditions.some((c) => c.field === 'body')) {
+    if (!upstream && conditions.some((c) => c.field === 'body')) {
       formError = t('search.error.localBody');
       return;
     }
-    if (tab === 'providers' && selectedMailboxes.length === 0) {
+    if (upstream && selectedMailboxes.length === 0) {
       formError = t('search.noMailboxSelected');
       return;
     }
     onSearch({
-      tab,
+      upstream,
       q: q.trim(),
       matchAny,
       conditions: drafts.map((d) => ({ ...d })),
@@ -177,40 +177,26 @@
 >
   <form class="flex flex-col gap-4" onsubmit={(e) => { e.preventDefault(); submit(); }}>
     <div class="flex flex-col gap-2">
-      <span class="label-text">{t('search.advanced.scope')}</span>
-      <div class="inline-flex w-fit items-center rounded-lg bg-muted p-0.5" role="tablist" aria-label={t('search.advanced.scope')}>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === 'local'}
-          class={tab === 'local' ? 'inline-flex h-7 items-center gap-1.5 rounded-md bg-background px-2.5 text-xs font-medium text-foreground shadow-xs' : 'inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium text-muted-foreground hover:text-foreground'}
-          onclick={() => switchScope('local')}
-        >
-          {t('search.scope.local')}
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === 'providers'}
-          class={tab === 'providers' ? 'inline-flex h-7 items-center gap-1.5 rounded-md bg-background px-2.5 text-xs font-medium text-foreground shadow-xs' : 'inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium text-muted-foreground hover:text-foreground'}
-          onclick={() => switchScope('providers')}
-        >
-          {t('search.scope.providers')}
-        </button>
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <span class="label-text">{t('search.advanced.scope')}</span>
+        <label class="flex items-center gap-2 text-xs">
+          <Switch checked={upstream} onCheckedChange={setUpstream} ariaLabel={t('search.upstreamToggle')} />
+          <span class="font-medium">{t('search.upstreamToggle')}</span>
+        </label>
       </div>
-      {#if tab === 'local'}
-        <div class="grid gap-3 sm:grid-cols-2">
-          <label class="flex flex-col gap-1">
-            <span class="label-text">{t('search.mailbox')}</span>
-            <Select value={localMailboxId} onValueChange={updateMailbox} options={localMailboxOptions} ariaLabel={t('search.mailbox')} />
-          </label>
-          <label class="flex flex-col gap-1">
-            <span class="label-text">{t('search.folder')}</span>
-            <Select value={localFolderId} onValueChange={(v) => { localFolderId = v; clearError(); }} options={localFolderOptions} disabled={!localMailboxId} ariaLabel={t('search.folder')} />
-          </label>
-        </div>
-        <p class="text-xs text-muted-foreground">{t('search.localContentNote')}</p>
-      {:else}
+      <p class="text-xs text-muted-foreground">{t('search.upstreamHint')}</p>
+      <div class="grid gap-3 sm:grid-cols-2">
+        <label class="flex flex-col gap-1">
+          <span class="label-text">{t('search.mailbox')}</span>
+          <Select value={localMailboxId} onValueChange={updateMailbox} options={localMailboxOptions} ariaLabel={t('search.mailbox')} />
+        </label>
+        <label class="flex flex-col gap-1">
+          <span class="label-text">{t('search.folder')}</span>
+          <Select value={localFolderId} onValueChange={(v) => { localFolderId = v; clearError(); }} options={localFolderOptions} disabled={!localMailboxId} ariaLabel={t('search.folder')} />
+        </label>
+      </div>
+      <p class="text-xs text-muted-foreground">{t('search.localContentNote')}</p>
+      {#if upstream}
         <div class="flex flex-wrap items-center justify-between gap-2">
           <span class="label-text">{t('search.selectMailboxes')}</span>
           <label class="flex items-center gap-2 text-xs">
@@ -270,7 +256,7 @@
         {#each drafts as d (d.id)}
           {@const spec = fieldSpec(d.field)}
           <div class="grid grid-cols-1 gap-2 rounded-lg border border-border bg-muted/25 p-2 sm:grid-cols-[9.5rem_9.5rem_minmax(0,1fr)_auto] sm:items-center">
-            <Select value={d.field} onValueChange={(v) => updateField(d, v)} options={fieldOptions(tab)} ariaLabel={t('search.advanced.field')} />
+            <Select value={d.field} onValueChange={(v) => updateField(d, v)} options={fieldOptions()} ariaLabel={t('search.advanced.field')} />
             <Select
               value={d.op}
               onValueChange={(v) => { d.op = v as ConditionDraft['op']; clearError(); }}

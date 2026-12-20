@@ -122,6 +122,7 @@ function makeMessages() {
       ...m,
       providerId: `prov-${m.id}`,
       threadId: `thread-${Math.ceil((i + 1) / 2)}`,
+      threadKey: `p:thread-${Math.ceil((i + 1) / 2)}`,
       folderIds: [folderId],
       mailboxName: mb.name,
       mailboxEmail: mb.email,
@@ -744,6 +745,40 @@ async function handleApi(req, res, url) {
     if (beforeTime && beforeId) {
       const idx = rows.findIndex((m) => m.id === beforeId);
       rows = idx >= 0 ? rows.slice(idx + 1) : rows.filter((m) => m.receivedAt < beforeTime);
+    }
+    if (q.get('threaded') === '1' || q.get('threaded') === 'true') {
+      const groups = new Map();
+      for (const m of rows) {
+        const key = `${m.mailboxId}\u0000${m.threadKey || `p:${m.threadId || m.id}`}`;
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(m);
+      }
+      const allThreads = [...groups.entries()].map(([key, members]) => {
+        const sorted = members.slice().sort((a, b) => String(a.receivedAt).localeCompare(String(b.receivedAt)) || String(a.id).localeCompare(String(b.id)));
+        const latest = sorted[sorted.length - 1];
+        return {
+          key,
+          mailboxId: latest.mailboxId,
+          threadKey: latest.threadKey || `p:${latest.threadId || latest.id}`,
+          latestId: latest.id,
+          messageCount: sorted.length,
+          unreadCount: sorted.filter((m) => m.unread).length,
+          flaggedCount: sorted.filter((m) => m.flagged).length,
+          hasAttachments: sorted.some((m) => m.hasAttachments),
+          messages: sorted.map(msgRow),
+          _latest: latest
+        };
+      });
+      const pageThreads = allThreads.slice(0, limit).map(({ _latest, ...thread }) => thread);
+      const lastThread = allThreads[Math.min(limit, allThreads.length) - 1];
+      return send(res, 200, {
+        messages: [],
+        threads: pageThreads,
+        nextCursor: allThreads.length > limit && lastThread
+          ? { beforeTime: lastThread._latest.receivedAt, beforeId: lastThread._latest.id }
+          : undefined,
+        source: 'cache'
+      });
     }
     const page = rows.slice(0, limit).map(msgRow);
     const more = rows.length > limit;

@@ -1,7 +1,6 @@
 import { t } from './i18n/index.svelte';
 import type { SearchCondition, SearchConditionField, SearchConditionOp } from './api/types';
 
-export type SearchScope = 'local' | 'providers';
 export type SearchInputKind = 'text' | 'date' | 'size' | 'none';
 
 export interface ConditionDraft {
@@ -12,7 +11,7 @@ export interface ConditionDraft {
 }
 
 export interface SearchFormState {
-  tab: SearchScope;
+  upstream: boolean;
   q: string;
   matchAny: boolean;
   conditions: ConditionDraft[];
@@ -87,10 +86,10 @@ export function opLabel(op: SearchConditionOp): string {
   return t(`search.op.${op}`);
 }
 
-export function fieldOptions(scope: SearchScope): { value: string; label: string; disabled?: boolean }[] {
+export function fieldOptions(): { value: string; label: string }[] {
   return CONDITION_FIELDS.map((spec) => ({
     value: spec.value,
-    label: spec.providerOnly && scope === 'local' ? `${t(`search.field.${spec.value}`)} (${t('search.scope.providers')})` : t(`search.field.${spec.value}`)
+    label: t(`search.field.${spec.value}`)
   }));
 }
 
@@ -238,28 +237,28 @@ export function conditionLabel(cond: SearchCondition): string {
   return `${base} ${cond.value || ''}`;
 }
 
-export function scopeLabel(state: Pick<SearchFormState, 'tab' | 'localMailboxId' | 'localFolderId' | 'selectedMailboxes'>, mailboxes: { id: string; name: string; folders?: { id: string; name: string }[] }[]): string {
-  if (state.tab === 'providers') {
-    return `${t('search.scope.providers')} · ${t('search.selectedMailboxesCount', { count: state.selectedMailboxes.length })}`;
-  }
+export function scopeLabel(state: Pick<SearchFormState, 'upstream' | 'localMailboxId' | 'localFolderId' | 'selectedMailboxes'>, mailboxes: { id: string; name: string; folders?: { id: string; name: string }[] }[]): string {
   const mb = mailboxes.find((m) => m.id === state.localMailboxId);
-  if (!mb) return `${t('search.scope.local')} · ${t('search.allMailboxes')}`;
-  const folder = mb.folders?.find((f) => f.id === state.localFolderId);
-  return [t('search.scope.local'), mb.name, folder ? folder.name : t('search.allFolders')].join(' · ');
+  let localLabel = `${t('search.scope.local')} · ${t('search.allMailboxes')}`;
+  if (mb) {
+    const folder = mb.folders?.find((f) => f.id === state.localFolderId);
+    localLabel = [t('search.scope.local'), mb.name, folder ? folder.name : t('search.allFolders')].join(' · ');
+  }
+  if (!state.upstream) return localLabel;
+  return `${localLabel} · ${t('search.scope.providers')} · ${t('search.selectedMailboxesCount', { count: state.selectedMailboxes.length })}`;
 }
 
 export function buildSearchParams(state: SearchFormState, ran = true): URLSearchParams {
   const p = new URLSearchParams();
-  p.set('tab', state.tab);
+  if (state.upstream) p.set('upstream', '1');
   if (state.q.trim()) p.set('q', state.q.trim());
   if (state.matchAny) p.set('match', 'any');
   const { conditions } = draftsToConditions(state.conditions);
   const encoded = conditionsToParam(conditions);
   if (encoded) p.set('conditions', encoded);
-  if (state.tab === 'local') {
-    if (state.localMailboxId) p.set('mailboxId', state.localMailboxId);
-    if (state.localFolderId) p.set('folderId', state.localFolderId);
-  } else if (state.selectedMailboxes.length) {
+  if (state.localMailboxId) p.set('mailboxId', state.localMailboxId);
+  if (state.localFolderId) p.set('folderId', state.localFolderId);
+  if (state.upstream && state.selectedMailboxes.length) {
     p.set('mailboxIds', state.selectedMailboxes.join(','));
   }
   if (ran) p.set('ran', '1');

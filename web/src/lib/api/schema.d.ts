@@ -2548,6 +2548,7 @@ export interface components {
             snippet?: string;
             subject: string;
             threadId?: string;
+            threadKey?: string;
             to?: components["schemas"]["Address"][] | null;
             unread: boolean;
         };
@@ -2557,6 +2558,7 @@ export interface components {
             nextCursor?: components["schemas"]["MessageCursor"];
             providerErrors?: components["schemas"]["MessageProviderError"][] | null;
             source: string;
+            threads?: components["schemas"]["MessageThreadRow"][] | null;
         };
         MessageProviderError: {
             error: string;
@@ -2591,8 +2593,23 @@ export interface components {
             snippet?: string;
             subject: string;
             threadId?: string;
+            threadKey?: string;
             to?: components["schemas"]["Address"][] | null;
             unread: boolean;
+        };
+        MessageThreadRow: {
+            /** Format: int64 */
+            flaggedCount: number;
+            hasAttachments: boolean;
+            key: string;
+            latestId: string;
+            mailboxId: string;
+            /** Format: int64 */
+            messageCount: number;
+            messages: components["schemas"]["MessageRow"][] | null;
+            threadKey: string;
+            /** Format: int64 */
+            unreadCount: number;
         };
         MessagesMutateInputBody: {
             folderId?: string;
@@ -9121,6 +9138,7 @@ export interface operations {
                 beforeId?: string;
                 limit?: number;
                 fallback?: boolean;
+                threaded?: boolean;
             };
             header?: never;
             path?: never;

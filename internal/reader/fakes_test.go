@@ -131,6 +131,9 @@ func (r fakeMessageRepo) GetMessageByProviderID(ctx context.Context, mailboxID, 
 func (r fakeMessageRepo) ListMessages(ctx context.Context, q domain.MessageQuery) ([]domain.MessageMeta, error) {
 	return nil, nil
 }
+func (r fakeMessageRepo) ListThreads(ctx context.Context, q domain.MessageQuery) ([]domain.MessageThread, error) {
+	return nil, nil
+}
 func (r fakeMessageRepo) UpdateFlags(ctx context.Context, id string, unread, flagged bool) error {
 	r.s.mu.Lock()
 	defer r.s.mu.Unlock()

@@ -176,6 +176,7 @@ export const api = {
       beforeId?: string;
       limit?: number;
       fallback?: boolean;
+      threaded?: boolean;
     }) => GET<MessagePage>('/api/messages', query),
     get: (id: string) => GET<MessageDetail>(`/api/messages/${enc(id)}`),
     mutate: (input: {

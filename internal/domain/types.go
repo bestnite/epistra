@@ -144,28 +144,47 @@ type Folder struct {
 // MessageMeta is the metadata retained in the local recent-list cache. Bodies
 // are never stored here.
 type MessageMeta struct {
-	ID             string    `json:"id"`
-	MailboxID      string    `json:"mailboxId"`
-	ProviderID     string    `json:"providerId"`
-	ThreadID       string    `json:"threadId,omitempty"`
-	FolderIDs      []string  `json:"folderIds"`
-	Subject        string    `json:"subject"`
-	FromName       string    `json:"fromName,omitempty"`
-	FromAddress    string    `json:"fromAddress"`
-	ReplyTo        string    `json:"replyTo,omitempty"`
-	To             []Address `json:"to,omitempty"`
-	Cc             []Address `json:"cc,omitempty"`
-	ListID         string    `json:"listId,omitempty"`
-	Snippet        string    `json:"snippet,omitempty"`
-	ReceivedAt     time.Time `json:"receivedAt"`
-	DateHeader     time.Time `json:"dateHeader,omitempty"`
-	Unread         bool      `json:"unread"`
-	Flagged        bool      `json:"flagged"`
-	Junk           bool      `json:"junk,omitempty"`
-	Phishing       bool      `json:"phishing,omitempty"`
-	HasAttachments bool      `json:"hasAttachments,omitempty"`
-	Size           int64     `json:"size,omitempty"`
-	CachedAt       time.Time `json:"cachedAt"`
+	ID         string `json:"id"`
+	MailboxID  string `json:"mailboxId"`
+	ProviderID string `json:"providerId"`
+	ThreadID   string `json:"threadId,omitempty"`
+	ThreadKey  string `json:"threadKey,omitempty"`
+	// MessageIDHeader, InReplyToHeader and ReferencesHeader carry the raw RFC
+	// 5322 threading headers used to compute ThreadKey for messages whose
+	// provider has no thread identifier (IMAP). They are not persisted raw.
+	MessageIDHeader  string    `json:"-"`
+	InReplyToHeader  string    `json:"-"`
+	ReferencesHeader string    `json:"-"`
+	FolderIDs        []string  `json:"folderIds"`
+	Subject          string    `json:"subject"`
+	FromName         string    `json:"fromName,omitempty"`
+	FromAddress      string    `json:"fromAddress"`
+	ReplyTo          string    `json:"replyTo,omitempty"`
+	To               []Address `json:"to,omitempty"`
+	Cc               []Address `json:"cc,omitempty"`
+	ListID           string    `json:"listId,omitempty"`
+	Snippet          string    `json:"snippet,omitempty"`
+	ReceivedAt       time.Time `json:"receivedAt"`
+	DateHeader       time.Time `json:"dateHeader,omitempty"`
+	Unread           bool      `json:"unread"`
+	Flagged          bool      `json:"flagged"`
+	Junk             bool      `json:"junk,omitempty"`
+	Phishing         bool      `json:"phishing,omitempty"`
+	HasAttachments   bool      `json:"hasAttachments,omitempty"`
+	Size             int64     `json:"size,omitempty"`
+	CachedAt         time.Time `json:"cachedAt"`
+}
+
+// MessageThread groups cached messages of one conversation inside a single
+// mailbox. Messages are ordered oldest to newest; LatestID and LatestAt
+// identify the newest message that matched the query filter and determine the
+// thread's list order and pagination cursor.
+type MessageThread struct {
+	MailboxID string
+	ThreadKey string
+	LatestID  string
+	LatestAt  time.Time
+	Messages  []MessageMeta
 }
 
 // Draft is the editable server-side composition state. BodyHTML and BodyText
