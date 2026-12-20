@@ -29,6 +29,9 @@ func (p *archiveProvider) ListFolders(ctx context.Context) ([]domain.Folder, err
 func (p *archiveProvider) ListFolderPage(ctx context.Context, folderID, pageToken string, limit int) (domain.MessagePage, error) {
 	return domain.MessagePage{Messages: append([]domain.MessageMeta(nil), p.folders[folderID]...)}, nil
 }
+func (p *archiveProvider) ListOlder(ctx context.Context, q domain.ListOlderQuery) (domain.OlderPage, error) {
+	return domain.OlderPage{}, nil
+}
 func (p *archiveProvider) Close() error { return nil }
 
 type blockingArchiveProvider struct {

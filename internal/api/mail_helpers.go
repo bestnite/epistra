@@ -19,21 +19,22 @@ import (
 )
 
 const (
-	mailMaxNameLen       = 200
-	mailMaxFieldLen      = 512
-	mailMaxQueryLen      = 512
-	mailMaxSecretLen     = 4096
-	mailMaxPageLimit     = 500
-	mailMaxScanPages     = 5
-	mailMaxScanRows      = 2500
-	mailDefaultPageLimit = 50
-	mailMaxProviderLimit = 50
-	mailMaxMailboxes     = 20
-	mailMaxMutateIDs     = 200
-	mailMaxFolderMapLen  = 512
-	mailMaxPageTokenLen  = 8192
-	mailMaxRawBytes      = int64(40 << 20)
-	mailProbeTimeout     = 20 * time.Second
+	mailMaxNameLen         = 200
+	mailMaxFieldLen        = 512
+	mailMaxQueryLen        = 512
+	mailMaxSecretLen       = 4096
+	mailMaxPageLimit       = 500
+	mailMaxOlderFetchLimit = 100
+	mailMaxScanPages       = 5
+	mailMaxScanRows        = 2500
+	mailDefaultPageLimit   = 50
+	mailMaxProviderLimit   = 50
+	mailMaxMailboxes       = 20
+	mailMaxMutateIDs       = 200
+	mailMaxFolderMapLen    = 512
+	mailMaxPageTokenLen    = 8192
+	mailMaxRawBytes        = int64(40 << 20)
+	mailProbeTimeout       = 20 * time.Second
 )
 
 // mailHasControl reports whether s is invalid UTF-8 or contains control

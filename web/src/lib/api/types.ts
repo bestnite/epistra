@@ -231,6 +231,8 @@ export interface MessagePage {
   messages: MessageRow[];
   nextCursor?: { beforeTime: string; beforeId: string };
   source?: string;
+  exhausted?: boolean;
+  providerErrors?: { mailboxId: string; mailboxName?: string; mailboxEmail?: string; error: string }[];
   nextPageToken?: string;
   warning?: string;
   partial?: boolean;

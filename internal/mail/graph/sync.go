@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -237,4 +238,90 @@ func (p *Provider) ListFolderPage(ctx context.Context, folderID, pageToken strin
 		NextPageToken: strings.TrimSpace(resp.NextLink),
 		CountsKnown:   false,
 	}, nil
+}
+
+// ListOlder lists messages at or before q.Before newest-first using a
+// receivedDateTime filter and follows Graph next links until the requested
+// limit is satisfied or the folder has no older matches.
+func (p *Provider) ListOlder(ctx context.Context, q domain.ListOlderQuery) (domain.OlderPage, error) {
+	resolved, err := p.targetFolderForSync(ctx, q.FolderID)
+	if err != nil {
+		return domain.OlderPage{}, err
+	}
+	limit := clampLimit(q.Limit, 25, 100)
+	clauses := make([]string, 0, 3)
+	if !q.Before.IsZero() {
+		clauses = append(clauses, "receivedDateTime le "+q.Before.UTC().Format(time.RFC3339Nano))
+	}
+	if q.UnreadOnly {
+		clauses = append(clauses, "isRead eq false")
+	}
+	if q.FlaggedOnly {
+		clauses = append(clauses, "flag/flagStatus eq 'flagged'")
+	}
+	query := url.Values{}
+	query.Set("$orderby", "receivedDateTime desc")
+	query.Set("$select", messageSelect)
+	query.Set("$top", strconv.Itoa(limit+1))
+	if len(clauses) > 0 {
+		query.Set("$filter", strings.Join(clauses, " and "))
+	}
+	messages := make([]domain.MessageMeta, 0, limit)
+	seen := make(map[string]bool)
+	hasMore := false
+	nextLink := ""
+	for pages := 0; pages < 20 && !hasMore; pages++ {
+		fullURL, err := p.graphMessagesURL(resolved, nextLink, query)
+		if err != nil {
+			return domain.OlderPage{}, err
+		}
+		var resp graphListResponse
+		if err := p.getJSONURL(ctx, fullURL, &resp); err != nil {
+			return domain.OlderPage{}, err
+		}
+		for i := range resp.Value {
+			m := &resp.Value[i]
+			id := strings.TrimSpace(m.ID)
+			if id == "" || seen[id] {
+				continue
+			}
+			seen[id] = true
+			meta, ok := p.toMessageMeta(m, resolved)
+			if !ok {
+				continue
+			}
+			if !q.Before.IsZero() && meta.ReceivedAt.After(q.Before) {
+				continue
+			}
+			if q.UnreadOnly && !meta.Unread {
+				continue
+			}
+			if q.FlaggedOnly && !meta.Flagged {
+				continue
+			}
+			if len(messages) >= limit {
+				hasMore = true
+				break
+			}
+			messages = append(messages, *meta)
+		}
+		if hasMore {
+			break
+		}
+		nextLink = strings.TrimSpace(resp.NextLink)
+		if nextLink == "" {
+			break
+		}
+	}
+	if nextLink != "" {
+		// The bounded page walk stopped while Graph still offers a next link.
+		hasMore = true
+	}
+	sort.SliceStable(messages, func(i, j int) bool {
+		if messages[i].ReceivedAt.Equal(messages[j].ReceivedAt) {
+			return messages[i].ProviderID > messages[j].ProviderID
+		}
+		return messages[i].ReceivedAt.After(messages[j].ReceivedAt)
+	})
+	return domain.OlderPage{Messages: messages, HasMore: hasMore}, nil
 }

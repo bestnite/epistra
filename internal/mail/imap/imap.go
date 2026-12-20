@@ -751,6 +751,85 @@ func (a *adapter) ListFolderPage(ctx context.Context, folderID, pageTokenStr str
 	return page, nil
 }
 
+// ListOlder searches a folder for messages at or before q.Before without
+// changing flags. IMAP SEARCH BEFORE has day precision, so the search window
+// carries a two-day overlap and exact received times are filtered locally.
+func (a *adapter) ListOlder(ctx context.Context, q domain.ListOlderQuery) (domain.OlderPage, error) {
+	folder := resolveFolder(q.FolderID)
+	limit := clampLimit(q.Limit, defaultPageLimit, 0)
+	if limit > 200 {
+		limit = 200
+	}
+	criteria := &imap.SearchCriteria{}
+	if !q.Before.IsZero() {
+		criteria.Before = q.Before.UTC().Add(48 * time.Hour)
+	}
+	if q.UnreadOnly {
+		criteria.NotFlag = append(criteria.NotFlag, imap.FlagSeen)
+	}
+	if q.FlaggedOnly {
+		criteria.Flag = append(criteria.Flag, imap.FlagFlagged)
+	}
+	sess, err := a.connectIMAP(ctx)
+	if err != nil {
+		return domain.OlderPage{}, err
+	}
+	defer sess.close()
+	selected, err := a.selectFolder(sess, folder, true)
+	if err != nil {
+		return domain.OlderPage{}, err
+	}
+	uids, err := searchUIDs(sess, criteria)
+	if err != nil {
+		return domain.OlderPage{}, err
+	}
+	descending := reverseUIDs(uids)
+	messages := make([]domain.MessageMeta, 0, limit)
+	hasMore := false
+	for start := 0; start < len(descending) && !hasMore; {
+		need := limit + 1 - len(messages)
+		if need < 1 {
+			need = 1
+		}
+		if need > 100 {
+			need = 100
+		}
+		end := start + need
+		if end > len(descending) {
+			end = len(descending)
+		}
+		metas, err := a.fetchMetas(sess, folder, selected.UIDValidity, descending[start:end])
+		if err != nil {
+			return domain.OlderPage{}, err
+		}
+		for i := range metas {
+			m := metas[i]
+			if !q.Before.IsZero() && m.ReceivedAt.After(q.Before) {
+				continue
+			}
+			if q.UnreadOnly && !m.Unread {
+				continue
+			}
+			if q.FlaggedOnly && !m.Flagged {
+				continue
+			}
+			if len(messages) >= limit {
+				hasMore = true
+				break
+			}
+			messages = append(messages, m)
+		}
+		start = end
+	}
+	sort.SliceStable(messages, func(i, j int) bool {
+		if messages[i].ReceivedAt.Equal(messages[j].ReceivedAt) {
+			return messages[i].ProviderID > messages[j].ProviderID
+		}
+		return messages[i].ReceivedAt.After(messages[j].ReceivedAt)
+	})
+	return domain.OlderPage{Messages: messages, HasMore: hasMore}, nil
+}
+
 func combineSearchOr(terms []imap.SearchCriteria) imap.SearchCriteria {
 	if len(terms) == 1 {
 		return terms[0]

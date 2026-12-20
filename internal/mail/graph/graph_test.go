@@ -1096,3 +1096,63 @@ func TestCapabilitiesAndTokenSanitization(t *testing.T) {
 		t.Fatalf("Close: %v", err)
 	}
 }
+
+func TestListOlderFiltersBoundaryFlagsAndFollowsNextLink(t *testing.T) {
+	srv := newGraphTestServer(t)
+	boundary := time.Date(2026, 3, 10, 12, 0, 0, 0, time.UTC)
+	srv.setHandler(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1.0/me/mailFolders/f-inbox/messages" {
+			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		q := r.URL.Query()
+		if q.Get("$skiptoken") == "" {
+			if q.Get("$filter") != "receivedDateTime le 2026-03-10T12:00:00Z and isRead eq false" {
+				t.Errorf("ListOlder $filter = %q", q.Get("$filter"))
+			}
+			if q.Get("$orderby") != "receivedDateTime desc" || q.Get("$top") != "3" || q.Get("$select") != messageSelect {
+				t.Errorf("ListOlder query = %v", q)
+			}
+			next := fmt.Sprintf("%s/v1.0/me/mailFolders/f-inbox/messages?$skiptoken=p2", srv.server.URL)
+			jsonReply(200, fmt.Sprintf(`{"value":[
+				{"id":"m1","subject":"Newer","receivedDateTime":"2026-03-10T13:00:00Z","isRead":false},
+				{"id":"m2","subject":"At boundary","receivedDateTime":"2026-03-10T12:00:00Z","isRead":false}
+			],"@odata.nextLink":%q}`, next))(w, r)
+			return
+		}
+		if q.Get("$skiptoken") != "p2" {
+			t.Errorf("skiptoken = %q", q.Get("$skiptoken"))
+		}
+		jsonReply(200, `{"value":[
+			{"id":"m3","subject":"Older one","receivedDateTime":"2026-03-10T11:00:00Z","isRead":false},
+			{"id":"m4","subject":"Older two","receivedDateTime":"2026-03-10T10:00:00Z","isRead":false}
+		]}`)(w, r)
+	})
+	p := srv.provider(time.Time{})
+	page, err := p.ListOlder(context.Background(), domain.ListOlderQuery{
+		FolderID:   "f-inbox",
+		Before:     boundary,
+		UnreadOnly: true,
+		Limit:      2,
+	})
+	if err != nil {
+		t.Fatalf("ListOlder: %v", err)
+	}
+	if len(page.Messages) != 2 || page.Messages[0].ProviderID != "m2" || page.Messages[1].ProviderID != "m3" {
+		t.Fatalf("ListOlder messages = %+v", page.Messages)
+	}
+	if !page.HasMore {
+		t.Fatal("ListOlder should report the extra older message")
+	}
+	reqs := srv.requests()
+	if len(reqs) != 2 {
+		t.Fatalf("ListOlder requests = %d", len(reqs))
+	}
+	for _, r := range reqs {
+		if r.Method != http.MethodGet {
+			t.Fatalf("ListOlder issued %s %s", r.Method, r.Path)
+		}
+	}
+	assertGraphHeaders(t, reqs)
+}

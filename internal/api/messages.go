@@ -24,9 +24,18 @@ type messageCursor struct {
 }
 
 type messagePageResponse struct {
-	Messages   []messageRow   `json:"messages"`
-	NextCursor *messageCursor `json:"nextCursor,omitempty"`
-	Source     string         `json:"source"`
+	Messages       []messageRow           `json:"messages"`
+	NextCursor     *messageCursor         `json:"nextCursor,omitempty"`
+	Source         string                 `json:"source"`
+	Exhausted      bool                   `json:"exhausted,omitempty"`
+	ProviderErrors []messageProviderError `json:"providerErrors,omitempty"`
+}
+
+type messageProviderError struct {
+	MailboxID    string `json:"mailboxId"`
+	MailboxName  string `json:"mailboxName,omitempty"`
+	MailboxEmail string `json:"mailboxEmail,omitempty"`
+	Error        string `json:"error"`
 }
 
 type messagesListInput struct {
@@ -39,6 +48,7 @@ type messagesListInput struct {
 	BeforeTime string `query:"beforeTime"`
 	BeforeID   string `query:"beforeId"`
 	Limit      int    `query:"limit"`
+	Fallback   bool   `query:"fallback"`
 }
 
 type messagesListOutput struct {
@@ -114,7 +124,7 @@ func (s *Server) handleMessagesList(ctx context.Context, in *messagesListInput) 
 	if limit < mailMaxPageLimit {
 		reqLimit = limit + 1
 	}
-	rows, err := core.Store.Messages().ListMessages(ctx, domain.MessageQuery{
+	query := domain.MessageQuery{
 		MailboxID:   mailboxID,
 		FolderID:    folderID,
 		FolderRole:  roleFilter,
@@ -124,20 +134,52 @@ func (s *Server) handleMessagesList(ctx context.Context, in *messagesListInput) 
 		BeforeTime:  beforeTime,
 		BeforeID:    beforeID,
 		Limit:       reqLimit,
-	})
+	}
+	rows, err := core.Store.Messages().ListMessages(ctx, query)
 	if err != nil {
 		return nil, MapError(err)
 	}
-	hasMore := false
-	if len(rows) > limit {
-		hasMore = true
-		rows = rows[:limit]
-	} else if limit >= mailMaxPageLimit && len(rows) == limit {
-		hasMore = true
-	}
-	mailboxes, err := mailboxesByID(ctx, core)
+	rows, hasMore := trimMessagePage(rows, limit)
+	mailboxList, err := core.Store.Mailboxes().ListMailboxes(ctx)
 	if err != nil {
 		return nil, MapError(err)
+	}
+	mailboxes := make(map[string]domain.Mailbox, len(mailboxList))
+	for _, mb := range mailboxList {
+		mailboxes[mb.ID] = mb
+	}
+	source := "cache"
+	exhausted := false
+	var providerErrors []messageProviderError
+	if in.Fallback {
+		fallbackScope := search == "" && (folderID != "" || roleFilter == domain.FolderInbox)
+		switch {
+		case !fallbackScope:
+			// Local-only scopes (search or all-role views) cannot be extended
+			// from a provider; report end-of-list once the cache is exhausted.
+			exhausted = !hasMore
+		case !hasMore:
+			boundary := time.Time{}
+			if len(rows) > 0 {
+				boundary = rows[len(rows)-1].ReceivedAt
+			} else if !beforeTime.IsZero() {
+				boundary = beforeTime
+			}
+			fetch, ferr := s.fetchOlderMessages(ctx, core, mailboxList, mailboxID, folderID, roleFilter, unreadOnly, flaggedOnly, boundary, limit)
+			if ferr != nil {
+				return nil, MapError(ferr)
+			}
+			if fetch.queried {
+				source = "provider"
+				rows, err = core.Store.Messages().ListMessages(ctx, query)
+				if err != nil {
+					return nil, MapError(err)
+				}
+				rows, hasMore = trimMessagePage(rows, limit)
+			}
+			exhausted = fetch.exhausted && !hasMore
+			providerErrors = fetch.errors
+		}
 	}
 	outRows := make([]messageRow, 0, len(rows))
 	for _, m := range rows {
@@ -146,12 +188,227 @@ func (s *Server) handleMessagesList(ctx context.Context, in *messagesListInput) 
 	}
 	out := &messagesListOutput{}
 	out.Body.Messages = outRows
-	out.Body.Source = "cache"
+	out.Body.Source = source
+	out.Body.Exhausted = exhausted
+	out.Body.ProviderErrors = providerErrors
 	if hasMore && len(rows) > 0 {
 		last := rows[len(rows)-1]
 		out.Body.NextCursor = &messageCursor{BeforeTime: last.ReceivedAt.UTC(), BeforeID: last.ID}
 	}
 	return out, nil
+}
+
+func trimMessagePage(rows []domain.MessageMeta, limit int) ([]domain.MessageMeta, bool) {
+	if len(rows) > limit {
+		return rows[:limit], true
+	}
+	if limit >= mailMaxPageLimit && len(rows) == limit {
+		return rows, true
+	}
+	return rows, false
+}
+
+type messageOlderTarget struct {
+	mailbox          domain.Mailbox
+	providerFolderID string
+}
+
+type messageOlderFetch struct {
+	queried   bool
+	exhausted bool
+	errors    []messageProviderError
+}
+
+type messageOlderResult struct {
+	target messageOlderTarget
+	page   domain.OlderPage
+	err    error
+}
+
+// olderTargets resolves the provider folders that back the current list
+// scope: one explicit folder, one mailbox Inbox, or every mailbox Inbox for
+// the Unified Inbox.
+func (s *Server) olderTargets(ctx context.Context, core *app.Core, mailboxList []domain.Mailbox, mailboxID, folderID string, roleFilter domain.FolderRole) ([]messageOlderTarget, error) {
+	if folderID != "" {
+		for i := range mailboxList {
+			if mailboxList[i].ID != mailboxID {
+				continue
+			}
+			folders, err := core.Store.Folders().ListFolders(ctx, mailboxID)
+			if err != nil {
+				return nil, err
+			}
+			return []messageOlderTarget{{
+				mailbox:          mailboxList[i],
+				providerFolderID: resolveProviderFolderID(folders, folderID),
+			}}, nil
+		}
+		return nil, nil
+	}
+	if roleFilter != domain.FolderInbox {
+		return nil, nil
+	}
+	targets := make([]messageOlderTarget, 0, len(mailboxList))
+	for i := range mailboxList {
+		mb := mailboxList[i]
+		if mailboxID != "" && mb.ID != mailboxID {
+			continue
+		}
+		folders, err := core.Store.Folders().ListFolders(ctx, mb.ID)
+		if err != nil {
+			return nil, err
+		}
+		providerFolderID := ""
+		for _, f := range folders {
+			if f.Role == domain.FolderInbox && strings.TrimSpace(f.ProviderID) != "" {
+				providerFolderID = strings.TrimSpace(f.ProviderID)
+				break
+			}
+		}
+		if providerFolderID == "" {
+			for _, f := range folders {
+				if strings.EqualFold(strings.TrimSpace(f.ProviderID), "INBOX") {
+					providerFolderID = strings.TrimSpace(f.ProviderID)
+					break
+				}
+			}
+		}
+		targets = append(targets, messageOlderTarget{mailbox: mb, providerFolderID: providerFolderID})
+	}
+	return targets, nil
+}
+
+// fetchOlderMessages pulls one older page per target directly from providers
+// and merges the results into the local cache. Errors are reported per
+// mailbox so a partially successful page is still returned.
+func (s *Server) fetchOlderMessages(ctx context.Context, core *app.Core, mailboxList []domain.Mailbox, mailboxID, folderID string, roleFilter domain.FolderRole, unreadOnly, flaggedOnly bool, before time.Time, limit int) (messageOlderFetch, error) {
+	targets, err := s.olderTargets(ctx, core, mailboxList, mailboxID, folderID, roleFilter)
+	if err != nil {
+		return messageOlderFetch{}, err
+	}
+	if len(targets) == 0 {
+		return messageOlderFetch{exhausted: true}, nil
+	}
+	// Pull one extra row so the boundary row repeated from the previous page
+	// cannot stall progress and flag exhaustion when an older row exists.
+	fetchLimit := limit + 1
+	if fetchLimit > mailMaxOlderFetchLimit {
+		fetchLimit = mailMaxOlderFetchLimit
+	}
+	results := make([]messageOlderResult, len(targets))
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, 4)
+	for i := range targets {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			results[idx] = s.fetchOlderFromTarget(ctx, core, targets[idx], domain.ListOlderQuery{
+				FolderID:    targets[idx].providerFolderID,
+				Before:      before,
+				UnreadOnly:  unreadOnly,
+				FlaggedOnly: flaggedOnly,
+				Limit:       fetchLimit,
+			})
+		}(i)
+	}
+	wg.Wait()
+	fetch := messageOlderFetch{queried: true, exhausted: true, errors: []messageProviderError{}}
+	for i := range results {
+		res := results[i]
+		if res.err != nil {
+			fetch.exhausted = false
+			fetch.errors = append(fetch.errors, messageProviderError{
+				MailboxID:    res.target.mailbox.ID,
+				MailboxName:  res.target.mailbox.Name,
+				MailboxEmail: res.target.mailbox.Email,
+				Error:        providerErrorCategory(res.err),
+			})
+			continue
+		}
+		if res.page.HasMore {
+			fetch.exhausted = false
+		}
+		if len(res.page.Messages) == 0 {
+			continue
+		}
+		if err := s.upsertOlderMessages(ctx, core, res.target, res.page.Messages); err != nil {
+			return messageOlderFetch{}, err
+		}
+	}
+	if len(fetch.errors) == 0 {
+		fetch.errors = nil
+	}
+	return fetch, nil
+}
+
+func (s *Server) fetchOlderFromTarget(ctx context.Context, core *app.Core, target messageOlderTarget, q domain.ListOlderQuery) messageOlderResult {
+	res := messageOlderResult{target: target}
+	if target.mailbox.State == domain.MailboxNeedsReauth {
+		res.err = domain.Errorf(domain.ErrUnauthorized, "mailbox requires reauthorization")
+		return res
+	}
+	if core.Factory == nil {
+		res.err = domain.Errorf(domain.ErrUnavailable, "provider is unavailable")
+		return res
+	}
+	opCtx, cancel := providerOpContext(ctx, core, target.mailbox.ID)
+	defer cancel()
+	prov, err := core.Factory.ForMailbox(opCtx, &target.mailbox)
+	if err != nil {
+		res.err = err
+		return res
+	}
+	defer prov.Close()
+	res.page, res.err = prov.ListOlder(opCtx, q)
+	return res
+}
+
+func (s *Server) upsertOlderMessages(ctx context.Context, core *app.Core, target messageOlderTarget, messages []domain.MessageMeta) error {
+	now := time.Now().UTC()
+	return core.Store.InTx(ctx, func(st domain.Store) error {
+		for i := range messages {
+			m := messages[i]
+			providerID := strings.TrimSpace(m.ProviderID)
+			if providerID == "" {
+				continue
+			}
+			m.MailboxID = target.mailbox.ID
+			m.ID = domain.MessageID(target.mailbox.ID, providerID)
+			m.CachedAt = now
+			folders := append([]string(nil), m.FolderIDs...)
+			if strings.TrimSpace(target.providerFolderID) != "" {
+				folders = append(folders, target.providerFolderID)
+			}
+			existing, err := st.Messages().GetMessageByProviderID(ctx, target.mailbox.ID, providerID)
+			if err != nil && !errors.Is(err, domain.ErrNotFound) {
+				return err
+			}
+			if existing != nil {
+				folders = append(append([]string(nil), existing.FolderIDs...), folders...)
+			}
+			m.FolderIDs = dedupeOlderFolders(folders)
+			if err := st.Messages().UpsertMessage(ctx, &m); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func dedupeOlderFolders(values []string) []string {
+	out := make([]string, 0, len(values))
+	seen := make(map[string]bool, len(values))
+	for _, v := range values {
+		v = strings.TrimSpace(v)
+		if v == "" || seen[v] {
+			continue
+		}
+		seen[v] = true
+		out = append(out, v)
+	}
+	return out
 }
 
 type messageDetailInput struct {
