@@ -747,6 +747,7 @@ type mailboxReconnectBody struct {
 	Folders           []domain.Folder        `json:"folders,omitempty"`
 	Sync              []syncStateView        `json:"sync,omitempty"`
 	Progress          *domain.SyncProgress   `json:"progress,omitempty"`
+	Running           bool                   `json:"running,omitempty"`
 }
 
 type mailboxReconnectOutput struct {
@@ -767,6 +768,7 @@ func reconnectBodyFromView(view *mailboxView, authorizeURL string) mailboxReconn
 		Folders:       view.Folders,
 		Sync:          view.Sync,
 		Progress:      view.Progress,
+		Running:       view.Running,
 	}
 	body.ID = view.ID
 	body.Name = view.Name

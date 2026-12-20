@@ -353,6 +353,7 @@ func (s *Scheduler) RebuildCache(ctx context.Context, mailboxID string) error {
 	if err != nil {
 		return err
 	}
+	s.markRebuildRun(mailboxID)
 	var runErr error
 	defer func() { s.finishRun(mailboxID, run, runErr) }()
 	err = s.store.InTx(ctx, func(st domain.Store) error {

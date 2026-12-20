@@ -140,6 +140,9 @@
   let sendResult = $state<{ open: boolean; attempt: SendAttempt | null }>({ open: false, attempt: null });
   let retryConfirm = $state(false);
   let sendRetrying = $state(false);
+  let draftRetired = $state<'' | 'sent' | 'discarded'>('');
+  let attemptWatchSeq = 0;
+  let attemptWatchTimer: ReturnType<typeof setTimeout> | null = null;
   let lastSendKey = '';
   let sendSeq = 0;
   let mediaQuery: MediaQueryList | null = null;
@@ -165,6 +168,7 @@
   const mailboxOptions = $derived(mailboxes.map((m) => ({ value: m.id, label: `${m.name} · ${m.email}` })));
   const sendBlockReason = $derived.by(() => {
     if (sending) return t('compose.sending');
+    if (!ready && draft) return t('compose.loadingDraft');
     if (senderSwitching) return t('compose.senderSwitching');
     if (!mailboxId || !draft) return t('compose.sendBlockedMailbox');
     if (uploadsBlocking) return uploadsBlockReason || t('compose.sendBlockedUploads');
@@ -194,6 +198,7 @@
   });
 
   onDestroy(() => {
+    clearAttemptWatch();
     clearAutosave();
     pendingPopHref = '';
     for (const c of uploadControllers.values()) c.abort();
@@ -398,12 +403,18 @@
     const token = ++sendSeq;
     loading = true;
     loadError = '';
+    draftRetired = '';
     ready = false;
     leaveOpen = false;
     leaveBusy = false;
     pendingPopHref = '';
     senderSwitching = false;
     senderError = '';
+    sending = false;
+    sendRetrying = false;
+    sendResult = { open: false, attempt: null };
+    sendError = null;
+    clearAttemptWatch();
     clearAutosave();
     abortAllPending();
     revokeAllBlobs();
@@ -413,6 +424,10 @@
       const raw = unwrapDraft(res);
       if (!raw) throw new Error('draft');
       const d = normalizedDraft(raw);
+      if (d.status && d.status !== 'draft') {
+        markDraftRetired(d.status);
+        return;
+      }
       draft = d;
       activeDraftId = d.id;
       version = d.version;
@@ -445,7 +460,10 @@
         const st = richEditor?.signatureState();
         signatureBaseline = st?.baseline ?? null;
       }
-      const sig = await fetchSignature(mailboxId);
+      const [sig, attemptRes] = await Promise.all([
+        fetchSignature(mailboxId),
+        api.attempts.list({ draftId: d.id, limit: 20 }).catch(() => null)
+      ]);
       if (token !== sendSeq) return;
       signatureOriginal = sig.html || '';
       signatureOriginalText = sig.text || '';
@@ -454,6 +472,7 @@
       lastSnapshot = snapshotValue();
       dirty = false;
       ready = true;
+      restoreDraftSendState(attemptRes?.attempts || [], d.version);
     } catch (err) {
       if (token !== sendSeq) return;
       loading = false;
@@ -465,8 +484,14 @@
     mailboxId = chosen;
     loading = true;
     loadError = '';
+    draftRetired = '';
     ready = false;
     busyText = t('compose.creatingDraft');
+    clearAttemptWatch();
+    sending = false;
+    sendRetrying = false;
+    sendResult = { open: false, attempt: null };
+    sendError = null;
     try {
       const resp = await api.drafts.create({ mailboxId: chosen, mode: defaultMode });
       const raw = unwrapDraft(resp);
@@ -631,6 +656,13 @@
       const raw = unwrapDraft(res);
       if (!raw) throw new Error('draft');
       const d = normalizedDraft(raw);
+      if (d.status && d.status !== 'draft') {
+        conflict.open = false;
+        conflict.error = '';
+        conflict.busy = '';
+        markDraftRetired(d.status);
+        return;
+      }
       draft = d;
       version = d.version;
       mailboxId = d.mailboxId;
@@ -1233,6 +1265,7 @@
     }
     sending = true;
     clearAutosave();
+    let keepSending = false;
     try {
       if (dirty) {
         const ok = await saveDraft({ manual: true });
@@ -1242,11 +1275,11 @@
       const key = uuid();
       lastSendKey = key;
       const res = await api.drafts.send(draft.id, version, key);
-      presentAttempt(res.attempt);
+      if (presentAttempt(res.attempt) === 'pending') keepSending = true;
     } catch (err) {
-      await handleSendError(err, 'send');
+      keepSending = await handleSendError(err, 'send');
     } finally {
-      sending = false;
+      if (!keepSending) sending = false;
     }
   }
 
@@ -1258,22 +1291,121 @@
     return a;
   }
 
-  function presentAttempt(raw: unknown) {
+  function clearAttemptWatch() {
+    attemptWatchSeq += 1;
+    if (attemptWatchTimer) {
+      clearTimeout(attemptWatchTimer);
+      attemptWatchTimer = null;
+    }
+  }
+
+  function markDraftRetired(status: string) {
+    clearAttemptWatch();
+    draftRetired = status === 'sent' ? 'sent' : 'discarded';
+    draft = null;
+    loading = false;
+    ready = false;
+    dirty = false;
+    sending = false;
+    sendRetrying = false;
+    sendResult = { open: false, attempt: null };
+    sendError = null;
+    clearAutosave();
+  }
+
+  function pendingAttemptFromError(err: unknown): SendAttempt | null {
+    if (!(err instanceof ApiError) || err.status !== 409) return null;
+    if (!err.body || typeof err.body !== 'object') return null;
+    const attempt = normalizeAttempt((err.body as { attempt?: unknown }).attempt);
+    return attempt && attempt.status === 'pending' ? attempt : null;
+  }
+
+  function watchAttempt(attempt: SendAttempt) {
+    if (!attempt.id) return;
+    clearAttemptWatch();
+    const seq = attemptWatchSeq;
+    const token = sendSeq;
+    sending = true;
+    sendRetrying = false;
+    sendError = null;
+    sendResult = { open: false, attempt: null };
+    const poll = async () => {
+      if (seq !== attemptWatchSeq || token !== sendSeq) return;
+      try {
+        const res = await api.attempts.get(attempt.id);
+        if (seq !== attemptWatchSeq || token !== sendSeq) return;
+        const next = normalizeAttempt(res);
+        if (!next) {
+          sending = false;
+          sendError = { title: t('error.generic') };
+          return;
+        }
+        if (next.status === 'pending') {
+          attemptWatchTimer = setTimeout(() => {
+            attemptWatchTimer = null;
+            void poll();
+          }, 1500);
+          return;
+        }
+        sending = false;
+        presentAttempt(next);
+      } catch (err) {
+        if (seq !== attemptWatchSeq || token !== sendSeq) return;
+        if (err instanceof ApiError && (err.status === 404 || err.status === 401 || err.status === 403)) {
+          sending = false;
+          sendError = { title: t('compose.sendRetryFailed', { reason: localizeError(err) }) };
+          return;
+        }
+        attemptWatchTimer = setTimeout(() => {
+          attemptWatchTimer = null;
+          void poll();
+        }, 3000);
+      }
+    };
+    void poll();
+  }
+
+  function restoreDraftSendState(attempts: SendAttempt[], draftVersion: number) {
+    const forVersion = attempts
+      .filter((a) => a.draftVersion === draftVersion)
+      .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+    const pending = forVersion.find((a) => a.status === 'pending');
+    if (pending) {
+      watchAttempt(pending);
+      return;
+    }
+    const latest = forVersion[0];
+    if (latest && latest.status !== 'accepted') {
+      sendResult = { open: true, attempt: latest };
+    }
+  }
+
+  function presentAttempt(raw: unknown): 'pending' | 'terminal' | 'invalid' {
     const attempt = normalizeAttempt(raw);
     if (!attempt) {
       sendError = { title: t('error.generic') };
-      return;
+      return 'invalid';
+    }
+    if (attempt.status === 'pending') {
+      watchAttempt(attempt);
+      return 'pending';
     }
     if (attempt.status === 'accepted') {
       sendResult = { open: false, attempt: null };
       app.toast({ title: t('compose.sendAcceptedTitle'), variant: 'success' });
       navigateBack();
-      return;
+      return 'terminal';
     }
     sendResult = { open: true, attempt };
+    return 'terminal';
   }
 
-  async function handleSendError(err: unknown, stage: 'send' | 'retry') {
+  async function handleSendError(err: unknown, stage: 'send' | 'retry'): Promise<boolean> {
+    const pending = pendingAttemptFromError(err);
+    if (pending) {
+      watchAttempt(pending);
+      return true;
+    }
     if (err instanceof ApiError && err.status === 0) {
       // Network interruption after submission: outcome is unknown, never auto-retry.
       sendResult = {
@@ -1291,40 +1423,64 @@
           updatedAt: new Date().toISOString()
         }
       };
-      return;
+      return false;
     }
     if (err instanceof ApiError && err.status === 409) {
       const code = `${err.title} ${err.detail}`.toLowerCase();
       if (code.includes('in_progress') || code.includes('in progress')) {
+        try {
+          const res = await api.attempts.list({ draftId: draft?.id, limit: 5 });
+          const pendingAttempt = [...(res.attempts || [])]
+            .filter((a) => a.status === 'pending')
+            .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''))[0];
+          if (pendingAttempt) {
+            watchAttempt(pendingAttempt);
+            return true;
+          }
+        } catch { /* ignore */ }
         sendError = { title: t('compose.sendInProgressTitle'), body: t('compose.sendInProgressBody') };
-        return;
+        return false;
       }
       if (code.includes('already_attempted') || code.includes('already attempted') || code.includes('revision')) {
         try {
           const res = await api.attempts.list({ draftId: draft?.id, limit: 5 });
           const latest = [...(res.attempts || [])].sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''))[0];
           if (latest) {
-            presentAttempt(latest);
-            return;
+            return presentAttempt(latest) === 'pending';
           }
         } catch { /* ignore */ }
         sendError = { title: t('compose.sendAttemptedTitle'), body: t('compose.sendAttemptedBody', { status: t('common.unknown') }) };
-        return;
+        return false;
+      }
+      if (code.includes('draft_not_sendable') || code.includes('not in draft status')) {
+        try {
+          if (draft) {
+            const res = await api.drafts.get(draft.id);
+            const latest = unwrapDraft(res);
+            if (latest && latest.status && latest.status !== 'draft') {
+              markDraftRetired(latest.status);
+              return false;
+            }
+          }
+        } catch { /* fall through to the generic error */ }
+        sendError = { title: t('compose.sendFailed', { reason: localizeApiErrorWithCode(err) }) };
+        return false;
       }
       conflict.open = true;
       conflict.error = '';
       conflict.serverVersion = conflictVersionFrom(err.body);
-      return;
+      return false;
     }
     if (err instanceof ApiError && err.status === 422) {
       fieldErrors = err.fieldErrors();
       sendError = { title: t('compose.sendFailed', { reason: localizeApiErrorWithCode(err) }) };
-      return;
+      return false;
     }
     sendError = { title: t('compose.sendFailed', { reason: localizeError(err) }) };
     if (stage === 'retry') {
       // Keep the previous attempt visible; error appears above it.
     }
+    return false;
   }
 
   function requestRetry() {
@@ -1364,17 +1520,7 @@
           attempt: { ...attempt, status: 'unknown', error: t('error.network'), updatedAt: new Date().toISOString() }
         };
       } else {
-        sendError = { title: t('compose.sendRetryFailed', { reason: localizeError(err) }) };
-        if (err instanceof ApiError) {
-          const code = `${err.title} ${err.detail}`.toLowerCase();
-          if (code.includes('in_progress') || code.includes('already_attempted')) {
-            try {
-              const res = await api.attempts.list({ draftId: draft?.id, limit: 5 });
-              const latest = [...(res.attempts || [])].sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''))[0];
-              if (latest) presentAttempt(latest);
-            } catch { /* ignore */ }
-          }
-        }
+        await handleSendError(err, 'retry');
       }
     } finally {
       sendRetrying = false;
@@ -1628,6 +1774,12 @@
           <div class="panel flex flex-col gap-3">
             <div class="flex items-center gap-2 text-xs text-muted-foreground"><LoaderCircle class="size-3.5 animate-spin" aria-hidden="true" /> {busyText || t('compose.loadingDraft')}</div>
             <Skeleton className="h-8 w-full" /><Skeleton className="h-8 w-2/3" /><Skeleton className="h-8 w-full" /><Skeleton className="h-40 w-full" />
+          </div>
+        {:else if draftRetired}
+          <div class="panel flex max-w-xl flex-col items-start gap-3 self-center">
+            <h2 class="text-sm font-semibold">{draftRetired === 'sent' ? t('compose.draftSentTitle') : t('compose.draftDiscardedTitle')}</h2>
+            <p class="text-xs text-muted-foreground">{draftRetired === 'sent' ? t('compose.draftSentBody') : t('compose.draftDiscardedBody')}</p>
+            <Button variant="outline" size="sm" onclick={navigateBack}>{t('compose.sendBackToInbox')}</Button>
           </div>
         {:else if !draft && !mailboxId && initialized}
           <div class="panel flex max-w-xl flex-col gap-3 self-center">

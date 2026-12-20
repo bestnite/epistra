@@ -401,6 +401,7 @@ type mailboxView struct {
 	Folders           []domain.Folder       `json:"folders"`
 	Sync              []syncStateView       `json:"sync"`
 	Progress          *domain.SyncProgress  `json:"progress,omitempty"`
+	Running           bool                  `json:"running"`
 }
 
 func buildMailboxView(ctx context.Context, core *app.Core, mb *domain.Mailbox) (*mailboxView, error) {
@@ -471,6 +472,7 @@ func buildMailboxView(ctx context.Context, core *app.Core, mb *domain.Mailbox) (
 	view.InitialSync = inbox == nil || !inbox.BaselineDone
 	if core.Sync != nil {
 		view.Progress = core.Sync.Progress(mb.ID)
+		view.Running = core.Sync.Running(mb.ID)
 	}
 	return view, nil
 }

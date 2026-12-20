@@ -106,6 +106,7 @@ export interface MailboxView extends Mailbox {
   sync?: SyncState[];
   initialSync?: boolean;
   progress?: SyncProgress;
+  running?: boolean;
 }
 
 export interface Draft {
@@ -684,6 +685,7 @@ export interface StatusMailbox {
   lastError?: string;
   possibleGap?: boolean;
   gapNote?: string;
+  initialSync?: boolean;
   running?: boolean;
   progress?: SyncProgress;
 }

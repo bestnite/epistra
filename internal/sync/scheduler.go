@@ -83,6 +83,9 @@ type Scheduler struct {
 
 	runsMu sync.Mutex
 	runs   map[string]*runState
+	// rebuilds holds mailboxes with a manual rebuild queued or running, so
+	// repeated requests coalesce instead of queueing duplicate baselines.
+	rebuilds map[string]struct{}
 }
 
 type runState struct {
@@ -90,6 +93,7 @@ type runState struct {
 	err      error
 	waiters  int
 	progress *domain.SyncProgress
+	rebuild  bool
 }
 
 // Progress phases reported while a mailbox run is in flight.
@@ -125,6 +129,7 @@ func New(opts Options) (*Scheduler, error) {
 		stagger:           opts.Stagger,
 		throttle:          NewThrottle(4, 2),
 		runs:              map[string]*runState{},
+		rebuilds:          map[string]struct{}{},
 	}
 	if s.clock == nil {
 		s.clock = time.Now
@@ -452,6 +457,51 @@ func (s *Scheduler) StartInbox(ctx context.Context, mailboxID string) (TriggerRe
 	return res, nil
 }
 
+// RebuildStartResult reports whether a manual cache rebuild was queued.
+type RebuildStartResult struct {
+	MailboxID string `json:"mailboxId"`
+	Started   bool   `json:"started"`
+	Coalesced bool   `json:"coalesced"`
+}
+
+// StartRebuild queues a manual cache rebuild without waiting for an in-flight
+// sync or for the rebuild itself. At most one rebuild per mailbox can be
+// queued or running; repeated requests coalesce. The run keeps its own
+// background context and stays visible through Progress until it finishes.
+func (s *Scheduler) StartRebuild(ctx context.Context, mailboxID string) (RebuildStartResult, error) {
+	res := RebuildStartResult{MailboxID: mailboxID}
+	if strings.TrimSpace(mailboxID) == "" {
+		return res, domain.NewFieldError("mailboxId", "mailboxId is required")
+	}
+	if err := ctx.Err(); err != nil {
+		return res, err
+	}
+	if s.isPaused() {
+		return res, newSyncError("paused")
+	}
+	if _, err := s.store.Mailboxes().GetMailbox(ctx, mailboxID); err != nil {
+		return res, err
+	}
+	s.runsMu.Lock()
+	if _, ok := s.rebuilds[mailboxID]; ok {
+		s.runsMu.Unlock()
+		res.Coalesced = true
+		return res, nil
+	}
+	s.rebuilds[mailboxID] = struct{}{}
+	s.runsMu.Unlock()
+	res.Started = true
+	go func() {
+		defer func() {
+			s.runsMu.Lock()
+			delete(s.rebuilds, mailboxID)
+			s.runsMu.Unlock()
+		}()
+		_ = s.RebuildCache(context.Background(), mailboxID)
+	}()
+	return res, nil
+}
+
 func (s *Scheduler) beginRun(mailboxID string) (*runState, bool) {
 	s.runsMu.Lock()
 	defer s.runsMu.Unlock()
@@ -501,6 +551,35 @@ func (s *Scheduler) isRunning(mailboxID string) bool {
 	defer s.runsMu.Unlock()
 	_, ok := s.runs[mailboxID]
 	return ok
+}
+
+// Running reports whether any scheduler operation currently holds the
+// mailbox's single-flight slot, or a manual rebuild is queued behind it.
+func (s *Scheduler) Running(mailboxID string) bool {
+	s.runsMu.Lock()
+	defer s.runsMu.Unlock()
+	if _, ok := s.runs[mailboxID]; ok {
+		return true
+	}
+	_, ok := s.rebuilds[mailboxID]
+	return ok
+}
+
+// markRebuildRun flags the current slot owner as a manual cache rebuild so
+// the baseline pages it performs are reported with the rebuild phase.
+func (s *Scheduler) markRebuildRun(mailboxID string) {
+	s.runsMu.Lock()
+	defer s.runsMu.Unlock()
+	if run, ok := s.runs[mailboxID]; ok {
+		run.rebuild = true
+	}
+}
+
+func (s *Scheduler) isRebuildRun(mailboxID string) bool {
+	s.runsMu.Lock()
+	defer s.runsMu.Unlock()
+	run, ok := s.runs[mailboxID]
+	return ok && run.rebuild
 }
 
 // startProgress marks the mailbox's single-flight slot as an actual sync run.
@@ -603,7 +682,7 @@ func (s *Scheduler) Status(ctx context.Context) ([]MailboxStatus, error) {
 		ms := MailboxStatus{
 			MailboxID:                mb.ID,
 			State:                    string(mb.State),
-			Running:                  s.isRunning(mb.ID),
+			Running:                  s.Running(mb.ID),
 			EffectiveIntervalSeconds: int(interval / time.Second),
 			Progress:                 s.Progress(mb.ID),
 		}

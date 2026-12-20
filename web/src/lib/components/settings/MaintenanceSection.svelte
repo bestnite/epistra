@@ -6,6 +6,7 @@
   } from '$lib/i18n/index.svelte';
   import { app } from '$lib/state.svelte';
   import { cn, formatBytes, formatDate as fmtDate } from '$lib/utils';
+  import { announceSyncStarted, onSyncStarted } from '$lib/sync-bus';
   import Button from '$lib/components/ui/Button.svelte';
   import Select from '$lib/components/ui/Select.svelte';
   import Checkbox from '$lib/components/ui/Checkbox.svelte';
@@ -14,6 +15,7 @@
   import Skeleton from '$lib/components/ui/Skeleton.svelte';
   import HintTip from '$lib/components/ui/HintTip.svelte';
   import Banner from '$lib/components/ui/Banner.svelte';
+  import SyncProgress from '$lib/components/SyncProgress.svelte';
   import {
     RefreshCw, Play, Pause, Database, HardDrive, Trash2, RotateCw,
     CheckCircle2, Clock, BellRing, Server, ListChecks, LoaderCircle, History
@@ -45,12 +47,22 @@
   let replayError = $state('');
   let autoRefresh = $state(false);
   let timer: ReturnType<typeof setInterval> | null = null;
+  let statusTimer: ReturnType<typeof setTimeout> | null = null;
+  let stopSyncEvents: (() => void) | undefined;
   let lastRefresh = $state('');
 
   const workersPaused = $derived(Boolean(status?.workersPaused));
   const failedJobs = $derived(jobs.filter((j) => j.status === 'failed' || j.status === 'canceled'));
   const cache = $derived(status?.cache || null);
   const pendingListener = $derived(status?.pendingListener || null);
+  const scopedStatus = $derived((status?.mailboxes || []).filter((m) => !cacheTarget || m.id === cacheTarget));
+  const scopedBusy = $derived(scopedStatus.some(mailboxActive));
+  const rebuilding = $derived(scopedStatus.some((m) => m.progress?.phase === 'rebuild'));
+
+  function mailboxActive(m: StatusResponse['mailboxes'][number]): boolean {
+    if (m.running || m.progress) return true;
+    return Boolean(!status?.workersPaused && m.state === 'active' && !m.lastError && (m.initialSync || !m.lastSuccessAt));
+  }
   const cacheTargetOptions = $derived([
     { value: '', label: t('settings.cache.allMailboxes') },
     ...(mailboxes.length ? mailboxes : (status?.mailboxes || []).map((m) => ({ id: m.id, name: m.name, email: m.email }))).map((m) => ({ value: m.id, label: `${m.name} · ${m.email}` }))
@@ -61,24 +73,46 @@
     timer = setInterval(() => {
       if (autoRefresh && !document.hidden) void refreshAll(true);
     }, 15000);
+    stopSyncEvents = onSyncStarted(() => { void refreshAll(true, false); });
   });
 
   onDestroy(() => {
     if (timer) clearInterval(timer);
+    if (statusTimer) clearTimeout(statusTimer);
+    stopSyncEvents?.();
   });
 
-  async function refreshAll(silent = false) {
+  function ensureStatusPolling() {
+    const active = Boolean(status?.mailboxes?.some(mailboxActive));
+    if (!active) {
+      if (statusTimer) {
+        clearTimeout(statusTimer);
+        statusTimer = null;
+      }
+      return;
+    }
+    if (statusTimer) return;
+    statusTimer = setTimeout(async () => {
+      statusTimer = null;
+      await refreshAll(true, false);
+    }, 2000);
+  }
+
+  async function refreshAll(silent = false, includeJobs = true) {
     if (!silent) loading = true;
     loadError = '';
     try {
       status = await api.status();
       lastRefresh = new Date().toISOString();
-      if (!silent) await loadJobs();
-      else void loadJobs(true);
+      if (includeJobs) {
+        if (!silent) await loadJobs();
+        else void loadJobs(true);
+      }
     } catch (err) {
       loadError = localizeError(err);
     } finally {
       loading = false;
+      ensureStatusPolling();
     }
   }
 
@@ -132,7 +166,8 @@
     try {
       const res = await api.maintenance.clearCache(cacheTarget || undefined);
       app.toast({ title: t('settings.maintenance.clearCacheDone', { count: res.cleared }), variant: 'success' });
-      await refreshAll(true);
+      announceSyncStarted();
+      await refreshAll(true, false);
       await loadJobs(true);
     } catch (err) {
       app.toast({ title: t('settings.maintenance.actionFailed', { reason: localizeError(err) }), variant: 'destructive' });
@@ -147,8 +182,9 @@
     rebuildOpen = false;
     try {
       await api.maintenance.rebuildCache(cacheTarget || undefined);
+      announceSyncStarted();
       app.toast({ title: t('settings.maintenance.rebuildStarted'), variant: 'success' });
-      await refreshAll(true);
+      await refreshAll(true, false);
     } catch (err) {
       app.toast({ title: t('settings.maintenance.actionFailed', { reason: localizeError(err) }), variant: 'destructive' });
     } finally {
@@ -300,7 +336,10 @@
             {#each mailboxList() as m (m.id)}
               <tr class="border-t border-border align-top">
                 <td class="px-2.5 py-2"><p class="font-medium">{m.name}</p><p class="text-xs text-muted-foreground">{m.email} · {m.provider}</p></td>
-                <td class="px-2.5 py-2"><Badge variant={m.state === 'active' ? 'success' : m.state === 'error' ? 'destructive' : 'warning'}>{mailboxStateLabel(m.state)}</Badge></td>
+                <td class="px-2.5 py-2">
+                  <Badge variant={m.state === 'active' ? 'success' : m.state === 'error' ? 'destructive' : 'warning'}>{mailboxStateLabel(m.state)}</Badge>
+                  {#if mailboxActive(m)}<div class="mt-1.5 min-w-[10rem]"><SyncProgress mailbox={m} /></div>{/if}
+                </td>
                 <td class="px-2.5 py-2 tabular-nums text-muted-foreground">{fmt(m.lastSuccessAt)}</td>
                 <td class="px-2.5 py-2 tabular-nums text-muted-foreground">{fmt(m.nextRunAt)}</td>
                 <td class="px-2.5 py-2 text-muted-foreground">{#if m.lastError}<span class="text-destructive">{errorCategory(m.lastError)}</span>{:else}—{/if}</td>
@@ -338,8 +377,8 @@
         <Select value={cacheTarget} options={cacheTargetOptions} ariaLabel={t('settings.maintenance.mailbox')} onValueChange={(v) => { cacheTarget = v; }} />
       </label>
       <div class="flex flex-wrap gap-2">
-        <Button variant="outline" size="sm" loading={cacheBusy === 'clear'} disabled={Boolean(cacheBusy)} onclick={() => { clearOpen = true; }}><Trash2 class="size-3.5" aria-hidden="true" /> {t('settings.maintenance.clearCache')}</Button>
-        <Button variant="outline" size="sm" loading={cacheBusy === 'rebuild'} disabled={Boolean(cacheBusy)} onclick={() => { rebuildOpen = true; }}><RotateCw class="size-3.5" aria-hidden="true" /> {t('settings.maintenance.rebuildCache')}</Button>
+        <Button variant="outline" size="sm" loading={cacheBusy === 'clear'} disabled={Boolean(cacheBusy) || scopedBusy} onclick={() => { clearOpen = true; }}><Trash2 class="size-3.5" aria-hidden="true" /> {t('settings.maintenance.clearCache')}</Button>
+        <Button variant="outline" size="sm" loading={cacheBusy === 'rebuild' || rebuilding} disabled={Boolean(cacheBusy) || scopedBusy} onclick={() => { rebuildOpen = true; }}><RotateCw class="size-3.5" aria-hidden="true" /> {t('settings.maintenance.rebuildCache')}</Button>
       </div>
     </div>
   </section>

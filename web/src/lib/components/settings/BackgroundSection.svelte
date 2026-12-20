@@ -1,10 +1,12 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onDestroy, onMount } from 'svelte';
   import { api, type MailboxView, type SettingsResponse, type StatusResponse } from '$lib/api';
   import { t, localizeError, formatNumber } from '$lib/i18n/index.svelte';
   import { app } from '$lib/state.svelte';
   import { formatBytes, formatDate } from '$lib/utils';
+  import { announceSyncStarted, onSyncStarted } from '$lib/sync-bus';
   import RegistryFields from '$lib/components/settings/RegistryFields.svelte';
+  import SyncProgress from '$lib/components/SyncProgress.svelte';
   import Button from '$lib/components/ui/Button.svelte';
   import AlertDialog from '$lib/components/ui/AlertDialog.svelte';
   import Badge from '$lib/components/ui/Badge.svelte';
@@ -33,11 +35,50 @@
   let working = $state<'clear' | 'rebuild' | ''>('');
   let confirmClear = $state(false);
   let confirmRebuild = $state(false);
+  let statusTimer: ReturnType<typeof setTimeout> | null = null;
+  let stopSyncEvents: (() => void) | undefined;
 
-  onMount(() => { void loadStatus(); });
+  const scopedMailboxes = $derived((status?.mailboxes || []).filter((m) => !mailboxId || m.id === mailboxId));
+  const activeMailboxes = $derived(scopedMailboxes.filter(mailboxActive));
+  const rebuilding = $derived(scopedMailboxes.some((m) => m.progress?.phase === 'rebuild'));
+  const targetBusy = $derived(activeMailboxes.length > 0);
 
-  async function loadStatus() {
-    statusLoading = true;
+  function mailboxActive(m: StatusResponse['mailboxes'][number]): boolean {
+    if (m.running || m.progress) return true;
+    return Boolean(!status?.workersPaused && m.state === 'active' && !m.lastError && (m.initialSync || !m.lastSuccessAt));
+  }
+
+  onMount(() => {
+    void loadStatus();
+    stopSyncEvents = onSyncStarted(() => { void loadStatus(true); });
+  });
+
+  onDestroy(() => {
+    stopSyncEvents?.();
+    if (statusTimer) {
+      clearTimeout(statusTimer);
+      statusTimer = null;
+    }
+  });
+
+  function ensureStatusPolling() {
+    const active = Boolean(status?.mailboxes?.some(mailboxActive));
+    if (!active) {
+      if (statusTimer) {
+        clearTimeout(statusTimer);
+        statusTimer = null;
+      }
+      return;
+    }
+    if (statusTimer) return;
+    statusTimer = setTimeout(async () => {
+      statusTimer = null;
+      await loadStatus(true);
+    }, 2000);
+  }
+
+  async function loadStatus(silent = false) {
+    if (!silent) statusLoading = true;
     statusError = '';
     try {
       status = await api.status();
@@ -45,6 +86,7 @@
       statusError = localizeError(err);
     } finally {
       statusLoading = false;
+      ensureStatusPolling();
     }
   }
 
@@ -55,6 +97,7 @@
     try {
       const res = await api.maintenance.clearCache(mailboxId || undefined);
       app.toast({ title: t('settings.cache.cleared', { count: res.cleared }), variant: 'success' });
+      announceSyncStarted();
       await loadStatus();
     } catch (err) {
       app.toast({ title: localizeError(err), variant: 'destructive' });
@@ -69,6 +112,7 @@
     confirmRebuild = false;
     try {
       await api.maintenance.rebuildCache(mailboxId || undefined);
+      announceSyncStarted();
       app.toast({ title: t('settings.cache.rebuildStarted'), variant: 'success' });
       await loadStatus();
     } catch (err) {
@@ -124,12 +168,12 @@
           <HintTip text={t('settings.cache.retentionNote')} ariaLabel={t('common.helpLabel', { label: t('settings.cache.statsTitle') })} />
         </h2>
       </div>
-      <Button variant="ghost" size="sm" onclick={loadStatus}><RefreshCw class="size-3.5" aria-hidden="true" /> {t('common.refresh')}</Button>
+      <Button variant="ghost" size="sm" onclick={() => loadStatus()}><RefreshCw class="size-3.5" aria-hidden="true" /> {t('common.refresh')}</Button>
     </div>
     {#if statusError}
       <Banner variant="destructive" className="mt-3">
         {#snippet icon()}<TriangleAlert class="size-4" aria-hidden="true" />{/snippet}
-        {#snippet actions()}<Button variant="outline" size="sm" onclick={loadStatus}>{t('common.retry')}</Button>{/snippet}
+        {#snippet actions()}<Button variant="outline" size="sm" onclick={() => loadStatus()}>{t('common.retry')}</Button>{/snippet}
         <span class="flex-1">{statusError}</span>
       </Banner>
     {:else if statusLoading && !cache}
@@ -146,12 +190,20 @@
       <p class="mt-2 text-xs text-muted-foreground">{t('settings.cache.working', { target: targetLabel, pending: cache.pendingJobs || 0, failed: cache.failedJobs || 0 })}</p>
     {/if}
 
+    {#if activeMailboxes.length > 0}
+      <div class="mt-3 flex flex-col gap-2 border-t border-border pt-3">
+        {#each activeMailboxes as m (m.id)}
+          <SyncProgress mailbox={m} showName={!mailboxId} />
+        {/each}
+      </div>
+    {/if}
+
     <div class="mt-3 flex flex-wrap items-center gap-2 border-t border-border pt-3">
       <div class="ml-auto flex flex-wrap gap-2">
-        <Button variant="outline" size="sm" loading={working === 'clear'} disabled={Boolean(working)} onclick={() => { confirmClear = true; }}>
+        <Button variant="outline" size="sm" loading={working === 'clear'} disabled={Boolean(working) || targetBusy} onclick={() => { confirmClear = true; }}>
           <Trash2 class="size-3.5" aria-hidden="true" /> {t('settings.cache.clearButton')}
         </Button>
-        <Button variant="outline" size="sm" loading={working === 'rebuild'} disabled={Boolean(working)} onclick={() => { confirmRebuild = true; }}>
+        <Button variant="outline" size="sm" loading={working === 'rebuild' || rebuilding} disabled={Boolean(working) || targetBusy} onclick={() => { confirmRebuild = true; }}>
           <HardDrive class="size-3.5" aria-hidden="true" /> {t('settings.cache.rebuildButton')}
         </Button>
       </div>

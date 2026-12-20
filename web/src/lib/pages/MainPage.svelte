@@ -112,7 +112,7 @@
   const showReader = $derived(!singlePane || Boolean(selectedId));
   const showList = $derived(!singlePane || !selectedId);
   const sidebarVisible = $derived(!singlePane && !sidebarCollapsed && !sidebarDrawer);
-  const activeSync = $derived(mailboxes.filter((m) => Boolean(m.progress)));
+  const activeSync = $derived(mailboxes.filter((m) => Boolean(m.progress) || Boolean(m.running)));
   const pendingInitial = $derived(
     status?.workersPaused
       ? []
@@ -120,13 +120,13 @@
   );
   const listSyncing = $derived(
     selectedMailbox
-      ? Boolean(selectedMailbox.progress) || pendingInitial.some((m) => m.id === selectedMailbox.id)
+      ? Boolean(selectedMailbox.progress) || Boolean(selectedMailbox.running) || pendingInitial.some((m) => m.id === selectedMailbox.id)
       : activeSync.length > 0 || pendingInitial.length > 0
   );
   const syncBusy = $derived(refreshing || listSyncing);
   const syncNotices = $derived.by(() => {
     const scoped = selectedMailbox ? [selectedMailbox] : mailboxes;
-    return scoped.filter((m) => Boolean(m.progress) || pendingInitial.some((p) => p.id === m.id));
+    return scoped.filter((m) => Boolean(m.progress) || Boolean(m.running) || pendingInitial.some((p) => p.id === m.id));
   });
 
   function folderDisplayName(f: Folder): string {
@@ -309,7 +309,7 @@
   }
 
   function hasActiveSync(): boolean {
-    return mailboxes.some((m) => Boolean(m.progress));
+    return mailboxes.some((m) => Boolean(m.progress) || Boolean(m.running));
   }
 
   function needsSyncPolling(): boolean {

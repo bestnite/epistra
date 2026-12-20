@@ -242,7 +242,7 @@
     targetId?: string,
     since?: { lastAttemptAt?: string; lastSuccessAt?: string }
   ): boolean {
-    if (list.some((m) => Boolean(m.progress))) return true;
+    if (list.some((m) => Boolean(m.progress) || Boolean(m.running))) return true;
     if (list.some((m) => m.state === 'active' && !m.lastError && (m.initialSync || !m.lastSuccessAt))) return true;
     if (!targetId || !since) return false;
     const target = list.find((m) => m.id === targetId);
@@ -369,6 +369,7 @@
 
   async function mailboxAction(m: MailboxView, action: 'pause' | 'resume' | 'reconnect' | 'refresh') {
     if (actionBusy[m.id]) return;
+    const since = { lastAttemptAt: m.lastAttemptAt, lastSuccessAt: m.lastSuccessAt };
     actionBusy = { ...actionBusy, [m.id]: action };
     try {
       if (action === 'pause') {
@@ -376,24 +377,24 @@
         app.toast({ title: t('settings.connections.pause'), variant: 'success', duration: 1800 });
       } else if (action === 'resume') {
         await api.mailboxes.resume(m.id);
+        announceSyncStarted();
         app.toast({ title: t('settings.connections.resume'), variant: 'success', duration: 1800 });
       } else if (action === 'refresh') {
-        const since = { lastAttemptAt: m.lastAttemptAt, lastSuccessAt: m.lastSuccessAt };
-        const res = await api.mailboxes.refresh(m.id);
+        await api.mailboxes.refresh(m.id);
         announceSyncStarted();
-        await refreshMailboxes();
-        if (res.coalesced || mailboxSyncBusy(mailboxes, m.id, since)) {
-          pollMailboxSync(m.id, since, SYNC_POLL_TIMEOUT_MS);
-        }
       } else {
         const res = await api.mailboxes.reconnect(m.id);
         if (res?.authorizeUrl) {
           window.location.assign(res.authorizeUrl);
           return;
         }
+        announceSyncStarted();
         app.toast({ title: t('settings.connections.reconnect'), variant: 'success', duration: 1800 });
       }
       await refreshMailboxes();
+      if (mailboxSyncBusy(mailboxes, m.id, since)) {
+        pollMailboxSync(m.id, since, SYNC_POLL_TIMEOUT_MS);
+      }
     } catch (err) {
       app.toast({ title: localizeError(err), variant: 'destructive' });
     } finally {
@@ -419,13 +420,18 @@
   async function clearMailboxCache() {
     const m = clearCacheTarget;
     if (!m) return;
+    const since = { lastAttemptAt: m.lastAttemptAt, lastSuccessAt: m.lastSuccessAt };
     actionBusy = { ...actionBusy, [m.id]: 'clear-cache' };
     try {
       await api.mailboxes.clearCache(m.id);
+      announceSyncStarted();
       clearCacheOpen = false;
       clearCacheTarget = null;
       app.toast({ title: t('settings.connections.clearCacheDone'), variant: 'success' });
       await refreshMailboxes();
+      if (mailboxSyncBusy(mailboxes, m.id, since)) {
+        pollMailboxSync(m.id, since, SYNC_POLL_TIMEOUT_MS);
+      }
     } catch (err) {
       clearCacheOpen = false;
       app.toast({ title: localizeError(err), variant: 'destructive' });
@@ -725,6 +731,7 @@
       }
       const created = await api.mailboxes.create(payload);
       addOpen = false;
+      announceSyncStarted();
       app.toast({ title: t('settings.connections.mailboxCreated'), variant: 'success' });
       await refreshMailboxes();
       await loadAll();
@@ -865,10 +872,10 @@
                   <IconButton label={t('settings.connections.reconnect')} size="sm" disabled={Boolean(busy)} onclick={() => reconnectMailbox(m)}>
                     {#if busy === 'reconnect'}<LoaderCircle class="size-3.5 animate-spin" aria-hidden="true" />{:else}<RotateCw class="size-3.5" aria-hidden="true" />{/if}
                   </IconButton>
-                  <IconButton label={m.progress ? t('sidebar.refreshing') : t('sidebar.refresh')} size="sm" disabled={Boolean(busy) || Boolean(m.progress)} onclick={() => mailboxAction(m, 'refresh')}>
+                  <IconButton label={m.progress ? t('sidebar.refreshing') : t('sidebar.refresh')} size="sm" disabled={Boolean(busy) || Boolean(m.progress) || Boolean(m.running)} onclick={() => mailboxAction(m, 'refresh')}>
                     {#if busy === 'refresh' || m.progress}<LoaderCircle class="size-3.5 animate-spin" aria-hidden="true" />{:else}<RefreshCw class="size-3.5" aria-hidden="true" />{/if}
                   </IconButton>
-                  <IconButton label={t('settings.connections.clearCache')} size="sm" disabled={Boolean(busy)} onclick={() => askClearCache(m)}>
+                  <IconButton label={t('settings.connections.clearCache')} size="sm" disabled={Boolean(busy) || Boolean(m.progress) || Boolean(m.running)} onclick={() => askClearCache(m)}>
                     {#if busy === 'clear-cache'}<LoaderCircle class="size-3.5 animate-spin" aria-hidden="true" />{:else}<Eraser class="size-3.5" aria-hidden="true" />{/if}
                   </IconButton>
                   <IconButton label={t('settings.connections.remove')} size="sm" disabled={Boolean(busy)} onclick={() => askRemove(m)}>

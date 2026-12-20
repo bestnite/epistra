@@ -1,10 +1,10 @@
 <script lang="ts">
-  import type { MailboxView } from '$lib/api';
+  import type { SyncProgress as SyncProgressState } from '$lib/api';
   import { t } from '$lib/i18n/index.svelte';
   import { LoaderCircle } from '@lucide/svelte';
 
   interface Props {
-    mailbox: MailboxView;
+    mailbox: { name: string; progress?: SyncProgressState };
     showName?: boolean;
   }
 

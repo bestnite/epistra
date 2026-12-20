@@ -2242,6 +2242,7 @@ export interface components {
             progress?: components["schemas"]["SyncProgress"];
             provider?: string;
             providerAccountId?: string;
+            running?: boolean;
             /** Format: int64 */
             sortOrder?: number;
             state?: string;
@@ -2309,6 +2310,7 @@ export interface components {
             progress?: components["schemas"]["SyncProgress"];
             provider: string;
             providerAccountId?: string;
+            running: boolean;
             /** Format: int64 */
             sortOrder: number;
             state: string;
@@ -2805,7 +2807,10 @@ export interface components {
             session?: components["schemas"]["SessionView"];
         };
         RebuildCacheOutputBody: {
+            coalesced?: string[] | null;
             rebuilding: boolean;
+            /** Format: int64 */
+            started?: number;
         };
         ReceiptResult: {
             attemptId?: string;
@@ -3145,6 +3150,7 @@ export interface components {
             email: string;
             gapNote?: string;
             id: string;
+            initialSync: boolean;
             /** Format: date-time */
             lastAttemptAt?: string;
             lastError?: string;

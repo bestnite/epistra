@@ -166,3 +166,146 @@ func TestStartInboxReturnsImmediatelyAndCoalesces(t *testing.T) {
 		t.Fatalf("baseline state after async run = %+v", st)
 	}
 }
+
+func TestStartRebuildQueuesAsyncAndReportsRebuildProgress(t *testing.T) {
+	env := newSyncEnv(t)
+	env.addMailbox("mb", string(domain.ProviderIMAP), "imap.example.test")
+	fp := env.providers.get("mb")
+	setBoundary(fp, "b1")
+	baselineNow(t, env, "mb")
+
+	setBoundary(fp, "b2")
+	entered := make(chan struct{}, 1)
+	release := make(chan struct{})
+	var phaseAtPage *domain.SyncProgress
+	setSyncHook(fp, func(_ context.Context, req domain.SyncPageRequest) (domain.SyncPageResult, error) {
+		if !req.Baseline || string(req.State) != `"b2"` {
+			t.Fatalf("unexpected rebuild request: %+v", req)
+		}
+		phaseAtPage = env.sched.Progress("mb")
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
+		<-release
+		return domain.SyncPageResult{Done: true}, nil
+	})
+
+	res, err := env.sched.StartRebuild(context.Background(), "mb")
+	if err != nil || !res.Started || res.Coalesced {
+		t.Fatalf("StartRebuild = %+v, %v", res, err)
+	}
+	if !env.sched.Running("mb") {
+		t.Fatal("mailbox not reported running right after queueing the rebuild")
+	}
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("queued rebuild did not reach the provider")
+	}
+	if phaseAtPage == nil || phaseAtPage.Phase != ProgressRebuild {
+		t.Fatalf("progress during rebuild = %+v", phaseAtPage)
+	}
+	dup, err := env.sched.StartRebuild(context.Background(), "mb")
+	if err != nil || !dup.Coalesced || dup.Started {
+		t.Fatalf("duplicate StartRebuild = %+v, %v", dup, err)
+	}
+	if !env.sched.Running("mb") {
+		t.Fatal("mailbox not reported running during rebuild")
+	}
+
+	close(release)
+	deadline := time.Now().Add(2 * time.Second)
+	for env.sched.Progress("mb") != nil && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if p := env.sched.Progress("mb"); p != nil {
+		t.Fatalf("progress after rebuild = %+v", p)
+	}
+	if env.sched.Running("mb") {
+		t.Fatal("mailbox still reported running after rebuild")
+	}
+	st := env.inboxState("mb")
+	if st == nil || !st.BaselineDone || !st.PossibleGap || st.GapNote != "user_rebuild" || st.Cursor != `"b2"` {
+		t.Fatalf("state after rebuild = %+v", st)
+	}
+	if _, _, syncs, _ := fp.counts(); syncs != 2 {
+		t.Fatalf("provider sync calls = %d, want baseline + single rebuild", syncs)
+	}
+}
+
+func TestStartRebuildWaitsBehindInFlightRunAndCoalesces(t *testing.T) {
+	env := newSyncEnv(t)
+	env.addMailbox("mb", string(domain.ProviderIMAP), "imap.example.test")
+	fp := env.providers.get("mb")
+	setBoundary(fp, "b1")
+	baselineNow(t, env, "mb")
+	setBoundary(fp, "b2")
+
+	entered := make(chan struct{}, 1)
+	release := make(chan struct{})
+	baselineSeen := make(chan *domain.SyncProgress, 1)
+	setSyncHook(fp, func(_ context.Context, req domain.SyncPageRequest) (domain.SyncPageResult, error) {
+		if !req.Baseline {
+			select {
+			case entered <- struct{}{}:
+			default:
+			}
+			<-release
+			return domain.SyncPageResult{
+				Events: []domain.SyncEvent{{Kind: domain.SyncEventArrival, Message: msgMeta("m1", "a@example.test", "One", env.clock.Now().Add(-time.Second), "INBOX")}},
+				Done:   true, CompletedCursor: json.RawMessage(`"c1"`),
+			}, nil
+		}
+		select {
+		case baselineSeen <- env.sched.Progress("mb"):
+		default:
+		}
+		return domain.SyncPageResult{Done: true}, nil
+	})
+
+	res, err := env.sched.StartInbox(context.Background(), "mb")
+	if err != nil || !res.Started || res.Coalesced {
+		t.Fatalf("StartInbox = %+v, %v", res, err)
+	}
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("incremental run did not reach the provider")
+	}
+	rb, err := env.sched.StartRebuild(context.Background(), "mb")
+	if err != nil || !rb.Started || rb.Coalesced {
+		t.Fatalf("StartRebuild behind active run = %+v, %v", rb, err)
+	}
+	if !env.sched.Running("mb") {
+		t.Fatal("mailbox not running while rebuild is queued")
+	}
+	dup, err := env.sched.StartRebuild(context.Background(), "mb")
+	if err != nil || !dup.Coalesced || dup.Started {
+		t.Fatalf("duplicate queued StartRebuild = %+v, %v", dup, err)
+	}
+
+	close(release)
+	select {
+	case p := <-baselineSeen:
+		if p == nil || p.Phase != ProgressRebuild {
+			t.Fatalf("progress when queued rebuild starts = %+v", p)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("queued rebuild did not start after the in-flight run")
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for (env.sched.Running("mb") || env.sched.Progress("mb") != nil) && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if env.sched.Running("mb") || env.sched.Progress("mb") != nil {
+		t.Fatal("rebuild did not finish")
+	}
+	st := env.inboxState("mb")
+	if st == nil || !st.BaselineDone || !st.PossibleGap || st.GapNote != "user_rebuild" || st.Cursor != `"b2"` {
+		t.Fatalf("state after queued rebuild = %+v", st)
+	}
+	if _, _, syncs, _ := fp.counts(); syncs != 3 {
+		t.Fatalf("provider sync calls = %d, want baseline + incremental + single rebuild", syncs)
+	}
+}

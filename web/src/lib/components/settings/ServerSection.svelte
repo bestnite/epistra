@@ -123,7 +123,18 @@
       const p = inst.pendingListener || st?.pendingListener || null;
       if (p && p.deadline && !reconnect.active) {
         const ms = new Date(p.deadline).getTime() - Date.now();
-        if (ms > 0) reconnect = { active: true, target: '', deadline: p.deadline, remaining: Math.ceil(ms / 1000) };
+        if (ms > 0) {
+          let target = p.url || '';
+          try {
+            if (target) {
+              const u = new URL(target);
+              u.pathname = '/settings/server';
+              u.search = '?listenerConfirm=1';
+              target = u.toString();
+            }
+          } catch { /* keep the server-provided address */ }
+          reconnect = { active: true, target, deadline: p.deadline, remaining: Math.ceil(ms / 1000) };
+        }
       }
     } catch (err) {
       loadError = localizeError(err);

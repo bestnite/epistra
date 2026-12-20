@@ -30,6 +30,7 @@ type statusMailbox struct {
 	LastError     string               `json:"lastError,omitempty"`
 	PossibleGap   bool                 `json:"possibleGap,omitempty"`
 	GapNote       string               `json:"gapNote,omitempty"`
+	InitialSync   bool                 `json:"initialSync"`
 	Running       bool                 `json:"running"`
 	Progress      *domain.SyncProgress `json:"progress,omitempty"`
 }
@@ -208,6 +209,7 @@ func (s *Server) handleStatus(ctx context.Context, in *struct {
 				view.GapNote = inboxState.GapNote
 			}
 		}
+		view.InitialSync = inboxState == nil || !inboxState.BaselineDone
 		resp.Mailboxes = append(resp.Mailboxes, view)
 	}
 
@@ -309,7 +311,9 @@ func (s *Server) handleClearCache(ctx context.Context, in *maintenanceInput) (*c
 
 type rebuildCacheOutput struct {
 	Body struct {
-		Rebuilding bool `json:"rebuilding"`
+		Rebuilding bool     `json:"rebuilding"`
+		Started    int      `json:"started,omitempty"`
+		Coalesced  []string `json:"coalesced,omitempty"`
 	}
 }
 
@@ -331,13 +335,25 @@ func (s *Server) handleRebuildCache(ctx context.Context, in *maintenanceInput) (
 			targets = append(targets, mb.ID)
 		}
 	}
+	started := 0
+	coalesced := make([]string, 0)
 	for _, id := range targets {
-		if err := core.Sync.RebuildCache(ctx, id); err != nil {
+		res, err := core.Sync.StartRebuild(ctx, id)
+		if err != nil {
 			return nil, MapError(err)
+		}
+		if res.Started {
+			started++
+		} else if res.Coalesced {
+			coalesced = append(coalesced, id)
 		}
 	}
 	out := &rebuildCacheOutput{}
 	out.Body.Rebuilding = true
+	out.Body.Started = started
+	if len(coalesced) > 0 {
+		out.Body.Coalesced = coalesced
+	}
 	return out, nil
 }
 

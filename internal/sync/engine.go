@@ -77,14 +77,18 @@ func (s *Scheduler) execMailboxRun(ctx context.Context, mb *domain.Mailbox) erro
 	if state != nil && state.FolderID != "" && state.FolderID != inbox.ProviderID {
 		return s.runRebuild(ctx, mb, provider, inbox, interval, now, "inbox_changed", 0)
 	}
+	baselinePhase := ProgressBaseline
+	if s.isRebuildRun(mb.ID) {
+		baselinePhase = ProgressRebuild
+	}
 	if state == nil || state.Cursor == "" {
-		s.beginProgress(mb.ID, ProgressBaseline, inboxTotal(inbox))
+		s.beginProgress(mb.ID, baselinePhase, inboxTotal(inbox))
 		return s.runBaseline(ctx, mb, provider, inbox, interval, now, state)
 	}
 	if !state.BaselineDone {
 		// A boundary was persisted before an interrupted baseline listing.
 		// Resume silently from that captured boundary without recapturing it.
-		s.beginProgress(mb.ID, ProgressBaseline, inboxTotal(inbox))
+		s.beginProgress(mb.ID, baselinePhase, inboxTotal(inbox))
 		return s.runBaselinePages(ctx, mb, provider, inbox, interval, now, state, 0)
 	}
 	s.beginProgress(mb.ID, ProgressIncremental, 0)
