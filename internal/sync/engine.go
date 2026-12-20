@@ -35,13 +35,28 @@ func (e *categoryError) RetryAfter() time.Duration { return e.retryAfter }
 // execMailboxRun executes one scheduled or manual Inbox run for a mailbox. It
 // holds the caller's single-flight slot and acquires the shared throttle lease
 // for the mailbox's upstream host around all provider calls.
-func (s *Scheduler) execMailboxRun(ctx context.Context, mb *domain.Mailbox) error {
+func (s *Scheduler) execMailboxRun(ctx context.Context, mb *domain.Mailbox) (runErr error) {
 	s.startProgress(mb.ID)
 	now := s.clock()
 	interval, err := s.interval(ctx, mb.ID)
 	if err != nil {
 		return err
 	}
+	if err := metaSet(ctx, s.store.Meta(), runningKey(mb.ID), strconv.FormatInt(now.UnixMilli(), 10)); err != nil {
+		return err
+	}
+	// Keep the marker when shutdown cancels the run so the next startup
+	// resumes this mailbox immediately. Terminal outcomes (success or a
+	// persisted provider failure) clear it.
+	defer func() {
+		if ctx.Err() != nil {
+			return
+		}
+		var se *SyncError
+		if runErr == nil || errors.As(runErr, &se) {
+			_ = metaDelete(context.Background(), s.store.Meta(), runningKey(mb.ID))
+		}
+	}()
 	host := mailboxHost(mb)
 	if err := s.throttle.Acquire(ctx, host); err != nil {
 		return err
