@@ -1070,7 +1070,7 @@ export const en: Record<MessageKey, string> = {
   'search.advancedFilters': 'Advanced filters',
   'search.filterSummary': 'Applied filters',
   'search.resultsTitle': 'Search results',
-  'search.noQuery': 'Keywords may be left empty to query by filters only.',
+  'search.noQuery': 'Use advanced search to set keywords and conditions.',
   'search.providersNote': 'Provider search does not expand local retention; opening an old result fetches its body on demand.',
   'search.providerBodyUnsupported': 'Body search',
   'search.providerFilter.from': 'From',

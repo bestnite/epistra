@@ -339,6 +339,39 @@ function msgRow(m) {
   const { folder, readReceipt, ...row } = m;
   return clone(row);
 }
+function mockTextMatch(value, needle, op) {
+  const v = String(value || '').toLowerCase();
+  const n = String(needle || '').toLowerCase();
+  const positive = op === 'equals' ? v === n : op === 'begins_with' ? v.startsWith(n) : op === 'ends_with' ? v.endsWith(n) : v.includes(n);
+  return op.startsWith('not_') ? !positive : positive;
+}
+function mockCondition(cond) {
+  const value = String(cond.value || '');
+  switch (cond.field) {
+    case 'subject': return (m) => mockTextMatch(m.subject, value, cond.op);
+    case 'from': return (m) => mockTextMatch(`${m.fromName || ''} ${m.fromAddress || ''}`, value, cond.op);
+    case 'to': return (m) => mockTextMatch((m.to || []).map((a) => `${a.name || ''} ${a.email || ''}`).join(' '), value, cond.op);
+    case 'cc': return (m) => mockTextMatch((m.cc || []).map((a) => `${a.name || ''} ${a.email || ''}`).join(' '), value, cond.op);
+    case 'date': {
+      const day = new Date(`${value}T00:00:00Z`).getTime();
+      return (m) => cond.op === 'before' ? new Date(m.receivedAt).getTime() < day : new Date(m.receivedAt).getTime() >= day + 86400000;
+    }
+    case 'size': {
+      const size = Number(value);
+      return (m) => cond.op === 'larger' ? Number(m.size || 0) > size : Number(m.size || 0) < size;
+    }
+    case 'unread': return (m) => cond.op === 'is' ? Boolean(m.unread) : !m.unread;
+    case 'flagged': return (m) => cond.op === 'is' ? Boolean(m.flagged) : !m.flagged;
+    case 'attachment': return (m) => cond.op === 'is' ? Boolean(m.hasAttachments) : !m.hasAttachments;
+    case 'body': return () => true;
+    default: return () => true;
+  }
+}
+function applyMockConditions(rows, conditions, matchAny) {
+  if (!Array.isArray(conditions) || !conditions.length) return rows;
+  const matchers = conditions.map(mockCondition);
+  return rows.filter((m) => matchAny ? matchers.some((fn) => fn(m)) : matchers.every((fn) => fn(m)));
+}
 function publicDraft(d) {
   return clone(d);
 }
@@ -999,6 +1032,9 @@ async function handleApi(req, res, url) {
     if (q.get('attachment') === '1' || q.get('attachment') === 'true') rows = rows.filter((m) => m.hasAttachments);
     if (q.get('unread') === '1' || q.get('unread') === 'true') rows = rows.filter((m) => m.unread);
     if (q.get('flagged') === '1' || q.get('flagged') === 'true') rows = rows.filter((m) => m.flagged);
+    let conditions = [];
+    try { conditions = JSON.parse(q.get('conditions') || '[]'); } catch { conditions = []; }
+    rows = applyMockConditions(rows, conditions, q.get('match') === 'any');
     rows.sort((a, b) => b.receivedAt.localeCompare(a.receivedAt));
     const total = rows.length;
     return send(res, 200, { messages: rows.slice(0, Math.min(200, Number(q.get('limit') || 50))).map(msgRow), total });
@@ -1034,6 +1070,7 @@ async function handleApi(req, res, url) {
       if (query.hasAttachment) rows = rows.filter((m) => m.hasAttachments);
       if (query.unreadOnly) rows = rows.filter((m) => m.unread);
       if (query.flaggedOnly) rows = rows.filter((m) => m.flagged);
+      rows = applyMockConditions(rows, query.conditions || [], Boolean(query.matchAny));
       const unsupported = [];
       if (query.body && mb.provider !== 'imap') unsupported.push('body');
       if (query.from && mb.provider !== 'imap') unsupported.push('from');

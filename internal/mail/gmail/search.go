@@ -30,6 +30,91 @@ func dedupeTrimmed(values []string) []string {
 	return out
 }
 
+func gmailConditionTerm(cond domain.SearchCondition) (string, bool) {
+	textField := func(prefix, value string, negate bool) (string, bool) {
+		term := prefix + quoteGmailTerm(value)
+		if negate {
+			term = "-" + term
+		}
+		return term, true
+	}
+	negate := cond.Op == domain.SearchOpNotContains
+	switch cond.Field {
+	case domain.SearchFieldFrom:
+		if cond.Op != domain.SearchOpContains && !negate {
+			return "", false
+		}
+		return textField("from:", cond.Value, negate)
+	case domain.SearchFieldTo:
+		if cond.Op != domain.SearchOpContains && !negate {
+			return "", false
+		}
+		return textField("to:", cond.Value, negate)
+	case domain.SearchFieldCc:
+		if cond.Op != domain.SearchOpContains && !negate {
+			return "", false
+		}
+		return textField("cc:", cond.Value, negate)
+	case domain.SearchFieldSubject:
+		if cond.Op != domain.SearchOpContains && !negate {
+			return "", false
+		}
+		return textField("subject:", cond.Value, negate)
+	case domain.SearchFieldBody:
+		// Gmail has no body-only operator; bare terms also match headers.
+		return "", false
+	case domain.SearchFieldDate:
+		day, err := domain.SearchConditionDay(cond.Value)
+		if err != nil {
+			return "", false
+		}
+		switch cond.Op {
+		case domain.SearchOpBefore:
+			return "before:" + day.Format("2006/01/02"), true
+		case domain.SearchOpAfter:
+			return "after:" + day.Format("2006/01/02"), true
+		}
+		return "", false
+	case domain.SearchFieldSize:
+		n, err := domain.SearchConditionBytes(cond.Value)
+		if err != nil {
+			return "", false
+		}
+		if cond.Op == domain.SearchOpLarger {
+			return "larger:" + strconv.FormatInt(n, 10), true
+		}
+		if cond.Op == domain.SearchOpSmaller {
+			return "smaller:" + strconv.FormatInt(n, 10), true
+		}
+		return "", false
+	case domain.SearchFieldUnread:
+		if cond.Op != domain.SearchOpIs && cond.Op != domain.SearchOpIsNot {
+			return "", false
+		}
+		if cond.Op == domain.SearchOpIs {
+			return "is:unread", true
+		}
+		return "is:read", true
+	case domain.SearchFieldFlagged:
+		if cond.Op != domain.SearchOpIs && cond.Op != domain.SearchOpIsNot {
+			return "", false
+		}
+		if cond.Op == domain.SearchOpIs {
+			return "is:starred", true
+		}
+		return "-is:starred", true
+	case domain.SearchFieldAttachment:
+		if cond.Op != domain.SearchOpIs && cond.Op != domain.SearchOpIsNot {
+			return "", false
+		}
+		if cond.Op == domain.SearchOpIs {
+			return "has:attachment", true
+		}
+		return "-has:attachment", true
+	}
+	return "", false
+}
+
 // Search translates a structured query into Gmail search operators and lists
 // matching messages. Filters that Gmail cannot scope safely are reported in
 // Unsupported/Partial instead of being dropped silently.
@@ -75,13 +160,29 @@ func (p *Provider) Search(ctx context.Context, q domain.SearchQuery) (domain.Sea
 	if q.FlaggedOnly {
 		terms = append(terms, "is:starred")
 	}
-
 	var (
 		labelID     string
 		unsupported []string
 		partial     bool
 		warning     string
 	)
+	appliedConditions := make([]string, 0, len(q.Conditions))
+	for _, cond := range q.Conditions {
+		term, ok := gmailConditionTerm(cond)
+		if !ok {
+			unsupported = append(unsupported, cond.Field+":"+cond.Op)
+			partial = true
+			continue
+		}
+		appliedConditions = append(appliedConditions, term)
+	}
+	if len(appliedConditions) > 0 {
+		if q.MatchAny && len(appliedConditions) > 1 {
+			terms = append(terms, "{"+strings.Join(appliedConditions, " ")+"}")
+		} else {
+			terms = append(terms, appliedConditions...)
+		}
+	}
 	folders := dedupeTrimmed(q.FolderIDs)
 	switch len(folders) {
 	case 0:

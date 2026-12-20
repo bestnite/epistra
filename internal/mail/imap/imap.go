@@ -855,7 +855,112 @@ func combineSearchOr(terms []imap.SearchCriteria) imap.SearchCriteria {
 	}
 }
 
-func buildSearchCriteria(q domain.SearchQuery) *imap.SearchCriteria {
+func buildConditionCriteria(conds []domain.SearchCondition, matchAny bool) (imap.SearchCriteria, []string) {
+	terms := make([]imap.SearchCriteria, 0, len(conds))
+	unsupported := make([]string, 0, len(conds))
+	for _, cond := range conds {
+		token := cond.Field + ":" + cond.Op
+		var (
+			term imap.SearchCriteria
+			ok   bool
+		)
+		switch cond.Field {
+		case domain.SearchFieldFrom, domain.SearchFieldTo, domain.SearchFieldCc, domain.SearchFieldSubject, domain.SearchFieldBody:
+			if cond.Op != domain.SearchOpContains && cond.Op != domain.SearchOpNotContains {
+				unsupported = append(unsupported, token)
+				continue
+			}
+			base := imap.SearchCriteria{}
+			if cond.Field == domain.SearchFieldBody {
+				base.Body = []string{cond.Value}
+			} else {
+				header := map[string]string{
+					domain.SearchFieldFrom:    "From",
+					domain.SearchFieldTo:      "To",
+					domain.SearchFieldCc:      "Cc",
+					domain.SearchFieldSubject: "Subject",
+				}[cond.Field]
+				base.Header = []imap.SearchCriteriaHeaderField{{Key: header, Value: cond.Value}}
+			}
+			if cond.Op == domain.SearchOpNotContains {
+				term = imap.SearchCriteria{Not: []imap.SearchCriteria{base}}
+			} else {
+				term = base
+			}
+			ok = true
+		case domain.SearchFieldDate:
+			day, err := domain.SearchConditionDay(cond.Value)
+			if err != nil {
+				unsupported = append(unsupported, token)
+				continue
+			}
+			switch cond.Op {
+			case domain.SearchOpBefore:
+				term.Before = day
+				ok = true
+			case domain.SearchOpAfter:
+				term.Since = day.Add(24 * time.Hour)
+				ok = true
+			default:
+				unsupported = append(unsupported, token)
+				continue
+			}
+		case domain.SearchFieldSize:
+			n, err := domain.SearchConditionBytes(cond.Value)
+			if err != nil {
+				unsupported = append(unsupported, token)
+				continue
+			}
+			switch cond.Op {
+			case domain.SearchOpLarger:
+				term.Larger = n
+				ok = true
+			case domain.SearchOpSmaller:
+				term.Smaller = n
+				ok = true
+			default:
+				unsupported = append(unsupported, token)
+				continue
+			}
+		case domain.SearchFieldUnread:
+			if cond.Op == domain.SearchOpIs {
+				term.NotFlag = []imap.Flag{imap.FlagSeen}
+				ok = true
+			} else if cond.Op == domain.SearchOpIsNot {
+				term.Flag = []imap.Flag{imap.FlagSeen}
+				ok = true
+			}
+		case domain.SearchFieldFlagged:
+			if cond.Op == domain.SearchOpIs {
+				term.Flag = []imap.Flag{imap.FlagFlagged}
+				ok = true
+			} else if cond.Op == domain.SearchOpIsNot {
+				term.NotFlag = []imap.Flag{imap.FlagFlagged}
+				ok = true
+			}
+		case domain.SearchFieldAttachment:
+			// IMAP SEARCH has no portable attachment predicate.
+		}
+		if !ok {
+			unsupported = append(unsupported, token)
+			continue
+		}
+		terms = append(terms, term)
+	}
+	if len(terms) == 0 {
+		return imap.SearchCriteria{}, unsupported
+	}
+	if matchAny && len(terms) > 1 {
+		return combineSearchOr(terms), unsupported
+	}
+	combined := imap.SearchCriteria{}
+	for i := range terms {
+		combined.And(&terms[i])
+	}
+	return combined, unsupported
+}
+
+func buildSearchCriteriaWithUnsupported(q domain.SearchQuery) (*imap.SearchCriteria, []string) {
 	criteria := &imap.SearchCriteria{}
 	textConds := make([]imap.SearchCriteria, 0, 5)
 	addHeader := func(key, raw string) {
@@ -896,6 +1001,15 @@ func buildSearchCriteria(q domain.SearchQuery) *imap.SearchCriteria {
 	if q.FlaggedOnly {
 		criteria.Flag = append(criteria.Flag, imap.FlagFlagged)
 	}
+	conditionCriteria, unsupported := buildConditionCriteria(q.Conditions, q.MatchAny)
+	if len(q.Conditions) > 0 {
+		criteria.And(&conditionCriteria)
+	}
+	return criteria, unsupported
+}
+
+func buildSearchCriteria(q domain.SearchQuery) *imap.SearchCriteria {
+	criteria, _ := buildSearchCriteriaWithUnsupported(q)
 	return criteria
 }
 
@@ -931,11 +1045,13 @@ func (a *adapter) Search(ctx context.Context, q domain.SearchQuery) (domain.Sear
 		}
 		offset = tok.Offset
 	}
-	criteria := buildSearchCriteria(q)
-	var unsupported []string
+	criteria, unsupported := buildSearchCriteriaWithUnsupported(q)
 	partial := false
 	if q.HasAttachment {
 		unsupported = append(unsupported, "hasAttachment")
+		partial = true
+	}
+	if len(unsupported) > 0 {
 		partial = true
 	}
 	sess, err := a.connectIMAP(ctx)

@@ -400,6 +400,38 @@ export interface SearchLocalResult {
   total?: number;
 }
 
+export type SearchConditionField =
+  | 'from'
+  | 'to'
+  | 'cc'
+  | 'subject'
+  | 'body'
+  | 'date'
+  | 'size'
+  | 'unread'
+  | 'flagged'
+  | 'attachment';
+
+export type SearchConditionOp =
+  | 'contains'
+  | 'not_contains'
+  | 'equals'
+  | 'not_equals'
+  | 'begins_with'
+  | 'ends_with'
+  | 'before'
+  | 'after'
+  | 'larger'
+  | 'smaller'
+  | 'is'
+  | 'is_not';
+
+export interface SearchCondition {
+  field: SearchConditionField;
+  op: SearchConditionOp;
+  value?: string;
+}
+
 export interface ProviderSearchQuery {
   from?: string;
   to?: string;
@@ -413,6 +445,7 @@ export interface ProviderSearchQuery {
   before?: string;
   unreadOnly?: boolean;
   flaggedOnly?: boolean;
+  conditions?: SearchCondition[];
 }
 
 export interface ProviderSearchRequest {

@@ -160,6 +160,63 @@ func TestBuildSearchCriteriaCcMatchAnyAndAttachment(t *testing.T) {
 	}
 }
 
+func TestBuildConditionCriteriaAndUnsupported(t *testing.T) {
+	c, unsupported := buildSearchCriteriaWithUnsupported(domain.SearchQuery{
+		Conditions: []domain.SearchCondition{
+			{Field: domain.SearchFieldSubject, Op: domain.SearchOpNotContains, Value: "invoice"},
+			{Field: domain.SearchFieldDate, Op: domain.SearchOpAfter, Value: "2025-05-01"},
+			{Field: domain.SearchFieldSize, Op: domain.SearchOpLarger, Value: "1000"},
+			{Field: domain.SearchFieldUnread, Op: domain.SearchOpIs},
+			{Field: domain.SearchFieldFlagged, Op: domain.SearchOpIsNot},
+			{Field: domain.SearchFieldSubject, Op: domain.SearchOpEquals, Value: "exact"},
+			{Field: domain.SearchFieldAttachment, Op: domain.SearchOpIs},
+		},
+	})
+	if len(unsupported) != 2 {
+		t.Fatalf("unsupported = %v, want subject:equals and attachment:is", unsupported)
+	}
+	if unsupported[0] != "subject:equals" || unsupported[1] != "attachment:is" {
+		t.Fatalf("unsupported = %v", unsupported)
+	}
+	if len(c.Not) != 1 || len(c.Not[0].Header) != 1 || c.Not[0].Header[0].Key != "Subject" {
+		t.Fatalf("not_contains criteria = %+v", c.Not)
+	}
+	wantSince := time.Date(2025, 5, 2, 0, 0, 0, 0, time.UTC)
+	if !c.Since.Equal(wantSince) {
+		t.Fatalf("after date since = %v, want %v", c.Since, wantSince)
+	}
+	if c.Larger != 1000 {
+		t.Fatalf("larger = %d, want 1000", c.Larger)
+	}
+	if !hasCriteriaFlag(c.NotFlag, imap.FlagSeen) || !hasCriteriaFlag(c.NotFlag, imap.FlagFlagged) {
+		t.Fatalf("condition flags = %v/%v", c.Flag, c.NotFlag)
+	}
+
+	orCriteria, _ := buildSearchCriteriaWithUnsupported(domain.SearchQuery{
+		MatchAny: true,
+		Conditions: []domain.SearchCondition{
+			{Field: domain.SearchFieldFrom, Op: domain.SearchOpContains, Value: "alice"},
+			{Field: domain.SearchFieldSubject, Op: domain.SearchOpContains, Value: "report"},
+		},
+	})
+	if len(orCriteria.Or) == 0 {
+		t.Fatalf("matchAny conditions missing OR group: %+v", orCriteria)
+	}
+	leaves := flattenSearchCriteria(*orCriteria)
+	if len(leaves) != 2 {
+		t.Fatalf("matchAny leaves = %d, want 2: %+v", len(leaves), leaves)
+	}
+	labels := map[string]bool{}
+	for _, leaf := range leaves {
+		for _, label := range searchCriteriaLabels(leaf) {
+			labels[label] = true
+		}
+	}
+	if !labels["from:alice"] || !labels["subject:report"] {
+		t.Fatalf("matchAny labels = %v", labels)
+	}
+}
+
 func TestSearchCcAndUnsupportedAttachment(t *testing.T) {
 	ctx := context.Background()
 	b := newTestIMAPBackend()

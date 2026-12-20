@@ -1,26 +1,33 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
   import {
-    api, type Folder, type MailboxView, type MessageRow, type ProviderSearchGroup, type ProviderSearchQuery, type ProviderSearchRequest
+    api, type MailboxView, type MessageRow, type ProviderSearchGroup, type ProviderSearchQuery
   } from '$lib/api';
   import { t, localizeError, hasKey, currentLocale } from '$lib/i18n/index.svelte';
-  import { app, saveScroll, readScroll } from '$lib/state.svelte';
+  import { saveScroll, readScroll } from '$lib/state.svelte';
   import { router } from '$lib/router.svelte';
   import { cn, formatDate, formatMessageDate } from '$lib/utils';
   import { clock } from '$lib/clock.svelte';
   import ReaderPane from '$lib/components/ReaderPane.svelte';
+  import AdvancedSearchDialog from '$lib/components/AdvancedSearchDialog.svelte';
   import Button from '$lib/components/ui/Button.svelte';
-  import IconButton from '$lib/components/ui/IconButton.svelte';
-  import Input from '$lib/components/ui/Input.svelte';
-  import Select from '$lib/components/ui/Select.svelte';
-  import Checkbox from '$lib/components/ui/Checkbox.svelte';
   import Badge from '$lib/components/ui/Badge.svelte';
   import ScrollArea from '$lib/components/ui/ScrollArea.svelte';
   import Skeleton from '$lib/components/ui/Skeleton.svelte';
   import Banner from '$lib/components/ui/Banner.svelte';
   import {
+    buildSearchParams,
+    conditionLabel,
+    conditionsFromParams,
+    conditionsToDrafts,
+    draftsToConditions,
+    scopeLabel,
+    type ConditionDraft,
+    type SearchFormState
+  } from '$lib/search-conditions';
+  import {
     ArrowLeft, Search, X, LoaderCircle, CircleAlert, Mail, MailOpen, Star, Paperclip, FolderSearch,
-    SearchX, RotateCw, Info, TriangleAlert, CheckCircle2, Clock
+    SearchX, RotateCw, Info, TriangleAlert, CheckCircle2, Clock, SlidersHorizontal
   } from '@lucide/svelte';
 
   let mailboxes = $state<MailboxView[]>([]);
@@ -33,20 +40,21 @@
   let isNarrow = $state(false);
   let tab = $state<'local' | 'providers'>('local');
   let q = $state('');
-  let from = $state('');
-  let to = $state('');
-  let cc = $state('');
-  let subject = $state('');
-  let since = $state('');
-  let before = $state('');
-  let unreadOnly = $state(false);
-  let flaggedOnly = $state(false);
-  let hasAttachment = $state(false);
-  let matchMode = $state<'all' | 'any'>('all');
-  let bodySearch = $state(false);
+  let matchAny = $state(false);
+  let conditions = $state<ConditionDraft[]>([]);
   let localMailboxId = $state('');
   let localFolderId = $state('');
   let selectedMailboxes = $state<Set<string>>(new Set());
+  let advancedOpen = $state(false);
+  let advancedInitial = $state<SearchFormState>({
+    tab: 'local',
+    q: '',
+    matchAny: false,
+    conditions: [],
+    localMailboxId: '',
+    localFolderId: '',
+    selectedMailboxes: []
+  });
 
   let localResults = $state<MessageRow[]>([]);
   let localTotal = $state<number | undefined>(undefined);
@@ -83,12 +91,8 @@
   const singlePane = $derived(isNarrow);
   const showSearch = $derived(!singlePane || !selectedId);
   const showReader = $derived(!singlePane || Boolean(selectedId));
-  const localFolders = $derived.by<Folder[]>(() => mailboxes.find((m) => m.id === localMailboxId)?.folders || []);
-  const localFolderOptions = $derived([{ value: '', label: t('search.allFolders') }, ...localFolders.map((f) => ({ value: f.id, label: f.role && ['inbox', 'sent', 'drafts', 'trash', 'junk', 'archive'].includes(f.role) ? t(`sidebar.${f.role}`) : f.name }))]);
-  const matchOptions = $derived([
-    { value: 'all', label: t('search.matchAll') },
-    { value: 'any', label: t('search.matchAny') }
-  ]);
+  const appliedConditions = $derived(draftsToConditions(conditions).conditions);
+  const localBodyBlocked = $derived(tab === 'local' && appliedConditions.some((c) => c.field === 'body'));
 
   onMount(() => {
     mediaQuery = window.matchMedia('(max-width: 820px)');
@@ -139,17 +143,8 @@
   function applyQueryToForm(qs: URLSearchParams) {
     tab = qs.get('tab') === 'providers' ? 'providers' : 'local';
     q = qs.get('q') || '';
-    from = qs.get('from') || '';
-    to = qs.get('to') || '';
-    cc = qs.get('cc') || '';
-    subject = qs.get('subject') || '';
-    since = qs.get('since') || '';
-    before = qs.get('before') || '';
-    unreadOnly = qs.get('unread') === '1' || qs.get('unreadOnly') === '1';
-    flaggedOnly = qs.get('flagged') === '1' || qs.get('flaggedOnly') === '1';
-    hasAttachment = qs.get('attachment') === '1';
-    matchMode = qs.get('match') === 'any' ? 'any' : 'all';
-    bodySearch = qs.get('body') === '1';
+    matchAny = qs.get('match') === 'any';
+    conditions = conditionsToDrafts(conditionsFromParams(qs));
     localMailboxId = qs.get('mailboxId') || '';
     localFolderId = qs.get('folderId') || '';
     if (tab === 'providers') {
@@ -220,49 +215,6 @@
     restorePending = null;
   }
 
-  function dateStart(v: string): string | undefined {
-    if (!v) return undefined;
-    const d = new Date(`${v}T00:00:00`);
-    return Number.isNaN(d.getTime()) ? undefined : d.toISOString();
-  }
-
-  function dateEnd(v: string): string | undefined {
-    if (!v) return undefined;
-    const d = new Date(`${v}T23:59:59`);
-    return Number.isNaN(d.getTime()) ? undefined : d.toISOString();
-  }
-
-  function buildUrlParams(ran: boolean): URLSearchParams {
-    const p = new URLSearchParams();
-    p.set('tab', tab);
-    if (q.trim()) p.set('q', q.trim());
-    if (from.trim()) p.set('from', from.trim());
-    if (to.trim()) p.set('to', to.trim());
-    if (cc.trim()) p.set('cc', cc.trim());
-    if (subject.trim()) p.set('subject', subject.trim());
-    if (since) p.set('since', since);
-    if (before) p.set('before', before);
-    if (unreadOnly) p.set('unread', '1');
-    if (flaggedOnly) p.set('flagged', '1');
-    if (hasAttachment) p.set('attachment', '1');
-    if (matchMode === 'any') p.set('match', 'any');
-    if (bodySearch) p.set('body', '1');
-    if (tab === 'local') {
-      if (localMailboxId) p.set('mailboxId', localMailboxId);
-      if (localFolderId) p.set('folderId', localFolderId);
-    } else {
-      if (selectedMailboxes.size) p.set('mailboxIds', [...selectedMailboxes].join(','));
-    }
-    if (ran) p.set('ran', '1');
-    return p;
-  }
-
-  function submitSearch() {
-    saveSearchScroll();
-    const qs = buildUrlParams(true).toString();
-    router.navigate(`/search?${qs}`);
-  }
-
   function resetLocalState() {
     localResults = [];
     localTotal = undefined;
@@ -279,17 +231,8 @@
     localSeq += 1;
     providerSeq += 1;
     q = '';
-    from = '';
-    to = '';
-    cc = '';
-    subject = '';
-    since = '';
-    before = '';
-    unreadOnly = false;
-    flaggedOnly = false;
-    hasAttachment = false;
-    matchMode = 'all';
-    bodySearch = false;
+    matchAny = false;
+    conditions = [];
     localMailboxId = '';
     localFolderId = '';
     selectedMailboxes = new Set(mailboxes.map((m) => m.id));
@@ -310,32 +253,45 @@
 
   function switchTab(next: 'local' | 'providers') {
     if (tab === next) return;
-    localSeq += 1;
-    resetLocalState();
-    tab = next;
-    cc = '';
-    hasAttachment = false;
-    matchMode = 'all';
-    activeKey = '';
-    lastRunRequestKey = '';
-    router.navigate(`/search?tab=${next}`, { replace: true });
+    const wasRan = router.route.query.get('ran') === '1';
+    const state = currentFormState();
+    state.tab = next;
+    if (next === 'providers' && state.selectedMailboxes.length === 0) {
+      state.selectedMailboxes = mailboxes.map((m) => m.id);
+    }
+    router.navigate(`/search?${buildSearchParams(state, wasRan).toString()}`);
+  }
+
+  function currentFormState(): SearchFormState {
+    return {
+      tab,
+      q,
+      matchAny,
+      conditions: conditions.length ? conditions.map((c) => ({ ...c })) : [],
+      localMailboxId,
+      localFolderId,
+      selectedMailboxes: [...selectedMailboxes]
+    };
+  }
+
+  function openAdvancedSearch() {
+    advancedInitial = currentFormState();
+    advancedOpen = true;
+  }
+
+  function applyAdvancedSearch(state: SearchFormState) {
+    saveSearchScroll();
+    router.navigate(`/search?${buildSearchParams(state, true).toString()}`);
   }
 
   function localQuerySnapshot(): LocalSearchQuery {
+    const conds = appliedConditions;
     return {
       q: q.trim() || undefined,
       mailboxId: localMailboxId || undefined,
       folderId: localFolderId || undefined,
-      from: from.trim() || undefined,
-      to: to.trim() || undefined,
-      cc: cc.trim() || undefined,
-      subject: subject.trim() || undefined,
-      hasAttachment: hasAttachment || undefined,
-      match: matchMode === 'any' ? 'any' : undefined,
-      since: dateStart(since),
-      before: dateEnd(before),
-      unread: unreadOnly || undefined,
-      flagged: flaggedOnly || undefined,
+      conditions: conds.length ? conds : undefined,
+      match: matchAny ? 'any' : undefined,
       limit: pageSize
     };
   }
@@ -350,6 +306,13 @@
     localError = '';
     localLoaded = false;
     localLoading = true;
+    if (localBodyBlocked) {
+      localLoading = false;
+      localError = '';
+      localLoaded = false;
+      lastLocalQuery = null;
+      return;
+    }
     const query = localQuerySnapshot();
     lastLocalQuery = query;
     try {
@@ -396,19 +359,11 @@
   }
 
   function providerQuerySnapshot(): ProviderSearchQuery {
+    const conds = appliedConditions;
     return {
-      from: from.trim() || undefined,
-      to: to.trim() || undefined,
-      cc: cc.trim() || undefined,
-      subject: subject.trim() || undefined,
       text: q.trim() || undefined,
-      body: bodySearch || undefined,
-      hasAttachment: hasAttachment || undefined,
-      matchAny: matchMode === 'any' || undefined,
-      since: dateStart(since),
-      before: dateEnd(before),
-      unreadOnly: unreadOnly || undefined,
-      flaggedOnly: flaggedOnly || undefined
+      conditions: conds.length ? conds : undefined,
+      matchAny: matchAny || undefined
     };
   }
 
@@ -576,7 +531,15 @@
 
   function providerFilterLabel(key: string): string {
     const k = `search.providerFilter.${key}`;
-    return hasKey(k) ? t(k) : key;
+    if (hasKey(k)) return t(k);
+    const [field, op] = key.split(':');
+    const fieldKey = `search.field.${field}`;
+    const opKey = `search.op.${op}`;
+    if (op && hasKey(fieldKey) && hasKey(opKey)) {
+      return `${t(fieldKey)} · ${t(opKey)}`;
+    }
+    if (hasKey(fieldKey)) return t(fieldKey);
+    return key;
   }
 
   function providerStatusBadge(g: ProviderSearchGroup): { variant: 'success' | 'destructive' | 'warning'; label: string } {
@@ -632,161 +595,42 @@
 
       <ScrollArea className="min-h-0 flex-1" bind:viewport={searchViewport} onscroll={saveSearchScroll}>
         <div class="mx-auto flex w-full max-w-4xl flex-col gap-4 px-3 py-3 md:px-5 md:py-4">
-          <!-- Filters -->
-          <form class="panel flex flex-col gap-3" onsubmit={(e) => { e.preventDefault(); submitSearch(); }}>
-            {#if tab === 'local'}
-              <div>
-                <h2 class="text-sm font-semibold">{t('search.tabLocal')}</h2>
-                <p class="mt-0.5 text-xs text-muted-foreground">{t('search.localContentNote')}</p>
+          <!-- Applied search conditions -->
+          <section class="panel flex flex-col gap-3" aria-label={t('search.criteria.title')}>
+            <div class="flex flex-wrap items-start justify-between gap-2">
+              <div class="min-w-0">
+                <h2 class="text-sm font-semibold">{t('search.criteria.title')}</h2>
+                <p class="mt-0.5 text-xs text-muted-foreground">{scopeLabel(currentFormState(), mailboxes)}</p>
               </div>
-              <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                <label class="flex flex-col gap-1 sm:col-span-2 lg:col-span-3">
-                  <span class="label-text">{t('search.query')}</span>
-                  <Input type="search" bind:value={q} placeholder={t('search.queryPlaceholder')} aria-label={t('search.query')} />
-                </label>
-                <label class="flex flex-col gap-1">
-                  <span class="label-text">{t('search.mailbox')}</span>
-                  <Select
-                    value={localMailboxId}
-                    onValueChange={(v) => { localMailboxId = v; localFolderId = ''; }}
-                    options={[{ value: '', label: t('search.allMailboxes') }, ...mailboxes.map((m) => ({ value: m.id, label: m.name }))]}
-                    ariaLabel={t('search.mailbox')}
-                  />
-                </label>
-                <label class="flex flex-col gap-1">
-                  <span class="label-text">{t('search.folder')}</span>
-                  <Select value={localFolderId} onValueChange={(v) => { localFolderId = v; }} options={localFolderOptions} disabled={!localMailboxId} ariaLabel={t('search.folder')} />
-                </label>
-                <label class="flex flex-col gap-1">
-                  <span class="label-text">{t('search.from')}</span>
-                  <Input bind:value={from} placeholder={t('search.from')} aria-label={t('search.from')} />
-                </label>
-                <label class="flex flex-col gap-1">
-                  <span class="label-text">{t('search.to')}</span>
-                  <Input bind:value={to} placeholder={t('search.to')} aria-label={t('search.to')} />
-                </label>
-                <label class="flex flex-col gap-1">
-                  <span class="label-text">{t('search.cc')}</span>
-                  <Input bind:value={cc} placeholder={t('search.cc')} aria-label={t('search.cc')} />
-                </label>
-                <label class="flex flex-col gap-1">
-                  <span class="label-text">{t('search.subject')}</span>
-                  <Input bind:value={subject} aria-label={t('search.subject')} />
-                </label>
-                <label class="flex flex-col gap-1">
-                  <span class="label-text">{t('search.since')}</span>
-                  <Input type="date" bind:value={since} aria-label={t('search.since')} />
-                </label>
-                <label class="flex flex-col gap-1">
-                  <span class="label-text">{t('search.before')}</span>
-                  <Input type="date" bind:value={before} aria-label={t('search.before')} />
-                </label>
-                <div class="flex flex-col gap-1 sm:col-span-2 lg:col-span-3">
-                  <label class="flex flex-col gap-1 sm:max-w-xs">
-                    <span class="label-text">{t('search.matchMode')}</span>
-                    <Select
-                      value={matchMode}
-                      onValueChange={(v) => { matchMode = v === 'any' ? 'any' : 'all'; }}
-                      options={matchOptions}
-                      ariaLabel={t('search.matchMode')}
-                    />
-                  </label>
-                  <p class="text-xs text-muted-foreground">{t('search.matchHint')}</p>
-                </div>
-                <div class="flex flex-wrap items-center gap-4 sm:col-span-2 lg:col-span-3">
-                  <label class="flex items-center gap-2 text-xs"><Checkbox bind:checked={unreadOnly} ariaLabel={t('search.unreadOnly')} /><span>{t('search.unreadOnly')}</span></label>
-                  <label class="flex items-center gap-2 text-xs"><Checkbox bind:checked={flaggedOnly} ariaLabel={t('search.flaggedOnly')} /><span>{t('search.flaggedOnly')}</span></label>
-                  <label class="flex items-center gap-2 text-xs"><Checkbox bind:checked={hasAttachment} ariaLabel={t('search.hasAttachment')} /><span>{t('search.hasAttachment')}</span></label>
-                </div>
+              <div class="flex flex-wrap items-center gap-1.5">
+                <Button variant="outline" size="sm" onclick={openAdvancedSearch}>
+                  <SlidersHorizontal class="size-3.5" aria-hidden="true" />
+                  {q.trim() || appliedConditions.length ? t('search.criteria.modify') : t('search.criteria.open')}
+                </Button>
+                {#if q.trim() || appliedConditions.length}
+                  <Button variant="ghost" size="sm" onclick={clearFilters}>
+                    <X class="size-3.5" aria-hidden="true" /> {t('search.clear')}
+                  </Button>
+                {/if}
+              </div>
+            </div>
+            {#if q.trim() || appliedConditions.length}
+              <div class="flex flex-wrap items-center gap-1.5">
+                {#if q.trim()}<Badge>{t('search.criteria.keyword', { value: q.trim() })}</Badge>{/if}
+                {#each appliedConditions as cond, i (`${cond.field}-${cond.op}-${cond.value || ''}-${i}`)}
+                  <Badge>{conditionLabel(cond)}</Badge>
+                {/each}
+                <span class="ml-1 text-xs text-muted-foreground">
+                  {matchAny ? t('search.advanced.matchAny') : t('search.advanced.matchAll')}
+                </span>
               </div>
             {:else}
-              <div>
-                <h2 class="text-sm font-semibold">{t('search.tabProviders')}</h2>
-                <p class="mt-0.5 text-xs text-muted-foreground">{t('search.providerIntro')}</p>
-              </div>
-              <div>
-                <div class="mb-1.5 flex flex-wrap items-center justify-between gap-2">
-                  <span class="label-text">{t('search.selectMailboxes')}</span>
-                  <label class="flex items-center gap-2 text-xs">
-                    <Checkbox
-                      checked={selectedMailboxes.size === mailboxes.length && mailboxes.length > 0}
-                      indeterminate={selectedMailboxes.size > 0 && selectedMailboxes.size < mailboxes.length}
-                      ariaLabel={t('search.selectAllMailboxes')}
-                      onCheckedChange={toggleAllMailboxes}
-                    />
-                    <span>{t('search.selectAllMailboxes')}</span>
-                  </label>
-                </div>
-                <div class="flex flex-wrap gap-2">
-                  {#each mailboxes as m (m.id)}
-                    <label class={cn('flex items-center gap-2 rounded-md border px-2.5 py-1.5 text-xs', selectedMailboxes.has(m.id) ? 'border-primary/50 bg-accent' : 'border-border')}>
-                      <Checkbox checked={selectedMailboxes.has(m.id)} ariaLabel={m.name} onCheckedChange={(v) => toggleMailbox(m.id, v)} />
-                      <span class="font-medium">{m.name}</span>
-                      <span class="text-xs text-muted-foreground">{m.email}</span>
-                    </label>
-                  {/each}
-                  {#if mailboxes.length === 0 && mailboxesLoaded}<span class="text-xs text-muted-foreground">{t('sidebar.noMailboxes')}</span>{/if}
-                </div>
-              </div>
-              <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                <label class="flex flex-col gap-1 sm:col-span-2 lg:col-span-3">
-                  <span class="label-text">{t('search.providerFilter.text')}</span>
-                  <Input type="search" bind:value={q} placeholder={t('search.queryPlaceholder')} aria-label={t('search.providerFilter.text')} />
-                </label>
-                <label class="flex flex-col gap-1">
-                  <span class="label-text">{t('search.from')}</span>
-                  <Input bind:value={from} aria-label={t('search.from')} />
-                </label>
-                <label class="flex flex-col gap-1">
-                  <span class="label-text">{t('search.to')}</span>
-                  <Input bind:value={to} aria-label={t('search.to')} />
-                </label>
-                <label class="flex flex-col gap-1">
-                  <span class="label-text">{t('search.cc')}</span>
-                  <Input bind:value={cc} aria-label={t('search.cc')} />
-                </label>
-                <label class="flex flex-col gap-1">
-                  <span class="label-text">{t('search.subject')}</span>
-                  <Input bind:value={subject} aria-label={t('search.subject')} />
-                </label>
-                <label class="flex flex-col gap-1">
-                  <span class="label-text">{t('search.since')}</span>
-                  <Input type="date" bind:value={since} aria-label={t('search.since')} />
-                </label>
-                <label class="flex flex-col gap-1">
-                  <span class="label-text">{t('search.before')}</span>
-                  <Input type="date" bind:value={before} aria-label={t('search.before')} />
-                </label>
-                <div class="flex flex-col gap-1 sm:col-span-2 lg:col-span-3">
-                  <label class="flex flex-col gap-1 sm:max-w-xs">
-                    <span class="label-text">{t('search.matchMode')}</span>
-                    <Select
-                      value={matchMode}
-                      onValueChange={(v) => { matchMode = v === 'any' ? 'any' : 'all'; }}
-                      options={matchOptions}
-                      ariaLabel={t('search.matchMode')}
-                    />
-                  </label>
-                  <p class="text-xs text-muted-foreground">{t('search.matchHint')}</p>
-                </div>
-              </div>
-              <div class="flex flex-wrap items-center gap-4">
-                <label class="flex items-center gap-2 text-xs"><Checkbox bind:checked={bodySearch} ariaLabel={t('search.body')} /><span>{t('search.body')}</span></label>
-                <label class="flex items-center gap-2 text-xs"><Checkbox bind:checked={unreadOnly} ariaLabel={t('search.unreadOnly')} /><span>{t('search.unreadOnly')}</span></label>
-                <label class="flex items-center gap-2 text-xs"><Checkbox bind:checked={flaggedOnly} ariaLabel={t('search.flaggedOnly')} /><span>{t('search.flaggedOnly')}</span></label>
-                <label class="flex items-center gap-2 text-xs"><Checkbox bind:checked={hasAttachment} ariaLabel={t('search.hasAttachment')} /><span>{t('search.hasAttachment')}</span></label>
-              </div>
-              <p class="text-xs text-muted-foreground">{t('search.providersNote')}</p>
+              <p class="text-xs text-muted-foreground">{t('search.criteria.empty')}</p>
             {/if}
-            <div class="flex flex-wrap items-center gap-2">
-              <Button variant="primary" type="submit" loading={tab === 'local' ? localLoading : providerLoading}>
-                {#if !(tab === 'local' ? localLoading : providerLoading)}<Search class="size-4" aria-hidden="true" />{/if}
-                {tab === 'local' ? t('search.run') : t('search.providerRun')}
-              </Button>
-              <Button variant="ghost" type="button" onclick={clearFilters}><X class="size-3.5" aria-hidden="true" /> {t('search.clear')}</Button>
-              <span class="ml-auto hidden text-xs text-muted-foreground sm:inline">{t('search.noQuery')}</span>
-            </div>
-          </form>
+            {#if localBodyBlocked}
+              <Banner variant="warning">{t('search.criteria.localBodyWarning')}</Banner>
+            {/if}
+          </section>
 
           <!-- Local results -->
           {#if tab === 'local'}
@@ -843,7 +687,7 @@
                   </Button>
                 </div>
               {/if}
-            {:else}
+            {:else if !localBodyBlocked}
               <div class="panel flex flex-col items-center gap-2 py-8 text-center">
                 <Search class="size-6 text-muted-foreground" aria-hidden="true" />
                 <p class="text-sm font-medium">{t('search.localHint')}</p>
@@ -954,3 +798,10 @@
     </section>
   {/if}
 </div>
+
+<AdvancedSearchDialog
+  bind:open={advancedOpen}
+  {mailboxes}
+  initial={advancedInitial}
+  onSearch={applyAdvancedSearch}
+/>

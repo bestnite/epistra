@@ -46,7 +46,14 @@ func kqlValue(raw string) string {
 	return `"` + s + `"`
 }
 
-func buildKQL(q domain.SearchQuery) string {
+func quoteKQLQuery(inner string) string {
+	if inner == "" {
+		return ""
+	}
+	return `"` + strings.ReplaceAll(inner, `"`, `\"`) + `"`
+}
+
+func buildKQLRaw(q domain.SearchQuery) string {
 	textTerms := make([]string, 0, 5)
 	if v := singleLine(q.From); v != "" {
 		textTerms = append(textTerms, "from:"+kqlValue(v))
@@ -85,8 +92,11 @@ func buildKQL(q domain.SearchQuery) string {
 	if len(inner) == 0 {
 		return ""
 	}
-	joined := strings.Join(inner, " ")
-	return `"` + strings.ReplaceAll(joined, `"`, `\"`) + `"`
+	return strings.Join(inner, " ")
+}
+
+func buildKQL(q domain.SearchQuery) string {
+	return quoteKQLQuery(buildKQLRaw(q))
 }
 
 func buildODataFilter(q domain.SearchQuery) string {
@@ -107,6 +117,132 @@ func buildODataFilter(q domain.SearchQuery) string {
 		clauses = append(clauses, "hasAttachments eq true")
 	}
 	return strings.Join(clauses, " and ")
+}
+
+func buildConditionKQL(conds []domain.SearchCondition, matchAny bool) (string, []string) {
+	terms := make([]string, 0, len(conds))
+	var unsupported []string
+	for _, cond := range conds {
+		token := cond.Field + ":" + cond.Op
+		switch cond.Field {
+		case domain.SearchFieldFrom, domain.SearchFieldTo, domain.SearchFieldCc, domain.SearchFieldSubject, domain.SearchFieldBody:
+			if cond.Op != domain.SearchOpContains {
+				unsupported = append(unsupported, token)
+				continue
+			}
+			terms = append(terms, cond.Field+":"+kqlValue(cond.Value))
+		case domain.SearchFieldDate:
+			day, err := domain.SearchConditionDay(cond.Value)
+			if err != nil {
+				unsupported = append(unsupported, token)
+				continue
+			}
+			switch cond.Op {
+			case domain.SearchOpBefore:
+				terms = append(terms, "received<"+day.Format("2006-01-02"))
+			case domain.SearchOpAfter:
+				terms = append(terms, "received>="+day.Add(24*time.Hour).Format("2006-01-02"))
+			default:
+				unsupported = append(unsupported, token)
+			}
+		case domain.SearchFieldSize:
+			n, err := domain.SearchConditionBytes(cond.Value)
+			if err != nil {
+				unsupported = append(unsupported, token)
+				continue
+			}
+			switch cond.Op {
+			case domain.SearchOpLarger:
+				terms = append(terms, "size:"+strconv.FormatInt(n+1, 10)+"..")
+			case domain.SearchOpSmaller:
+				upper := n - 1
+				if upper < 0 {
+					upper = 0
+				}
+				terms = append(terms, "size:.."+strconv.FormatInt(upper, 10))
+			default:
+				unsupported = append(unsupported, token)
+			}
+		case domain.SearchFieldAttachment:
+			if cond.Op == domain.SearchOpIs {
+				terms = append(terms, "hasAttachments:true")
+			} else if cond.Op == domain.SearchOpIsNot {
+				terms = append(terms, "hasAttachments:false")
+			} else {
+				unsupported = append(unsupported, token)
+			}
+		case domain.SearchFieldUnread, domain.SearchFieldFlagged:
+			// Message $search KQL has no unread/flagged predicate.
+			unsupported = append(unsupported, token)
+		default:
+			unsupported = append(unsupported, token)
+		}
+	}
+	if len(terms) == 0 {
+		return "", unsupported
+	}
+	if matchAny && len(terms) > 1 {
+		return "(" + strings.Join(terms, " OR ") + ")", unsupported
+	}
+	return strings.Join(terms, " "), unsupported
+}
+
+func buildConditionOData(conds []domain.SearchCondition, matchAny bool) (string, []string) {
+	clauses := make([]string, 0, len(conds))
+	var unsupported []string
+	for _, cond := range conds {
+		token := cond.Field + ":" + cond.Op
+		switch cond.Field {
+		case domain.SearchFieldDate:
+			day, err := domain.SearchConditionDay(cond.Value)
+			if err != nil {
+				unsupported = append(unsupported, token)
+				continue
+			}
+			switch cond.Op {
+			case domain.SearchOpBefore:
+				clauses = append(clauses, "receivedDateTime lt "+day.Format(time.RFC3339))
+			case domain.SearchOpAfter:
+				clauses = append(clauses, "receivedDateTime ge "+day.Add(24*time.Hour).Format(time.RFC3339))
+			default:
+				unsupported = append(unsupported, token)
+			}
+		case domain.SearchFieldUnread:
+			if cond.Op == domain.SearchOpIs {
+				clauses = append(clauses, "isRead eq false")
+			} else if cond.Op == domain.SearchOpIsNot {
+				clauses = append(clauses, "isRead eq true")
+			} else {
+				unsupported = append(unsupported, token)
+			}
+		case domain.SearchFieldFlagged:
+			if cond.Op == domain.SearchOpIs {
+				clauses = append(clauses, "flag/flagStatus eq 'flagged'")
+			} else if cond.Op == domain.SearchOpIsNot {
+				clauses = append(clauses, "flag/flagStatus ne 'flagged'")
+			} else {
+				unsupported = append(unsupported, token)
+			}
+		case domain.SearchFieldAttachment:
+			if cond.Op == domain.SearchOpIs {
+				clauses = append(clauses, "hasAttachments eq true")
+			} else if cond.Op == domain.SearchOpIsNot {
+				clauses = append(clauses, "hasAttachments eq false")
+			} else {
+				unsupported = append(unsupported, token)
+			}
+		default:
+			// Size is not an OData message property; text fields use $search.
+			unsupported = append(unsupported, token)
+		}
+	}
+	if len(clauses) == 0 {
+		return "", unsupported
+	}
+	if matchAny && len(clauses) > 1 {
+		return "(" + strings.Join(clauses, " or ") + ")", unsupported
+	}
+	return strings.Join(clauses, " and "), unsupported
 }
 
 // Search runs either Graph $search (KQL) for text/from/to/subject queries or
@@ -139,6 +275,13 @@ func (p *Provider) Search(ctx context.Context, q domain.SearchQuery) (domain.Sea
 
 	hasSearchTerm := strings.TrimSpace(q.From) != "" || strings.TrimSpace(q.To) != "" || strings.TrimSpace(q.Cc) != "" ||
 		strings.TrimSpace(q.Subject) != "" || strings.TrimSpace(q.Text) != ""
+	hasConditionText := false
+	for _, cond := range q.Conditions {
+		switch cond.Field {
+		case domain.SearchFieldFrom, domain.SearchFieldTo, domain.SearchFieldCc, domain.SearchFieldSubject, domain.SearchFieldBody:
+			hasConditionText = true
+		}
+	}
 	limit := q.Limit
 	if limit <= 0 || limit > 25 {
 		limit = 25
@@ -146,24 +289,61 @@ func (p *Provider) Search(ctx context.Context, q domain.SearchQuery) (domain.Sea
 	query := url.Values{}
 	query.Set("$top", strconv.Itoa(limit))
 	query.Set("$select", messageSelect)
-	if hasSearchTerm {
-		kql := buildKQL(q)
+	if hasSearchTerm || hasConditionText {
+		effectiveMatchAny := q.MatchAny
+		parts := make([]string, 0, 2)
+		if legacyKQL := buildKQLRaw(q); legacyKQL != "" {
+			parts = append(parts, legacyKQL)
+		}
+		conditionKQL, conditionUnsupported := buildConditionKQL(q.Conditions, effectiveMatchAny)
+		if conditionKQL != "" {
+			parts = append(parts, conditionKQL)
+		}
+		kql := quoteKQLQuery(strings.Join(parts, " "))
 		if kql != "" {
 			query.Set("$search", kql)
 		}
-		if q.UnreadOnly {
+		if hasSearchTerm && q.UnreadOnly {
 			unsupported = append(unsupported, "unreadOnly")
 			partial = true
 		}
-		if q.FlaggedOnly {
+		if hasSearchTerm && q.FlaggedOnly {
 			unsupported = append(unsupported, "flaggedOnly")
 			partial = true
 		}
+		if len(conditionUnsupported) > 0 {
+			partial = true
+			for _, item := range conditionUnsupported {
+				found := false
+				for _, existing := range unsupported {
+					if existing == item {
+						found = true
+						break
+					}
+				}
+				if !found {
+					unsupported = append(unsupported, item)
+				}
+			}
+		}
 	} else {
-		if filter := buildODataFilter(q); filter != "" {
+		legacyFilter := buildODataFilter(q)
+		conditionFilter, conditionUnsupported := buildConditionOData(q.Conditions, q.MatchAny)
+		parts := make([]string, 0, 2)
+		if legacyFilter != "" {
+			parts = append(parts, legacyFilter)
+		}
+		if conditionFilter != "" {
+			parts = append(parts, conditionFilter)
+		}
+		if filter := strings.Join(parts, " and "); filter != "" {
 			query.Set("$filter", filter)
 		}
 		query.Set("$orderby", "receivedDateTime desc")
+		if len(conditionUnsupported) > 0 {
+			partial = true
+			unsupported = append(unsupported, conditionUnsupported...)
+		}
 	}
 	if len(unsupported) > 0 {
 		warning = "Microsoft Graph cannot apply these filters to this query: " + strings.Join(unsupported, ", ")

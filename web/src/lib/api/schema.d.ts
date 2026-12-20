@@ -2985,6 +2985,7 @@ export interface components {
             before?: string;
             body?: boolean;
             cc?: string;
+            conditions?: components["schemas"]["SearchCondition"][] | null;
             flaggedOnly?: boolean;
             from?: string;
             hasAttachment?: boolean;
@@ -3148,6 +3149,11 @@ export interface components {
             reuseImapCredentials: boolean;
             tlsMode: string;
             username: string;
+        };
+        SearchCondition: {
+            field: string;
+            op: string;
+            value?: string;
         };
         SearchLocalBody: {
             messages: components["schemas"]["MessageRow"][] | null;
@@ -12318,6 +12324,7 @@ export interface operations {
                 before?: string;
                 unread?: boolean;
                 flagged?: boolean;
+                conditions?: string;
                 limit?: number;
                 cursor?: string;
                 beforeTime?: string;

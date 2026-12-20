@@ -25,6 +25,7 @@ import type {
   PasskeyRegisterBeginResponse,
   PasskeyRegisterFinishResponse,
   PrivacyExceptionsResponse,
+  SearchCondition,
   ProviderSearchRequest,
   ProviderSearchResponse,
   ReceiptResult,
@@ -230,6 +231,7 @@ export const api = {
       before?: string;
       unread?: boolean;
       flagged?: boolean;
+      conditions?: SearchCondition[];
       limit?: number;
       cursor?: { beforeTime: string; beforeId: string };
     }) =>
@@ -251,6 +253,7 @@ export const api = {
         before: query.before,
         unread: query.unread,
         flagged: query.flagged,
+        conditions: query.conditions?.length ? JSON.stringify(query.conditions) : undefined,
         limit: query.limit,
         // The backend accepts either an opaque cursor or beforeTime/beforeId.
         // Forward the structured cursor as the individual query fields.

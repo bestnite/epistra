@@ -135,3 +135,114 @@ func TestSearchCcAttachmentKQLAndOData(t *testing.T) {
 		t.Errorf("attachment-only unexpectedly used $search: %v", q)
 	}
 }
+
+func TestSearchConditionsKQLAndOData(t *testing.T) {
+	srv := newGraphTestServer(t)
+	srv.setHandler(func(w http.ResponseWriter, r *http.Request) {
+		jsonReply(200, `{"value":[]}`)(w, r)
+	})
+	p := srv.provider(time.Now())
+
+	res, err := p.Search(context.Background(), domain.SearchQuery{
+		Conditions: []domain.SearchCondition{
+			{Field: domain.SearchFieldSubject, Op: domain.SearchOpContains, Value: "invoice"},
+			{Field: domain.SearchFieldFrom, Op: domain.SearchOpContains, Value: "alice"},
+			{Field: domain.SearchFieldDate, Op: domain.SearchOpBefore, Value: "2025-05-02"},
+			{Field: domain.SearchFieldSize, Op: domain.SearchOpLarger, Value: "1000"},
+			{Field: domain.SearchFieldAttachment, Op: domain.SearchOpIs},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Search KQL conditions: %v", err)
+	}
+	if res.Partial || len(res.Unsupported) != 0 {
+		t.Fatalf("KQL conditions metadata = %+v", res)
+	}
+	q := srv.requests()[0].Query
+	search := q.Get("$search")
+	for _, want := range []string{
+		"subject:invoice", "from:alice", "received<2025-05-02", "size:1001..", "hasAttachments:true",
+	} {
+		if !strings.Contains(search, want) {
+			t.Errorf("KQL conditions $search %q missing %q", search, want)
+		}
+	}
+
+	srv.resetRequests()
+	_, err = p.Search(context.Background(), domain.SearchQuery{
+		MatchAny: true,
+		Conditions: []domain.SearchCondition{
+			{Field: domain.SearchFieldSubject, Op: domain.SearchOpContains, Value: "invoice"},
+			{Field: domain.SearchFieldFrom, Op: domain.SearchOpContains, Value: "alice"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Search KQL any conditions: %v", err)
+	}
+	search = srv.requests()[0].Query.Get("$search")
+	if !strings.Contains(search, "(subject:invoice OR from:alice)") {
+		t.Errorf("KQL any conditions $search = %q", search)
+	}
+
+	srv.resetRequests()
+	res, err = p.Search(context.Background(), domain.SearchQuery{
+		Conditions: []domain.SearchCondition{
+			{Field: domain.SearchFieldSubject, Op: domain.SearchOpContains, Value: "invoice"},
+			{Field: domain.SearchFieldUnread, Op: domain.SearchOpIs},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Search KQL unsupported conditions: %v", err)
+	}
+	if !res.Partial || len(res.Unsupported) != 1 || res.Unsupported[0] != "unread:is" {
+		t.Fatalf("KQL unsupported = %+v", res)
+	}
+
+	srv.resetRequests()
+	res, err = p.Search(context.Background(), domain.SearchQuery{
+		Conditions: []domain.SearchCondition{
+			{Field: domain.SearchFieldUnread, Op: domain.SearchOpIs},
+			{Field: domain.SearchFieldAttachment, Op: domain.SearchOpIs},
+			{Field: domain.SearchFieldDate, Op: domain.SearchOpAfter, Value: "2025-05-01"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Search OData conditions: %v", err)
+	}
+	if res.Partial || len(res.Unsupported) != 0 {
+		t.Fatalf("OData conditions metadata = %+v", res)
+	}
+	q = srv.requests()[0].Query
+	wantFilter := "isRead eq false and hasAttachments eq true and receivedDateTime ge 2025-05-02T00:00:00Z"
+	if got := q.Get("$filter"); got != wantFilter {
+		t.Errorf("OData conditions $filter = %q, want %q", got, wantFilter)
+	}
+	if q.Get("$search") != "" {
+		t.Errorf("OData conditions unexpectedly used $search: %v", q)
+	}
+
+	srv.resetRequests()
+	res, err = p.Search(context.Background(), domain.SearchQuery{
+		Conditions: []domain.SearchCondition{
+			{Field: domain.SearchFieldSubject, Op: domain.SearchOpContains, Value: "invoice"},
+			{Field: domain.SearchFieldBody, Op: domain.SearchOpEquals, Value: "exact"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Search KQL unsupported op: %v", err)
+	}
+	if !res.Partial || len(res.Unsupported) != 1 || res.Unsupported[0] != "body:equals" {
+		t.Fatalf("KQL unsupported op = %+v", res)
+	}
+
+	srv.resetRequests()
+	res, err = p.Search(context.Background(), domain.SearchQuery{
+		Conditions: []domain.SearchCondition{{Field: domain.SearchFieldSize, Op: domain.SearchOpLarger, Value: "1000"}},
+	})
+	if err != nil {
+		t.Fatalf("Search OData size condition: %v", err)
+	}
+	if !res.Partial || len(res.Unsupported) != 1 || res.Unsupported[0] != "size:larger" {
+		t.Fatalf("OData size conditions = %+v", res)
+	}
+}

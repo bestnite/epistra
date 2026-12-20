@@ -1069,7 +1069,7 @@ export const zhCN = {
   'search.advancedFilters': '高级筛选',
   'search.filterSummary': '已应用筛选',
   'search.resultsTitle': '搜索结果',
-  'search.noQuery': '可留空关键词，仅按筛选条件查询。',
+  'search.noQuery': '使用高级搜索设置关键词和筛选条件。',
   'search.providersNote': '服务商搜索不会扩大本地缓存保留期；打开旧结果时按需获取正文。',
   'search.providerBodyUnsupported': '正文搜索',
   'search.providerFilter.from': '发件人',

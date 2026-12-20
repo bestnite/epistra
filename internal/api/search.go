@@ -31,6 +31,7 @@ type searchLocalInput struct {
 	Before     string `query:"before"`
 	Unread     bool   `query:"unread"`
 	Flagged    bool   `query:"flagged"`
+	Conditions string `query:"conditions"`
 	Limit      int    `query:"limit"`
 	Cursor     string `query:"cursor"`
 	BeforeTime string `query:"beforeTime"`
@@ -81,6 +82,16 @@ type localSearchFilter struct {
 	flaggedOnly   bool
 	hasAttachment bool
 	matchAny      bool
+	conditions    []localSearchCondition
+}
+
+type localSearchCondition struct {
+	field       string
+	op          string
+	value       string
+	valueParsed bool
+	day         time.Time
+	size        int64
 }
 
 func localAddrMatches(addrs []domain.Address, needle string, parsed bool) bool {
@@ -105,6 +116,147 @@ func localTextMatches(m domain.MessageMeta, needle string) bool {
 	return localAddrMatches(m.To, needle, false) || localAddrMatches(m.Cc, needle, false)
 }
 
+func localTextConditionMatch(value, needle, op string) bool {
+	v := strings.ToLower(value)
+	n := strings.ToLower(needle)
+	var positive bool
+	switch strings.TrimPrefix(op, "not_") {
+	case domain.SearchOpContains:
+		positive = strings.Contains(v, n)
+	case domain.SearchOpEquals:
+		positive = v == n
+	case domain.SearchOpBeginsWith:
+		positive = strings.HasPrefix(v, n)
+	case domain.SearchOpEndsWith:
+		positive = strings.HasSuffix(v, n)
+	default:
+		positive = false
+	}
+	if strings.HasPrefix(op, "not_") {
+		return !positive
+	}
+	return positive
+}
+
+func localAddrConditionMatch(addrs []domain.Address, needle string, parsed bool, op string) bool {
+	positiveOp := strings.TrimPrefix(op, "not_")
+	matched := false
+	for _, addr := range addrs {
+		candidates := []string{addr.Email}
+		if !parsed {
+			candidates = append(candidates, addr.Name)
+		}
+		for _, candidate := range candidates {
+			v := strings.ToLower(candidate)
+			n := strings.ToLower(needle)
+			switch positiveOp {
+			case domain.SearchOpContains:
+				matched = strings.Contains(v, n)
+			case domain.SearchOpEquals:
+				matched = v == n
+			case domain.SearchOpBeginsWith:
+				matched = strings.HasPrefix(v, n)
+			case domain.SearchOpEndsWith:
+				matched = strings.HasSuffix(v, n)
+			}
+			if matched {
+				break
+			}
+		}
+		if matched {
+			break
+		}
+	}
+	if strings.HasPrefix(op, "not_") {
+		return !matched
+	}
+	return matched
+}
+
+func localConditionMatches(m domain.MessageMeta, cond localSearchCondition) bool {
+	switch cond.field {
+	case domain.SearchFieldFrom:
+		return localAddrConditionMatch([]domain.Address{{Name: m.FromName, Email: m.FromAddress}}, cond.value, cond.valueParsed, cond.op)
+	case domain.SearchFieldTo:
+		return localAddrConditionMatch(m.To, cond.value, cond.valueParsed, cond.op)
+	case domain.SearchFieldCc:
+		return localAddrConditionMatch(m.Cc, cond.value, cond.valueParsed, cond.op)
+	case domain.SearchFieldSubject:
+		return localTextConditionMatch(m.Subject, cond.value, cond.op)
+	case domain.SearchFieldDate:
+		if cond.op == domain.SearchOpBefore {
+			return m.ReceivedAt.Before(cond.day)
+		}
+		if cond.op == domain.SearchOpAfter {
+			return !m.ReceivedAt.Before(cond.day.Add(24 * time.Hour))
+		}
+	case domain.SearchFieldSize:
+		if cond.op == domain.SearchOpLarger {
+			return m.Size > cond.size
+		}
+		if cond.op == domain.SearchOpSmaller {
+			return m.Size < cond.size
+		}
+	case domain.SearchFieldUnread:
+		if cond.op == domain.SearchOpIs {
+			return m.Unread
+		}
+		return !m.Unread
+	case domain.SearchFieldFlagged:
+		if cond.op == domain.SearchOpIs {
+			return m.Flagged
+		}
+		return !m.Flagged
+	case domain.SearchFieldAttachment:
+		if cond.op == domain.SearchOpIs {
+			return m.HasAttachments
+		}
+		return !m.HasAttachments
+	}
+	return false
+}
+
+func localConditionsMatch(m domain.MessageMeta, conds []localSearchCondition, matchAny bool) bool {
+	if len(conds) == 0 {
+		return true
+	}
+	if matchAny {
+		for _, cond := range conds {
+			if localConditionMatches(m, cond) {
+				return true
+			}
+		}
+		return false
+	}
+	for _, cond := range conds {
+		if !localConditionMatches(m, cond) {
+			return false
+		}
+	}
+	return true
+}
+
+func compileLocalSearchConditions(items []domain.SearchCondition) []localSearchCondition {
+	out := make([]localSearchCondition, 0, len(items))
+	for _, item := range items {
+		cond := localSearchCondition{field: item.Field, op: item.Op, value: item.Value}
+		switch item.Field {
+		case domain.SearchFieldFrom, domain.SearchFieldTo, domain.SearchFieldCc:
+			cond.value, cond.valueParsed = localAddressNeedle(item.Value, item.Field != domain.SearchFieldFrom)
+		case domain.SearchFieldDate:
+			if day, ok := conditionDayStart(item.Value); ok {
+				cond.day = day
+			}
+		case domain.SearchFieldSize:
+			if n, err := domain.SearchConditionBytes(item.Value); err == nil {
+				cond.size = n
+			}
+		}
+		out = append(out, cond)
+	}
+	return out
+}
+
 func localMetaMatches(m domain.MessageMeta, f localSearchFilter) bool {
 	if f.unreadOnly && !m.Unread {
 		return false
@@ -119,6 +271,9 @@ func localMetaMatches(m domain.MessageMeta, f localSearchFilter) bool {
 		return false
 	}
 	if !f.before.IsZero() && m.ReceivedAt.After(f.before) {
+		return false
+	}
+	if !localConditionsMatch(m, f.conditions, f.matchAny) {
 		return false
 	}
 	textChecks := make([]bool, 0, 5)
@@ -229,6 +384,12 @@ func (s *Server) handleSearchLocal(ctx context.Context, in *searchLocalInput) (*
 	if beforeErr != nil {
 		fields = append(fields, domain.FieldError{Field: "before", Message: "before must be a date or RFC3339 timestamp"})
 	}
+	rawConditions, conditionsErr := decodeSearchConditions(in.Conditions)
+	if conditionsErr != nil {
+		fields = append(fields, domain.FieldError{Field: "conditions", Message: "conditions must be a JSON array"})
+	}
+	conditions, conditionFields := normalizeSearchConditions(rawConditions, false, "")
+	fields = append(fields, conditionFields...)
 	if len(fields) > 0 {
 		return nil, ValidationError(fields)
 	}
@@ -286,6 +447,7 @@ func (s *Server) handleSearchLocal(ctx context.Context, in *searchLocalInput) (*
 		flaggedOnly:   in.Flagged,
 		hasAttachment: in.Attachment,
 		matchAny:      matchAny,
+		conditions:    compileLocalSearchConditions(conditions),
 	}
 	searchPrefilter := ""
 	if !matchAny {
@@ -381,18 +543,19 @@ func (s *Server) handleSearchLocal(ctx context.Context, in *searchLocalInput) (*
 }
 
 type providerSearchQuery struct {
-	From          string `json:"from,omitempty"`
-	To            string `json:"to,omitempty"`
-	Cc            string `json:"cc,omitempty"`
-	Subject       string `json:"subject,omitempty"`
-	Text          string `json:"text,omitempty"`
-	Body          bool   `json:"body,omitempty"`
-	HasAttachment bool   `json:"hasAttachment,omitempty"`
-	MatchAny      bool   `json:"matchAny,omitempty"`
-	Since         string `json:"since,omitempty"`
-	Before        string `json:"before,omitempty"`
-	UnreadOnly    bool   `json:"unreadOnly,omitempty"`
-	FlaggedOnly   bool   `json:"flaggedOnly,omitempty"`
+	From          string                   `json:"from,omitempty"`
+	To            string                   `json:"to,omitempty"`
+	Cc            string                   `json:"cc,omitempty"`
+	Subject       string                   `json:"subject,omitempty"`
+	Text          string                   `json:"text,omitempty"`
+	Body          bool                     `json:"body,omitempty"`
+	HasAttachment bool                     `json:"hasAttachment,omitempty"`
+	MatchAny      bool                     `json:"matchAny,omitempty"`
+	Since         string                   `json:"since,omitempty"`
+	Before        string                   `json:"before,omitempty"`
+	UnreadOnly    bool                     `json:"unreadOnly,omitempty"`
+	FlaggedOnly   bool                     `json:"flaggedOnly,omitempty"`
+	Conditions    []domain.SearchCondition `json:"conditions,omitempty"`
 }
 
 type providerSearchMailbox struct {
@@ -563,6 +726,8 @@ func (s *Server) handleSearchProviders(ctx context.Context, in *searchProvidersI
 	if beforeErr != nil {
 		fields = append(fields, domain.FieldError{Field: "query.before", Message: "before must be a date or RFC3339 timestamp"})
 	}
+	conditions, conditionFields := normalizeSearchConditions(query.Conditions, true, "query.")
+	fields = append(fields, conditionFields...)
 	if len(fields) > 0 {
 		return nil, ValidationError(fields)
 	}
@@ -680,6 +845,7 @@ func (s *Server) handleSearchProviders(ctx context.Context, in *searchProvidersI
 					Before:        before,
 					UnreadOnly:    query.UnreadOnly,
 					FlaggedOnly:   query.FlaggedOnly,
+					Conditions:    conditions,
 					Limit:         limit,
 					PageToken:     req.PageToken,
 				})
@@ -699,6 +865,10 @@ func (s *Server) handleSearchProviders(ctx context.Context, in *searchProvidersI
 					if !found {
 						unsupported = append(unsupported, "body")
 					}
+					partial = true
+				}
+				if searchConditionsHaveBody(conditions) && !caps.BodySearch {
+					unsupported = addUnsupportedUnique(unsupported, "body")
 					partial = true
 				}
 				if len(unsupported) > 0 {

@@ -532,6 +532,12 @@
     box-shadow: var(--shadow-pop);
     outline: none;
   }
+  @media (max-width: 640px) {
+    .advanced-search-dialog {
+      width: calc(100vw - 1rem);
+      max-height: 96dvh;
+    }
+  }
   .dialog-header {
     display: flex;
     align-items: flex-start;
@@ -919,13 +925,24 @@
   .search-box input {
     width: 100%;
     height: var(--control-h);
-    padding: 0 0.75rem 0 2rem;
+    padding: 0 2.35rem 0 2rem;
     border: 1px solid var(--border);
     border-radius: var(--radius-sm);
     background: var(--card);
     font-size: 0.875rem;
     outline: none;
   }
+  .search-box input::-webkit-search-cancel-button { display: none; }
+  .search-box .search-box-action {
+    position: absolute;
+    right: 0.2rem;
+    top: 50%;
+    transform: translateY(-50%);
+    width: 1.75rem;
+    height: 1.75rem;
+    color: var(--muted-foreground);
+  }
+  .search-box .search-box-action:hover { color: var(--foreground); }
   .search-box input::placeholder { color: var(--muted-foreground); }
   .search-box input:focus-visible { border-color: var(--muted-foreground); outline: 2px solid var(--ring); outline-offset: 0; }
   .tabs-row {

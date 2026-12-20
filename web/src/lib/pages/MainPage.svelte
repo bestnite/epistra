@@ -20,11 +20,13 @@
   import Skeleton from '$lib/components/ui/Skeleton.svelte';
   import Banner from '$lib/components/ui/Banner.svelte';
   import MessageContextMenu, { type ContextMenuItem } from '$lib/components/MessageContextMenu.svelte';
+  import AdvancedSearchDialog from '$lib/components/AdvancedSearchDialog.svelte';
+  import { buildSearchParams, newConditionDraft, type SearchFormState } from '$lib/search-conditions';
   import {
     Menu, Pencil, Search, RefreshCw, Inbox, Mail, MailOpen, Star,
     StarOff, Archive, Trash2, Paperclip, TriangleAlert, LoaderCircle, X, CheckCircle2,
     Settings, WifiOff, CheckCheck, MoreHorizontal, Reply, ReplyAll, Forward,
-    FolderInput, ShieldX, ShieldCheck
+    FolderInput, ShieldX, ShieldCheck, SlidersHorizontal
   } from '@lucide/svelte';
 
   type Filter = 'all' | 'unread' | 'flagged';
@@ -72,6 +74,16 @@
   let isNarrow = $state(false);
   let sidebarDrawer = $state(false);
   let quickSearch = $state('');
+  let advancedOpen = $state(false);
+  let advancedInitial = $state<SearchFormState>({
+    tab: 'local',
+    q: '',
+    matchAny: false,
+    conditions: [newConditionDraft()],
+    localMailboxId: '',
+    localFolderId: '',
+    selectedMailboxes: []
+  });
 
   let layout = $state<'auto' | 'split' | 'single'>('auto');
   let pageSize = $state(50);
@@ -762,6 +774,23 @@
     router.navigate(`/search?${qs.toString()}`);
   }
 
+  function openAdvancedSearch() {
+    advancedInitial = {
+      tab: 'local',
+      q: quickSearch.trim(),
+      matchAny: false,
+      conditions: [newConditionDraft()],
+      localMailboxId: mailboxId,
+      localFolderId: folderId,
+      selectedMailboxes: mailboxes.map((m) => m.id)
+    };
+    advancedOpen = true;
+  }
+
+  function submitAdvancedSearch(state: SearchFormState) {
+    router.navigate(`/search?${buildSearchParams(state, true).toString()}`);
+  }
+
   function openContextMenu(event: MouseEvent, msg: MessageRow) {
     event.preventDefault();
     menuTrigger = null;
@@ -1124,6 +1153,9 @@
         <form class="search-box" role="search" onsubmit={(e) => { e.preventDefault(); submitQuickSearch(); }}>
           <Search aria-hidden="true" />
           <input type="search" bind:value={quickSearch} placeholder={t('sidebar.search')} aria-label={t('sidebar.search')} />
+          <IconButton label={t('search.advanced.open')} size="sm" className="search-box-action" onclick={openAdvancedSearch}>
+            <SlidersHorizontal class="size-4" aria-hidden="true" />
+          </IconButton>
         </form>
       </div>
 
@@ -1434,6 +1466,13 @@
     </div>
   {/if}
 </Dialog>
+
+<AdvancedSearchDialog
+  bind:open={advancedOpen}
+  {mailboxes}
+  initial={advancedInitial}
+  onSearch={submitAdvancedSearch}
+/>
 
 <!-- Batch result dialog -->
 <Dialog bind:open={batchResult.open} title={t('list.batchResultTitle')} size="md">

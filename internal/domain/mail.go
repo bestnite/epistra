@@ -3,6 +3,8 @@ package domain
 import (
 	"context"
 	"encoding/json"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -27,25 +29,84 @@ type CapabilitySet struct {
 	MaxSendBytes        int64  `json:"maxSendBytes"`
 }
 
+// SearchCondition is one row in an advanced search expression. Fields and
+// operators are validated by the API so provider adapters can translate or
+// report them without guessing.
+type SearchCondition struct {
+	Field string `json:"field"`
+	Op    string `json:"op"`
+	Value string `json:"value,omitempty"`
+}
+
+const (
+	SearchFieldFrom       = "from"
+	SearchFieldTo         = "to"
+	SearchFieldCc         = "cc"
+	SearchFieldSubject    = "subject"
+	SearchFieldBody       = "body"
+	SearchFieldDate       = "date"
+	SearchFieldSize       = "size"
+	SearchFieldUnread     = "unread"
+	SearchFieldFlagged    = "flagged"
+	SearchFieldAttachment = "attachment"
+
+	SearchOpContains    = "contains"
+	SearchOpNotContains = "not_contains"
+	SearchOpEquals      = "equals"
+	SearchOpNotEquals   = "not_equals"
+	SearchOpBeginsWith  = "begins_with"
+	SearchOpEndsWith    = "ends_with"
+	SearchOpBefore      = "before"
+	SearchOpAfter       = "after"
+	SearchOpLarger      = "larger"
+	SearchOpSmaller     = "smaller"
+	SearchOpIs          = "is"
+	SearchOpIsNot       = "is_not"
+)
+
+// SearchConditionDay parses a condition date as a UTC calendar day.
+func SearchConditionDay(raw string) (time.Time, error) {
+	s := strings.TrimSpace(raw)
+	if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
+		t = t.UTC()
+		return time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.UTC), nil
+	}
+	t, err := time.Parse("2006-01-02", s)
+	if err != nil {
+		return time.Time{}, err
+	}
+	return t.UTC(), nil
+}
+
+// SearchConditionBytes parses a positive byte size condition value.
+func SearchConditionBytes(raw string) (int64, error) {
+	n, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
+	if err != nil || n <= 0 {
+		return 0, strconv.ErrSyntax
+	}
+	return n, nil
+}
+
 // SearchQuery is a provider-side structured search. Unsupported filters must
 // be reported in SearchPage.Unsupported rather than silently dropped.
 type SearchQuery struct {
-	MailboxID     string    `json:"mailboxId"`
-	FolderIDs     []string  `json:"folderIds,omitempty"`
-	From          string    `json:"from,omitempty"`
-	To            string    `json:"to,omitempty"`
-	Cc            string    `json:"cc,omitempty"`
-	Subject       string    `json:"subject,omitempty"`
-	Text          string    `json:"text,omitempty"`
-	Body          bool      `json:"body,omitempty"`
-	HasAttachment bool      `json:"hasAttachment,omitempty"`
-	MatchAny      bool      `json:"matchAny,omitempty"`
-	Since         time.Time `json:"since,omitempty"`
-	Before        time.Time `json:"before,omitempty"`
-	UnreadOnly    bool      `json:"unreadOnly,omitempty"`
-	FlaggedOnly   bool      `json:"flaggedOnly,omitempty"`
-	Limit         int       `json:"limit,omitempty"`
-	PageToken     string    `json:"pageToken,omitempty"`
+	MailboxID     string            `json:"mailboxId"`
+	FolderIDs     []string          `json:"folderIds,omitempty"`
+	From          string            `json:"from,omitempty"`
+	To            string            `json:"to,omitempty"`
+	Cc            string            `json:"cc,omitempty"`
+	Subject       string            `json:"subject,omitempty"`
+	Text          string            `json:"text,omitempty"`
+	Body          bool              `json:"body,omitempty"`
+	HasAttachment bool              `json:"hasAttachment,omitempty"`
+	MatchAny      bool              `json:"matchAny,omitempty"`
+	Since         time.Time         `json:"since,omitempty"`
+	Before        time.Time         `json:"before,omitempty"`
+	UnreadOnly    bool              `json:"unreadOnly,omitempty"`
+	FlaggedOnly   bool              `json:"flaggedOnly,omitempty"`
+	Conditions    []SearchCondition `json:"conditions,omitempty"`
+	Limit         int               `json:"limit,omitempty"`
+	PageToken     string            `json:"pageToken,omitempty"`
 }
 
 type SearchPage struct {
