@@ -345,6 +345,20 @@ type identity struct {
 // reconnects the mailbox. Provider errors are sanitized and tokens are never
 // returned or logged.
 func (m *Manager) HandleCallback(ctx context.Context, provider, state, code string) (*CallbackResult, error) {
+	return m.handleCallback(ctx, "", provider, state, code, false)
+}
+
+// HandleCallbackForSession is the HTTP callback entry point. It additionally
+// requires the state record to belong to sessionID, which must be the
+// authenticated web session that started the authorization.
+func (m *Manager) HandleCallbackForSession(ctx context.Context, sessionID, provider, state, code string) (*CallbackResult, error) {
+	if strings.TrimSpace(sessionID) == "" {
+		return nil, fmt.Errorf("%w: signed-in session required", domain.ErrUnauthorized)
+	}
+	return m.handleCallback(ctx, sessionID, provider, state, code, true)
+}
+
+func (m *Manager) handleCallback(ctx context.Context, sessionID, provider, state, code string, requireSession bool) (*CallbackResult, error) {
 	if m == nil || m.deps.Store == nil {
 		return nil, fmt.Errorf("%w: OAuth manager is unavailable", domain.ErrUnavailable)
 	}
@@ -374,6 +388,9 @@ func (m *Manager) HandleCallback(ctx context.Context, provider, state, code stri
 	}
 	if record.Provider != provider {
 		return nil, fmt.Errorf("%w: OAuth state does not match the provider", domain.ErrInvalid)
+	}
+	if requireSession && record.SessionID != sessionID {
+		return nil, fmt.Errorf("%w: OAuth state does not match the signed-in session", domain.ErrInvalid)
 	}
 	now := m.now()
 	if record.ExpiresAt.IsZero() || !now.Before(record.ExpiresAt) {
