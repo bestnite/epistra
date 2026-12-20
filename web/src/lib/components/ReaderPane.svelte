@@ -1,0 +1,2399 @@
+<script lang="ts">
+  import { onDestroy, tick } from 'svelte';
+  import DOMPurify from 'dompurify';
+  import {
+    api, ApiError,
+    type Folder, type MessageDetail, type ProviderSearchGroup, type UnsubscribeAttempt,
+    type UnsubscribeOption, type RulePreview, type Rule, type ReceiptResult, type MessageViewer
+  } from '$lib/api';
+  import { t, localizeError, hasKey } from '$lib/i18n/index.svelte';
+  import { formatDate } from '$lib/utils';
+  import { app } from '$lib/state.svelte';
+  import { router } from '$lib/router.svelte';
+  import { cn, copyText, downloadBlob, extractDomain, safeOpenExternal, isHttpUrl, formatBytes } from '$lib/utils';
+  import Button from '$lib/components/ui/Button.svelte';
+  import IconButton from '$lib/components/ui/IconButton.svelte';
+  import Dialog from '$lib/components/ui/Dialog.svelte';
+  import AlertDialog from '$lib/components/ui/AlertDialog.svelte';
+  import DropdownMenu, { type MenuItem } from '$lib/components/ui/DropdownMenu.svelte';
+  import Tabs from '$lib/components/ui/Tabs.svelte';
+  import Input from '$lib/components/ui/Input.svelte';
+  import Select from '$lib/components/ui/Select.svelte';
+  import Checkbox from '$lib/components/ui/Checkbox.svelte';
+  import Badge from '$lib/components/ui/Badge.svelte';
+  import Skeleton from '$lib/components/ui/Skeleton.svelte';
+  import ScrollArea from '$lib/components/ui/ScrollArea.svelte';
+  import FormField from '$lib/components/FormField.svelte';
+  import {
+    ArrowLeft, Reply, ReplyAll, Forward, MailOpen, Mail, Star, StarOff, Archive, FolderInput,
+    Trash2, MoreHorizontal, ImageOff, ShieldAlert, ShieldCheck, ExternalLink, Copy, Download,
+    Search, BellOff, Tag, Code2, FileText, LoaderCircle, CircleAlert, CheckCircle2, Info,
+    Paperclip, X, Link2, Eye, ChevronDown, Receipt, History, Undo2, Sparkles
+  } from '@lucide/svelte';
+
+  let {
+    messageId,
+    showBack = false,
+    onback,
+    onchanged,
+    onclose
+  }: {
+    messageId: string | null;
+    showBack?: boolean;
+    onback?: () => void;
+    onchanged?: (ev: { id: string; op: string; folderId?: string }) => void;
+    onclose?: () => void;
+  } = $props();
+
+  type Mode = 'html' | 'simplified' | 'text';
+
+  interface Effective {
+    showUnsub: boolean;
+    showCode: boolean;
+    showSender: boolean;
+    oneClick: boolean;
+    codeDetect: boolean;
+    markReadPolicy: string;
+    markReadDelay: number;
+    askExternal: boolean;
+    warnLinks: boolean;
+    receiptPolicy: string;
+    dateFormat: string;
+    timeZone: string;
+  }
+
+  const defaultEffective: Effective = {
+    showUnsub: true,
+    showCode: true,
+    showSender: true,
+    oneClick: true,
+    codeDetect: true,
+    markReadPolicy: 'delay',
+    markReadDelay: 2,
+    askExternal: false,
+    warnLinks: true,
+    receiptPolicy: 'never',
+    dateFormat: 'yyyy-MM-dd HH:mm',
+    timeZone: ''
+  };
+
+  let detail = $state<MessageDetail | null>(null);
+  let loading = $state(false);
+  let loadError = $state('');
+  let eff = $state<Effective>({ ...defaultEffective });
+  let contentMode = $state<Mode>('html');
+  let actionBusy = $state('');
+  let draftBusy = $state('');
+  let seq = 0;
+  let activeId: string | null = null;
+  let markTimer: ReturnType<typeof setTimeout> | null = null;
+
+  // Frame state
+  let frame = $state<HTMLIFrameElement | null>(null);
+  let contentViewport = $state<HTMLDivElement | null>(null);
+  let frameHeight = $state(240);
+  let frameBlobUrls: string[] = [];
+  let bodyObserver: ResizeObserver | null = null;
+  let hoveredLink = $state<import('$lib/api').ViewerLink | null>(null);
+  let hoverTimer: ReturnType<typeof setTimeout> | null = null;
+
+  // Dialogs
+  let headersOpen = $state(false);
+  let linkDialog = $state<{ open: boolean; link: import('$lib/api').ViewerLink | null; reasons: string[] }>({ open: false, link: null, reasons: [] });
+  let trashConfirm = $state(false);
+  let moveOpen = $state(false);
+  let moveFolders = $state<Folder[]>([]);
+  let moveLoading = $state(false);
+  let moveError = $state('');
+  let moveBusy = $state('');
+
+  // Remote rule dialog
+  let ruleDlg = $state({
+    open: false,
+    decision: 'allow' as 'allow' | 'block',
+    type: 'resource_origin' as 'resource_origin' | 'sender' | 'sender_domain',
+    value: '',
+    scope: 'mailbox' as 'global' | 'mailbox',
+    confirmBroad: false,
+    busy: false,
+    error: ''
+  });
+
+  // Unsubscribe dialog
+  let unsubOpen = $state(false);
+  let unsubOptions = $state<UnsubscribeOption[]>([]);
+  let unsubAttempts = $state<UnsubscribeAttempt[]>([]);
+  let unsubAttemptsLoading = $state(false);
+  let unsubPrepared = $state<
+    | { kind: 'confirm'; actionId: string; targetHost: string; listId?: string; warning?: string; expiresAt?: string }
+    | { kind: 'open'; url: string; host: string; warning?: string }
+    | null
+  >(null);
+  let unsubBusy = $state('');
+  let unsubConfirming = $state(false);
+  let unsubError = $state('');
+  let unsubOutcome = $state<{ status: string; httpStatus?: number; detail?: string; targetHost?: string; at?: string } | null>(null);
+  let junkBusy = $state(false);
+
+  // Related dialog
+  let relatedOpen = $state(false);
+  let relatedMode = $state<'sender' | 'list'>('sender');
+  let relatedWiden = $state(false);
+  let relatedLoading = $state(false);
+  let relatedError = $state('');
+  let relatedGroups = $state<ProviderSearchGroup[]>([]);
+  let relatedSelected = $state<Record<string, boolean>>({});
+  let relatedArchiving = $state(false);
+  let relatedResult = $state<{ ok: number; failed: { id: string; label: string; reason: string }[] } | null>(null);
+
+  // Mute dialog
+  let muteOpen = $state(false);
+  let muteLoading = $state(false);
+  let muteError = $state('');
+  let mutePreview = $state<RulePreview | null>(null);
+  let muteRuleCount = $state(0);
+  let muteSaving = $state(false);
+  let muteSavedRule = $state<Rule | null>(null);
+  let muteUndoing = $state(false);
+
+  // Receipt dialog
+  let receiptOpen = $state(false);
+  let receiptBusy = $state(false);
+  let receiptError = $state('');
+  let receiptResult = $state<ReceiptResult | null>(null);
+
+  // ---------------- Derived helpers ----------------
+  const junkBlocked = $derived(Boolean(detail && (detail.message.junk || detail.message.phishing || detail.viewer.remoteContentDisabledReason)));
+  const caps = $derived(detail?.viewer.capabilities ?? {
+    provider: '', labels: false, move: false, archive: false, trash: false, flags: false,
+    search: false, bodySearch: false, oneClickUnsubscribe: false, readReceipts: false, rawDownload: false, maxSendBytes: 0
+  });
+  const fromAddress = $derived(detail?.message.fromAddress || '');
+  const fromDomain = $derived(extractDomain(fromAddress));
+  const listId = $derived(detail?.viewer.shortcuts.unsubscribe.listId || detail?.message.listId || '');
+  const messageIdHeader = $derived.by(() => {
+    if (!detail) return '';
+    const h = detail.viewer.headers.find((x) => x.name.toLowerCase() === 'message-id');
+    return h?.value || '';
+  });
+  const canDownloadEml = $derived(Boolean(detail && (detail.viewer.canDownloadEml ?? caps.rawDownload)));
+  const dataUrl = $derived(detail?.viewer.shortcuts.unsubscribe);
+  const unsubVisible = $derived(Boolean(
+    detail && eff.showUnsub && !junkBlocked && dataUrl?.visible && (dataUrl.options?.length ?? 0) > 0
+  ));
+  const codeAvailable = $derived(Boolean(
+    detail && eff.showCode && eff.codeDetect && detail.viewer.shortcuts.copyCode.available && detail.viewer.shortcuts.copyCode.code
+  ));
+  const receipt = $derived(detail?.viewer.shortcuts.receipt);
+  const receiptButtonVisible = $derived(Boolean(
+    receipt && receipt.requested && eff.receiptPolicy === 'ask' && !junkBlocked && !receipt.alreadySent && caps.readReceipts
+  ));
+  const senderActionsVisible = $derived(Boolean(detail && eff.showSender && !junkBlocked));
+  const replyToDiffers = $derived(Boolean(
+    detail && detail.message.replyTo && detail.message.replyTo.toLowerCase() !== detail.message.fromAddress.toLowerCase()
+  ));
+  const displayDate = $derived(detail ? formatDate(detail.message.receivedAt, eff.dateFormat, eff.timeZone) : '');
+  const displayFrom = $derived.by(() => {
+    if (!detail) return '';
+    return detail.message.fromName ? `${detail.message.fromName} <${detail.message.fromAddress}>` : detail.message.fromAddress;
+  });
+  const mailboxLabel = $derived.by(() => {
+    if (!detail) return '';
+    const m = detail.message;
+    return m.mailboxName && m.mailboxEmail ? `${m.mailboxName} (${m.mailboxEmail})` : (m.mailboxName || m.mailboxEmail || '');
+  });
+  const latestAttempt = $derived.by(() => {
+    if (!unsubAttempts.length) return null;
+    return [...unsubAttempts].sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''))[0] ?? null;
+  });
+
+  const modeItems = $derived.by(() => {
+    const modes = detail?.viewer.modes?.length ? detail.viewer.modes : ['html', 'simplified', 'text'];
+    const names: Record<string, string> = { html: t('reader.modeHtml'), simplified: t('reader.modeSimplified'), text: t('reader.modeText') };
+    const seen = new Set<string>();
+    const out: { value: string; label: string }[] = [];
+    for (const raw of modes) {
+      const m = normalizeMode(raw);
+      if (seen.has(m)) continue;
+      seen.add(m);
+      out.push({ value: m, label: names[m] || m });
+    }
+    return out;
+  });
+
+  const remoteBlockedSites = $derived(detail?.viewer.remote.sites ?? []);
+  const remoteHasBlocked = $derived(Boolean(detail?.viewer.remote.blocked && (remoteBlockedSites.length > 0 || detail.viewer.remote.images.some((i) => i.blocked))));
+  const eligibleSites = $derived(remoteBlockedSites.filter((s) => s.eligible && !s.oneTimeGranted));
+
+  const relatedMessages = $derived.by(() => {
+    const seen = new Set<string>();
+    const out: { msg: import('$lib/api').MessageRow; unsupported: string[]; partial: boolean }[] = [];
+    for (const g of relatedGroups) {
+      if (g.status !== 'ok') continue;
+      for (const m of g.messages) {
+        if (m.id === detail?.message.id || seen.has(m.id)) continue;
+        seen.add(m.id);
+        out.push({ msg: m, unsupported: g.unsupported || [], partial: Boolean(g.partial) });
+      }
+    }
+    return out;
+  });
+  const selectedRelatedCount = $derived(relatedMessages.filter((m) => relatedSelected[m.msg.id]).length);
+
+  function normalizeMode(raw: string | undefined): Mode {
+    if (raw === 'simplified') return 'simplified';
+    if (raw === 'text' || raw === 'plain') return 'text';
+    return 'html';
+  }
+
+  function normalizeViewer(v: MessageViewer): MessageViewer {
+    const rawModes = v.modes?.length ? v.modes : ['html', 'simplified', 'text'];
+    const modes: string[] = [];
+    for (const m of rawModes) {
+      const n = normalizeMode(m);
+      if (!modes.includes(n)) modes.push(n);
+    }
+    return {
+      ...v,
+      selectedMode: normalizeMode(v.selectedMode),
+      modes,
+      html: v.html || '',
+      simplifiedHtml: v.simplifiedHtml || '',
+      plainText: v.plainText || '',
+      remote: {
+        blocked: Boolean(v.remote?.blocked),
+        defaultPolicy: v.remote?.defaultPolicy || 'block',
+        sites: v.remote?.sites || [],
+        images: v.remote?.images || [],
+        eligibility: v.remote?.eligibility,
+        authEvidence: v.remote?.authEvidence
+      },
+      links: v.links || [],
+      attachments: v.attachments || [],
+      headers: v.headers || [],
+      shortcuts: {
+        unsubscribe: {
+          visible: Boolean(v.shortcuts?.unsubscribe?.visible),
+          options: v.shortcuts?.unsubscribe?.options || [],
+          blockedReason: v.shortcuts?.unsubscribe?.blockedReason,
+          listId: v.shortcuts?.unsubscribe?.listId,
+          sender: v.shortcuts?.unsubscribe?.sender,
+          warning: v.shortcuts?.unsubscribe?.warning,
+          oneClickReason: v.shortcuts?.unsubscribe?.oneClickReason,
+          bodyHintLinkIds: v.shortcuts?.unsubscribe?.bodyHintLinkIds,
+          bodyHint: v.shortcuts?.unsubscribe?.bodyHint || Boolean(v.shortcuts?.unsubscribe?.bodyHintLinkIds?.length)
+        },
+        copyCode: {
+          available: Boolean(v.shortcuts?.copyCode?.available),
+          code: v.shortcuts?.copyCode?.code,
+          source: v.shortcuts?.copyCode?.source
+        },
+        receipt: {
+          requested: Boolean(v.shortcuts?.receipt?.requested),
+          target: v.shortcuts?.receipt?.target,
+          policy: v.shortcuts?.receipt?.policy || 'never',
+          alreadySent: Boolean(v.shortcuts?.receipt?.alreadySent),
+          suppressedReason: v.shortcuts?.receipt?.suppressedReason,
+          canSend: Boolean(v.shortcuts?.receipt?.canSend)
+        }
+      },
+      capabilities: {
+        provider: v.capabilities?.provider || 'imap',
+        labels: Boolean(v.capabilities?.labels),
+        move: Boolean(v.capabilities?.move),
+        archive: Boolean(v.capabilities?.archive),
+        trash: Boolean(v.capabilities?.trash),
+        flags: Boolean(v.capabilities?.flags),
+        search: Boolean(v.capabilities?.search),
+        bodySearch: Boolean(v.capabilities?.bodySearch),
+        oneClickUnsubscribe: Boolean(v.capabilities?.oneClickUnsubscribe),
+        oneClickReason: v.capabilities?.oneClickReason,
+        readReceipts: Boolean(v.capabilities?.readReceipts),
+        rawDownload: Boolean(v.capabilities?.rawDownload),
+        maxSendBytes: v.capabilities?.maxSendBytes || 0
+      }
+    };
+  }
+
+  function normalizeDetail(d: MessageDetail): MessageDetail {
+    return {
+      message: {
+        ...d.message,
+        folderIds: d.message.folderIds || [],
+        mailboxName: d.message.mailboxName || '',
+        mailboxEmail: d.message.mailboxEmail || ''
+      },
+      viewer: normalizeViewer(d.viewer)
+    };
+  }
+
+  function settingsValue(resp: Awaited<ReturnType<typeof api.settings.get>>, key: string, fallback: unknown): unknown {
+    const item = resp?.snapshot?.items?.[key];
+    if (item && item.value !== undefined) return item.value;
+    const def = resp?.definitions?.find((x) => x.key === key);
+    if (def && def.value !== undefined) return def.value;
+    return fallback;
+  }
+
+  async function loadEffective(mailboxId: string): Promise<Effective> {
+    try {
+      const resp = await api.settings.get(mailboxId);
+      const b = (k: string, d: boolean) => Boolean(settingsValue(resp, k, d));
+      const s = (k: string, d: string) => String(settingsValue(resp, k, d) ?? d);
+      const n = (k: string, d: number) => {
+        const v = Number(settingsValue(resp, k, d));
+        return Number.isFinite(v) ? v : d;
+      };
+      return {
+        showUnsub: b('reader.showUnsubscribe', true),
+        showCode: b('reader.showCodeCopy', true),
+        showSender: b('reader.showSenderActions', true),
+        oneClick: b('reader.oneClickUnsubscribe', true),
+        codeDetect: b('reader.codeDetection', true),
+        markReadPolicy: s('reading.markReadPolicy', 'delay'),
+        markReadDelay: n('reading.markReadDelaySeconds', 2),
+        askExternal: b('privacy.askBeforeExternalLinks', false),
+        warnLinks: b('privacy.warnSuspiciousLinks', true),
+        receiptPolicy: s('privacy.receiptPolicy', 'never'),
+        dateFormat: s('appearance.dateFormat', 'yyyy-MM-dd HH:mm'),
+        timeZone: s('appearance.timeZone', '')
+      };
+    } catch {
+      return { ...defaultEffective };
+    }
+  }
+
+  function clearMarkTimer() {
+    if (markTimer) {
+      clearTimeout(markTimer);
+      markTimer = null;
+    }
+  }
+
+  function revokeFrameBlobs() {
+    bodyObserver?.disconnect();
+    bodyObserver = null;
+    for (const u of frameBlobUrls) {
+      try { URL.revokeObjectURL(u); } catch { /* ignore */ }
+    }
+    frameBlobUrls = [];
+  }
+
+  async function loadDetail(id: string) {
+    const token = ++seq;
+    clearMarkTimer();
+    detail = null;
+    loadError = '';
+    loading = true;
+    contentMode = 'html';
+    hoveredLink = null;
+    headersOpen = false;
+    moveOpen = false;
+    unsubOpen = false;
+    relatedOpen = false;
+    muteOpen = false;
+    receiptOpen = false;
+    ruleDlg.open = false;
+    linkDialog.open = false;
+    try {
+      const d = normalizeDetail(await api.messages.get(id));
+      if (token !== seq) return;
+      const e = await loadEffective(d.message.mailboxId);
+      if (token !== seq) return;
+      eff = e;
+      detail = d;
+      contentMode = normalizeMode(d.viewer.selectedMode);
+      loading = false;
+      await tick();
+      if (token !== seq) return;
+      scheduleMarkRead();
+    } catch (err) {
+      if (token !== seq) return;
+      loading = false;
+      loadError = localizeError(err);
+    }
+  }
+
+  function scheduleMarkRead() {
+    clearMarkTimer();
+    if (!detail || !detail.message.unread) return;
+    if (eff.markReadPolicy === 'manual') return;
+    if (detail.message.junk || detail.message.phishing) {
+      // Junk/phishing still allows local mark-read only on explicit action.
+      return;
+    }
+    const id = detail.message.id;
+    const delayMs = Math.max(0, Math.min(120, eff.markReadDelay)) * 1000;
+    markTimer = setTimeout(() => {
+      if (activeId === id && detail && detail.message.id === id && detail.message.unread) {
+        void mutateOne('read', undefined, true);
+      }
+    }, delayMs);
+  }
+
+  async function refreshViewer() {
+    if (!detail) return;
+    const id = detail.message.id;
+    try {
+      const fresh = normalizeDetail(await api.messages.get(id));
+      if (detail && detail.message.id === id) {
+        const keepMode = contentMode;
+        detail = fresh;
+        contentMode = keepMode;
+      }
+    } catch (err) {
+      app.toast({ title: localizeError(err), variant: 'destructive' });
+    }
+  }
+
+  function applyGrantResponse(res: unknown) {
+    if (!detail) return;
+    const raw = res as Record<string, unknown>;
+    const maybeViewer = (raw?.viewer ?? (raw && ('html' in raw || 'remote' in raw) ? raw : null)) as MessageViewer | null;
+    if (maybeViewer) {
+      detail = { ...detail, viewer: normalizeViewer(maybeViewer) };
+    } else {
+      void refreshViewer();
+    }
+  }
+
+  $effect(() => {
+    const id = messageId;
+    if (id === activeId) return;
+    const prev = activeId;
+    activeId = id;
+    clearMarkTimer();
+    revokeFrameBlobs();
+    if (prev) {
+      api.messages.remoteRevoke(prev).catch(() => {});
+    }
+    if (id) {
+      void loadDetail(id);
+    } else {
+      seq += 1;
+      detail = null;
+      loading = false;
+      loadError = '';
+    }
+  });
+
+  onDestroy(() => {
+    clearMarkTimer();
+    if (hoverTimer) clearTimeout(hoverTimer);
+    revokeFrameBlobs();
+    if (activeId) api.messages.remoteRevoke(activeId).catch(() => {});
+  });
+
+  $effect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!detail || loading) return;
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (headersOpen || linkDialog.open || trashConfirm || moveOpen || unsubOpen || relatedOpen || muteOpen || receiptOpen || ruleDlg.open) return;
+      const k = e.key.toLowerCase();
+      if (k === 'r') { e.preventDefault(); void startDraft('reply'); }
+      else if (k === 'a') { e.preventDefault(); void startDraft('reply_all'); }
+      else if (k === 'f' || k === 'u') {
+        e.preventDefault();
+        void mutateOne(k === 'f' ? (detail.message.flagged ? 'unflag' : 'flag') : (detail.message.unread ? 'read' : 'unread'));
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  });
+
+  // ---------------- Mutations ----------------
+  async function mutateOne(op: 'read' | 'unread' | 'flag' | 'unflag' | 'archive' | 'trash' | 'move' | 'add_label' | 'remove_label', folderId?: string, silent = false) {
+    if (!detail || actionBusy) return false;
+    const id = detail.message.id;
+    const current = detail;
+    actionBusy = op;
+    try {
+      const res = await api.messages.mutate({ ids: [id], op, folderId });
+      const r = res.results?.find((x) => x.id === id) ?? res.results?.[0];
+      if (!r || !r.ok) {
+        const reason = r?.error || (r?.unsupported ? t('error.unsupported') : t('error.generic'));
+        if (op === 'read' && silent) app.toast({ title: t('reader.markReadFailed', { reason }), variant: 'destructive' });
+        else app.toast({ title: t('reader.actionFailed', { reason }), variant: 'destructive' });
+        return false;
+      }
+      if (detail && detail.message.id === id) {
+        if (op === 'read') detail = { ...current, message: { ...current.message, unread: false } };
+        else if (op === 'unread') detail = { ...current, message: { ...current.message, unread: true } };
+        else if (op === 'flag') detail = { ...current, message: { ...current.message, flagged: true } };
+        else if (op === 'unflag') detail = { ...current, message: { ...current.message, flagged: false } };
+      }
+      onchanged?.({ id, op, folderId });
+      if (!silent) {
+        if (op === 'read') app.toast({ title: t('reader.markedRead'), duration: 2200 });
+        else if (op === 'unread') app.toast({ title: t('reader.markedUnread'), duration: 2200 });
+        else if (op === 'archive') app.toast({ title: t('reader.archiveDone'), duration: 2200 });
+      }
+      if (op === 'archive' || op === 'trash' || op === 'move') {
+        onclose?.();
+      }
+      return true;
+    } catch (err) {
+      const reason = localizeError(err);
+      app.toast({ title: op === 'read' && silent ? t('reader.markReadFailed', { reason }) : t('reader.actionFailed', { reason }), variant: 'destructive' });
+      return false;
+    } finally {
+      actionBusy = '';
+    }
+  }
+
+  async function startDraft(action: 'reply' | 'reply_all' | 'forward') {
+    if (!detail || draftBusy) return;
+    draftBusy = action;
+    try {
+      const draft = await api.drafts.createFromMessage(detail.message.id, action, detail.message.mailboxId);
+      router.navigate(`/compose?id=${encodeURIComponent(draft.id)}`);
+    } catch (err) {
+      app.toast({ title: localizeError(err), variant: 'destructive' });
+    } finally {
+      draftBusy = '';
+    }
+  }
+
+  async function downloadEml() {
+    if (!detail || actionBusy) return;
+    const id = detail.message.id;
+    actionBusy = 'eml';
+    try {
+      const blob = await api.messages.eml(id);
+      downloadBlob(blob, `${id}.eml`);
+    } catch (err) {
+      app.toast({ title: t('reader.rawUnavailable'), description: localizeError(err), variant: 'destructive' });
+    } finally {
+      actionBusy = '';
+    }
+  }
+
+  let attachmentBusy = $state('');
+  async function downloadAttachment(partId: string, filename: string) {
+    if (!detail || attachmentBusy) return;
+    attachmentBusy = partId;
+    try {
+      const blob = await api.messages.attachment(detail.message.id, partId);
+      downloadBlob(blob, filename);
+    } catch (err) {
+      app.toast({ title: t('reader.attachmentFailed'), description: localizeError(err), variant: 'destructive' });
+    } finally {
+      attachmentBusy = '';
+    }
+  }
+
+  async function copyLabeled(text: string, label: string) {
+    if (!text) return;
+    const ok = await copyText(text);
+    if (ok) app.toast({ title: t('common.copied'), description: label, variant: 'success', duration: 2200 });
+    else app.toast({ title: t('common.copyFailed'), variant: 'destructive' });
+  }
+
+  async function copyCode() {
+    const code = detail?.viewer.shortcuts.copyCode.code;
+    if (!code) return;
+    const ok = await copyText(code);
+    if (ok) app.toast({ title: t('code.copied'), variant: 'success', duration: 2200 });
+    else app.toast({ title: t('reader.copyFailed'), variant: 'destructive' });
+  }
+
+  // ---------------- Move / labels ----------------
+  async function openMoveDialog() {
+    if (!detail) return;
+    moveOpen = true;
+    moveError = '';
+    moveFolders = [];
+    moveLoading = true;
+    try {
+      const res = await api.mailboxes.folders(detail.message.mailboxId);
+      moveFolders = res.folders || [];
+    } catch (err) {
+      moveError = localizeError(err);
+    } finally {
+      moveLoading = false;
+    }
+  }
+
+  async function doMove(op: 'move' | 'add_label', folderId: string) {
+    moveBusy = folderId;
+    const ok = await mutateOne(op, folderId);
+    moveBusy = '';
+    if (ok) moveOpen = false;
+  }
+
+  async function doTrash() {
+    trashConfirm = false;
+    await mutateOne('trash');
+  }
+
+  async function moveToJunk() {
+    if (!detail || junkBusy) return;
+    if (!caps.move) {
+      app.toast({ title: t('reader.unsupportedAction', { action: t('unsub.altJunk'), reason: t('reader.unsupported.move') }), variant: 'warning' });
+      return;
+    }
+    junkBusy = true;
+    try {
+      const res = await api.mailboxes.folders(detail.message.mailboxId);
+      const junk = (res.folders || []).find((f) => f.role === 'junk');
+      if (!junk) {
+        app.toast({ title: t('reader.noDestinationFolders'), variant: 'warning' });
+        return;
+      }
+      const ok = await mutateOne('move', junk.id);
+      if (ok) unsubOpen = false;
+    } catch (err) {
+      app.toast({ title: localizeError(err), variant: 'destructive' });
+    } finally {
+      junkBusy = false;
+    }
+  }
+
+  function folderLabel(f: Folder): string {
+    const roleKey = `sidebar.${f.role === 'other' ? 'other' : f.role}`;
+    if (f.role && f.role !== 'other' && hasKey(roleKey)) return t(roleKey);
+    return f.name;
+  }
+
+  function actionLabel(actionKey: string, supported: boolean, reasonKey?: string): string {
+    if (supported) return t(actionKey);
+    return t('reader.unsupportedAction', { action: t(actionKey), reason: t(reasonKey || 'error.unsupported') });
+  }
+
+  // ---------------- Links ----------------
+  function showHovered(link: import('$lib/api').ViewerLink | null) {
+    if (hoverTimer) {
+      clearTimeout(hoverTimer);
+      hoverTimer = null;
+    }
+    hoveredLink = link;
+  }
+
+  function clearHoveredSoon() {
+    if (hoverTimer) clearTimeout(hoverTimer);
+    hoverTimer = setTimeout(() => { hoveredLink = null; }, 700);
+  }
+
+  function requestOpenLink(link: import('$lib/api').ViewerLink) {
+    if (junkBlocked) {
+      app.toast({ title: t('link.openBlockedTitle'), description: t('link.blockedJunk'), variant: 'warning' });
+      return;
+    }
+    if (!link.href || !/^https?:/i.test(link.href)) {
+      app.toast({ title: t('link.openBlockedTitle'), description: t('link.blockedScheme'), variant: 'warning' });
+      return;
+    }
+    const reasons: string[] = [];
+    if (link.hostMismatch) reasons.push(t('link.reasonMismatch'));
+    if (link.numericHost) reasons.push(t('link.reasonNumeric'));
+    if (link.suspicious) reasons.push(t('link.reasonSuspicious'));
+    if (eff.askExternal) reasons.push(t('link.reasonAsk'));
+    if (reasons.length) {
+      linkDialog = { open: true, link, reasons };
+    } else {
+      if (!safeOpenExternal(link.href)) {
+        app.toast({ title: t('link.openBlockedTitle'), description: t('link.blockedScheme'), variant: 'warning' });
+      }
+    }
+  }
+
+  async function copyLinkUrl() {
+    if (!linkDialog.link) return;
+    const ok = await copyText(linkDialog.link.href);
+    app.toast({ title: ok ? t('link.copied') : t('common.copyFailed'), variant: ok ? 'success' : 'destructive', duration: 2200 });
+  }
+
+  function openLinkFromDialog() {
+    const link = linkDialog.link;
+    if (!link) return;
+    if (!safeOpenExternal(link.href)) {
+      app.toast({ title: t('link.openBlockedTitle'), description: t('link.blockedScheme'), variant: 'warning' });
+    }
+    linkDialog.open = false;
+  }
+
+  // ---------------- Remote content ----------------
+  function reasonText(raw: string): string {
+    const s = (raw || '').toLowerCase();
+    if (!s) return '';
+    if (s.includes('policy_block') || s.includes('policy block')) return t('remote.reasonPolicyBlock');
+    if (s.includes('exception_block') || s.includes('blocked by exception')) return t('remote.reasonExceptionBlock');
+    if (s.includes('no_exception') || s.includes('no exception')) return t('remote.reasonNoException');
+    if (s.includes('one_time') || s.includes('one-time')) return t('remote.reasonOneTime');
+    if (s.includes('exception_allow') || s.includes('allowed by exception')) return t('remote.reasonExceptionAllow');
+    if (s.includes('default_allow') || s.includes('default allow')) return t('remote.reasonDefaultAllow');
+    if (s.includes('sender_unverified') || s.includes('sender unverified')) return t('remote.reasonSenderUnverified');
+    if (s.includes('ineligible')) return t('remote.reasonIneligible');
+    if (s.includes('disabled')) return t('remote.reasonDisabled');
+    if (s.includes('junk')) return t('remote.reasonJunk');
+    if (s.includes('phish')) return t('remote.reasonPhishing');
+    if (s.includes('mode')) return t('remote.reasonMode');
+    if (s.includes('sender_auth') || s.includes('dkim') || s.includes('auth')) return t('remote.reasonSenderAuth');
+    if (s.includes('unknown')) return t('remote.reasonAuthUnknown');
+    return raw;
+  }
+
+  function siteDecisionText(site: import('$lib/api').RemoteSite): string {
+    if (site.oneTimeGranted) return t('remote.siteOneTime');
+    if (site.decision === 'block') return t('remote.siteBlocked');
+    if (site.decision === 'allow') return t('remote.siteAllowed');
+    if (site.decision === 'default') return detail?.viewer.remote.defaultPolicy === 'allow' ? t('remote.siteDefaultAllow') : t('remote.siteDefaultBlock');
+    if (site.decision === 'default_allow') return t('remote.siteDefaultAllow');
+    if (site.decision === 'default_block') return t('remote.siteDefaultBlock');
+    return site.decision || '';
+  }
+
+  async function loadOnce(origin: string) {
+    if (!detail) return;
+    if (contentMode !== 'html' || junkBlocked) {
+      app.toast({ title: t('remote.junkDisabled'), variant: 'warning' });
+      return;
+    }
+    const site = detail.viewer.remote.sites.find((s) => s.origin === origin);
+    if (site && !site.eligible) {
+      app.toast({ title: t('remote.loadFailed', { reason: t('remote.reasonIneligible') }), variant: 'warning' });
+      return;
+    }
+    const id = detail.message.id;
+    const busyKey = `site:${origin}`;
+    if (actionBusy) return;
+    actionBusy = busyKey;
+    try {
+      const res = await api.messages.remoteGrant(id, { type: 'origin', origin });
+      if (detail?.message.id === id) {
+        applyGrantResponse(res);
+        app.toast({ title: t('remote.loaded', { host: origin.replace(/^https?:\/\//, '') }), variant: 'success', duration: 2500 });
+      }
+    } catch (err) {
+      app.toast({ title: t('remote.loadFailed', { reason: localizeError(err) }), variant: 'destructive' });
+    } finally {
+      actionBusy = '';
+    }
+  }
+
+  async function loadAllEligible() {
+    if (!detail) return;
+    if (contentMode !== 'html' || junkBlocked) {
+      app.toast({ title: t('remote.junkDisabled'), variant: 'warning' });
+      return;
+    }
+    const origins = [...new Set(detail.viewer.remote.sites.filter((s) => s.eligible && !s.oneTimeGranted).map((s) => s.origin))];
+    if (!origins.length) return;
+    const id = detail.message.id;
+    actionBusy = 'all-sites';
+    let failures = 0;
+    let lastErr = '';
+    try {
+      for (const origin of origins) {
+        try {
+          const res = await api.messages.remoteGrant(id, { type: 'origin', origin });
+          if (detail?.message.id === id) applyGrantResponse(res);
+        } catch (err) {
+          failures += 1;
+          lastErr = localizeError(err);
+        }
+      }
+      if (detail?.message.id === id) await refreshViewer();
+      if (failures > 0) {
+        app.toast({ title: t('remote.loadSomeFailed'), description: lastErr, variant: 'warning' });
+      }
+    } finally {
+      actionBusy = '';
+    }
+  }
+
+  function openRuleDialog(decision: 'allow' | 'block', type: 'resource_origin' | 'sender' | 'sender_domain' = 'resource_origin', value?: string) {
+    if (!detail) return;
+    const originVal = value || detail.viewer.remote.sites[0]?.origin || '';
+    const val = type === 'resource_origin' ? originVal : type === 'sender' ? fromAddress : fromDomain;
+    ruleDlg = { open: true, decision, type, value: val, scope: 'mailbox', confirmBroad: false, busy: false, error: '' };
+  }
+
+  function onRuleTypeChange(next: string) {
+    if (!detail) return;
+    ruleDlg.type = next as 'resource_origin' | 'sender' | 'sender_domain';
+    ruleDlg.confirmBroad = false;
+    ruleDlg.value = next === 'resource_origin' ? (detail.viewer.remote.sites[0]?.origin || '') : next === 'sender' ? fromAddress : fromDomain;
+  }
+
+  async function saveRule() {
+    if (!detail || ruleDlg.busy) return;
+    ruleDlg.error = '';
+    if (!ruleDlg.value.trim()) {
+      ruleDlg.error = t('settings.privacy.exceptionsValueRequired');
+      return;
+    }
+    if (ruleDlg.type === 'sender_domain' && !ruleDlg.confirmBroad) {
+      ruleDlg.error = t('settings.privacy.exceptionsBroadRequired');
+      return;
+    }
+    ruleDlg.busy = true;
+    try {
+      await api.privacy.putException({
+        scope: ruleDlg.scope,
+        mailboxId: ruleDlg.scope === 'mailbox' ? detail.message.mailboxId : undefined,
+        type: ruleDlg.type,
+        value: ruleDlg.value.trim(),
+        decision: ruleDlg.decision,
+        confirmBroadDomain: ruleDlg.type === 'sender_domain' ? ruleDlg.confirmBroad : undefined
+      });
+      ruleDlg.open = false;
+      app.toast({ title: t('remote.ruleSaved'), variant: 'success' });
+      await refreshViewer();
+    } catch (err) {
+      const reason = err instanceof ApiError ? localizeError(err, 'remote.ruleSaveFailed') : localizeError(err);
+      ruleDlg.error = reason;
+    } finally {
+      ruleDlg.busy = false;
+    }
+  }
+
+  // ---------------- Unsubscribe ----------------
+  function methodLabel(method: string): string {
+    if (method === 'one_click') return t('unsub.method.one_click');
+    if (method === 'https') return t('unsub.method.https');
+    if (method === 'mailto') return t('unsub.method.mailto');
+    return method;
+  }
+
+  function attemptStatusText(status: string): string {
+    const key = `unsub.attemptStatus.${status}`;
+    return hasKey(key) ? t(key) : status;
+  }
+
+  async function openUnsubscribe() {
+    if (!detail) return;
+    const u = detail.viewer.shortcuts.unsubscribe;
+    unsubOptions = [...(u.options || [])];
+    unsubPrepared = null;
+    unsubOutcome = null;
+    unsubError = '';
+    unsubBusy = '';
+    unsubConfirming = false;
+    unsubAttempts = [];
+    unsubOpen = true;
+    if (!junkBlocked) {
+      setTimeout(() => highlightUnsubscribeHints(), 80);
+    }
+    unsubAttemptsLoading = true;
+    try {
+      const res = await api.unsubscribe.attempts(detail.message.id);
+      unsubAttempts = res.attempts || [];
+    } catch {
+      // history is optional; the dialog still works
+    } finally {
+      unsubAttemptsLoading = false;
+    }
+  }
+
+  function closeUnsubscribe() {
+    unsubOpen = false;
+    unsubPrepared = null;
+    unsubError = '';
+  }
+
+  function highlightUnsubscribeHints() {
+    const doc = frame?.contentDocument;
+    if (!doc) return;
+    const anchors = Array.from(doc.querySelectorAll('a[data-mail-link-id]')) as HTMLAnchorElement[];
+    let first: HTMLElement | null = null;
+    for (const a of anchors) {
+      const text = (a.textContent || '').trim();
+      if (/unsubscribe|opt[\s-]?out|退订|取消订阅/i.test(text)) {
+        a.setAttribute('data-unsubscribe-highlight', 'true');
+        a.style.outline = '2px solid #2563eb';
+        a.style.outlineOffset = '2px';
+        a.style.borderRadius = '2px';
+        if (!first) first = a;
+      }
+    }
+    if (first && frame && contentViewport) {
+      const rect = first.getBoundingClientRect();
+      const frameRect = frame.getBoundingClientRect();
+      const target = contentViewport.scrollTop + (frameRect.top - contentViewport.getBoundingClientRect().top) + rect.top - 80;
+      contentViewport.scrollTo({ top: Math.max(0, target), behavior: 'smooth' });
+    }
+  }
+
+  function oneClickBlockReason(opt: UnsubscribeOption): string {
+    if (!opt.eligible) return opt.reason || caps.oneClickReason || t('unsub.methodUnavailable');
+    if (!caps.oneClickUnsubscribe) return caps.oneClickReason || t('reader.unsupported.oneClick');
+    if (!eff.oneClick) return t('settings.reader.oneClickUnsubscribe.label');
+    if (junkBlocked) return t('remote.junkDisabled');
+    return '';
+  }
+
+  async function prepareUnsubscribe(opt: UnsubscribeOption) {
+    if (!detail || unsubBusy) return;
+    unsubError = '';
+    unsubPrepared = null;
+    if (opt.method === 'one_click') {
+      const blocked = oneClickBlockReason(opt);
+      if (blocked) {
+        unsubError = t('unsub.methodUnavailableReason', { reason: blocked });
+        return;
+      }
+    } else if (!opt.eligible) {
+      unsubError = t('unsub.methodUnavailableReason', { reason: opt.reason || t('unsub.methodUnavailable') });
+      return;
+    }
+    unsubBusy = opt.method;
+    try {
+      const res = await api.unsubscribe.prepare(detail.message.id, opt.method, opt.uriIndex);
+      if (opt.method === 'one_click') {
+        if (res.kind === 'confirmation') {
+          unsubPrepared = {
+            kind: 'confirm',
+            actionId: res.actionId,
+            targetHost: res.targetHost,
+            listId: res.listId,
+            warning: res.warning,
+            expiresAt: res.expiresAt
+          };
+        } else {
+          unsubError = t('unsub.prepareFailed', { reason: t('error.generic') });
+        }
+      } else if (opt.method === 'https') {
+        if (res.kind === 'open') {
+          unsubPrepared = { kind: 'open', url: res.url, host: res.host, warning: res.warning };
+        } else {
+          unsubError = t('unsub.prepareFailed', { reason: t('error.generic') });
+        }
+      } else if (opt.method === 'mailto') {
+        const draftId = res.kind === 'draft' ? (res as { draftId?: string; draft?: { id?: string } }).draftId || (res as { draft?: { id?: string } }).draft?.id : '';
+        if (draftId) {
+          unsubOpen = false;
+          router.navigate(`/compose?id=${encodeURIComponent(draftId)}`);
+        } else {
+          unsubError = t('unsub.prepareFailed', { reason: t('error.generic') });
+        }
+      }
+    } catch (err) {
+      const reason = localizeError(err);
+      unsubError = t('unsub.prepareFailed', { reason });
+    } finally {
+      unsubBusy = '';
+    }
+  }
+
+  async function confirmOneClick() {
+    if (!unsubPrepared || unsubPrepared.kind !== 'confirm' || unsubConfirming) return;
+    unsubError = '';
+    unsubConfirming = true;
+    try {
+      const res = await api.unsubscribe.confirm(unsubPrepared.actionId);
+      const att = res.attempt;
+      unsubOutcome = {
+        status: att.status,
+        httpStatus: att.httpStatus,
+        detail: att.detail,
+        targetHost: att.targetHost,
+        at: att.updatedAt || att.createdAt
+      };
+      unsubPrepared = null;
+      await loadUnsubAttempts();
+    } catch (err) {
+      if (err instanceof ApiError && (err.status === 410 || err.status === 404)) {
+        unsubError = t('unsub.oneClickExpired');
+        unsubPrepared = null;
+      } else {
+        unsubError = t('unsub.confirmFailed', { reason: localizeError(err) });
+      }
+    } finally {
+      unsubConfirming = false;
+    }
+  }
+
+  async function loadUnsubAttempts() {
+    if (!detail) return;
+    unsubAttemptsLoading = true;
+    try {
+      const res = await api.unsubscribe.attempts(detail.message.id);
+      unsubAttempts = res.attempts || [];
+    } catch {
+      // ignore
+    } finally {
+      unsubAttemptsLoading = false;
+    }
+  }
+
+  function openPreparedPage() {
+    if (!unsubPrepared || unsubPrepared.kind !== 'open') return;
+    if (!safeOpenExternal(unsubPrepared.url)) {
+      app.toast({ title: t('link.openBlockedTitle'), description: t('link.blockedScheme'), variant: 'warning' });
+    }
+  }
+
+  function unsubSearchSender() {
+    if (!detail) return;
+    unsubOpen = false;
+    const qs = new URLSearchParams();
+    qs.set('tab', 'local');
+    qs.set('mailboxId', detail.message.mailboxId);
+    qs.set('from', detail.message.fromAddress);
+    qs.set('ran', '1');
+    router.navigate(`/search?${qs.toString()}`);
+  }
+
+  function openMuteFromUnsub() {
+    unsubOpen = false;
+    void openMute();
+  }
+
+  // ---------------- Related mail ----------------
+  async function openRelated() {
+    if (!detail) return;
+    relatedMode = listId ? 'list' : 'sender';
+    relatedWiden = false;
+    relatedGroups = [];
+    relatedError = '';
+    relatedSelected = {};
+    relatedResult = null;
+    relatedOpen = true;
+    await runRelated();
+  }
+
+  async function runRelated() {
+    if (!detail || relatedLoading) return;
+    relatedLoading = true;
+    relatedError = '';
+    relatedResult = null;
+    try {
+      let mailboxes: { mailboxId: string; mailboxName: string }[];
+      if (relatedWiden) {
+        const list = await api.mailboxes.list();
+        mailboxes = list.map((m) => ({ mailboxId: m.id, mailboxName: m.name }));
+      } else {
+        mailboxes = [{ mailboxId: detail.message.mailboxId, mailboxName: detail.message.mailboxName || '' }];
+      }
+      if (!mailboxes.length) {
+        relatedError = t('search.noMailboxSelected');
+        return;
+      }
+      const query = relatedMode === 'list'
+        ? { text: listId }
+        : { from: detail.message.fromAddress };
+      const res = await api.search.providers({
+        query,
+        mailboxes: mailboxes.map((m) => ({ mailboxId: m.mailboxId })),
+        limit: 50
+      });
+      const groups = res.results || [];
+      for (const g of groups) {
+        if (!g.mailboxName) g.mailboxName = mailboxes.find((m) => m.mailboxId === g.mailboxId)?.mailboxName || '';
+      }
+      relatedGroups = groups;
+      relatedSelected = {};
+    } catch (err) {
+      relatedError = t('related.error', { reason: localizeError(err) });
+    } finally {
+      relatedLoading = false;
+    }
+  }
+
+  function toggleRelated(id: string, checked: boolean) {
+    relatedSelected = { ...relatedSelected, [id]: checked };
+  }
+
+  function toggleAllRelated(checked: boolean) {
+    const next: Record<string, boolean> = {};
+    if (checked) for (const item of relatedMessages) next[item.msg.id] = true;
+    relatedSelected = next;
+  }
+
+  async function archiveRelated() {
+    const ids = relatedMessages.filter((m) => relatedSelected[m.msg.id]).map((m) => m.msg.id);
+    if (!ids.length || relatedArchiving) return;
+    relatedArchiving = true;
+    relatedResult = null;
+    try {
+      const res = await api.messages.mutate({ ids, op: 'archive' });
+      const results = res.results || [];
+      let ok = 0;
+      const failed: { id: string; label: string; reason: string }[] = [];
+      const succeeded = new Set<string>();
+      for (const r of results) {
+        const row = relatedMessages.find((m) => m.msg.id === r.id)?.msg;
+        if (r.ok) {
+          ok += 1;
+          succeeded.add(r.id);
+          onchanged?.({ id: r.id, op: 'archive' });
+        } else {
+          failed.push({
+            id: r.id,
+            label: row?.subject || t('list.noSubject'),
+            reason: r.error || (r.unsupported ? t('error.unsupported') : t('error.generic'))
+          });
+        }
+      }
+      relatedResult = { ok, failed };
+      relatedGroups = relatedGroups.map((g) => ({
+        ...g,
+        messages: g.messages.filter((m) => !succeeded.has(m.id))
+      }));
+      const nextSelected = { ...relatedSelected };
+      for (const id of succeeded) delete nextSelected[id];
+      relatedSelected = nextSelected;
+      if (failed.length) app.toast({ title: t('related.archived', { ok, failed: failed.length }), variant: 'warning' });
+      else app.toast({ title: t('related.archived', { ok, failed: 0 }), variant: 'success' });
+    } catch (err) {
+      relatedError = t('related.error', { reason: localizeError(err) });
+    } finally {
+      relatedArchiving = false;
+    }
+  }
+
+  // ---------------- Mute / route ----------------
+  function muteRuleInput(): import('$lib/api').RuleInput | null {
+    if (!detail) return null;
+    const base: import('$lib/api').RuleInput = {
+      enabled: true,
+      mailboxId: detail.message.mailboxId,
+      action: 'mute'
+    };
+    if (listId) base.matchListIds = [listId];
+    else base.matchFromAddresses = [detail.message.fromAddress];
+    return base;
+  }
+
+  async function openMute() {
+    if (!detail) return;
+    muteOpen = true;
+    mutePreview = null;
+    muteError = '';
+    muteSavedRule = null;
+    muteSaving = false;
+    muteRuleCount = 0;
+    muteLoading = true;
+    const input = muteRuleInput();
+    if (!input) return;
+    try {
+      const [rulesRes, preview] = await Promise.all([
+        api.notifications.rules().catch(() => ({ rules: [] as Rule[] })),
+        api.notifications.previewRule({
+          rule: input,
+          event: {
+            mailboxId: detail.message.mailboxId,
+            from: detail.message.fromAddress,
+            listId: listId || undefined,
+            subject: detail.message.subject,
+            receivedAt: detail.message.receivedAt,
+            unread: true
+          }
+        })
+      ]);
+      muteRuleCount = rulesRes.rules?.length || 0;
+      mutePreview = preview;
+    } catch (err) {
+      muteError = t('mute.previewFailed', { reason: localizeError(err) });
+    } finally {
+      muteLoading = false;
+    }
+  }
+
+  async function runMutePreview() {
+    if (!detail || muteLoading) return;
+    muteLoading = true;
+    muteError = '';
+    const input = muteRuleInput();
+    try {
+      const preview = await api.notifications.previewRule({
+        rule: input!,
+        event: {
+          mailboxId: detail.message.mailboxId,
+          from: detail.message.fromAddress,
+          listId: listId || undefined,
+          subject: detail.message.subject,
+          receivedAt: detail.message.receivedAt,
+          unread: true
+        }
+      });
+      mutePreview = preview;
+    } catch (err) {
+      muteError = t('mute.previewFailed', { reason: localizeError(err) });
+    } finally {
+      muteLoading = false;
+    }
+  }
+
+  async function saveMuteRule() {
+    if (!detail || !mutePreview || muteSaving || muteSavedRule) return;
+    const input = muteRuleInput();
+    if (!input) return;
+    muteSaving = true;
+    muteError = '';
+    try {
+      const rule = await api.notifications.createRule(input);
+      muteSavedRule = rule;
+      app.toast({ title: t('mute.saved'), variant: 'success' });
+    } catch (err) {
+      muteError = t('mute.saveFailed', { reason: localizeError(err) });
+    } finally {
+      muteSaving = false;
+    }
+  }
+
+  async function undoMuteRule() {
+    if (!muteSavedRule || muteUndoing) return;
+    muteUndoing = true;
+    try {
+      await api.notifications.deleteRule(muteSavedRule.id);
+      muteSavedRule = null;
+      app.toast({ title: t('mute.undone'), variant: 'success' });
+    } catch (err) {
+      muteError = t('mute.undoFailed', { reason: localizeError(err) });
+    } finally {
+      muteUndoing = false;
+    }
+  }
+
+  function muteDecisionText(decision: string): string {
+    if (decision === 'mute') return t('mute.decisionMute');
+    if (decision === 'notify') return t('mute.decisionNotify');
+    return t('mute.decisionNone');
+  }
+
+  function overrideRuleText(rule: Rule | { id?: string; position?: number; action?: string } | null | undefined): string {
+    if (!rule) return '';
+    const pos = 'position' in rule && rule.position ? `#${rule.position}` : '';
+    const action = 'action' in rule && rule.action === 'mute' ? t('settings.routing.decisionMute') : ('action' in rule && rule.action === 'notify' ? t('settings.routing.decisionNotify') : '');
+    return `${pos} ${action}`.trim() || ('id' in rule && rule.id ? rule.id : '—');
+  }
+
+  // ---------------- Receipts ----------------
+  function openReceipt() {
+    if (!detail) return;
+    receiptError = '';
+    receiptResult = null;
+    receiptOpen = true;
+  }
+
+  async function decideReceipt(decision: 'send' | 'decline') {
+    if (!detail || receiptBusy) return;
+    receiptBusy = true;
+    receiptError = '';
+    try {
+      const res = await api.receipts.decide(detail.message.id, decision);
+      receiptResult = res;
+      if (decision === 'decline') {
+        app.toast({ title: t('receipt.declined'), duration: 2400 });
+        receiptOpen = false;
+        return;
+      }
+      if (res.status === 'sent') {
+        updateReceiptState(true);
+        app.toast({ title: t('receipt.sent'), variant: 'success' });
+      } else if (res.status === 'already_sent') {
+        updateReceiptState(true);
+        app.toast({ title: t('receipt.alreadySent'), variant: 'warning' });
+      }
+    } catch (err) {
+      receiptResult = { status: 'failed', detail: localizeError(err) };
+    } finally {
+      receiptBusy = false;
+    }
+  }
+
+  function updateReceiptState(alreadySent: boolean) {
+    if (!detail) return;
+    const r = detail.viewer.shortcuts.receipt;
+    detail = {
+      ...detail,
+      viewer: {
+        ...detail.viewer,
+        shortcuts: {
+          ...detail.viewer.shortcuts,
+          receipt: { ...r, alreadySent, canSend: alreadySent ? false : r.canSend }
+        }
+      }
+    };
+  }
+
+  function receiptStatusText(status: string): string {
+    switch (status) {
+      case 'sent': return t('receipt.sent');
+      case 'declined': return t('receipt.declined');
+      case 'already_sent': return t('receipt.alreadySent');
+      case 'suppressed': return t('receipt.suppressed', { reason: receiptResult?.detail || '' });
+      case 'failed': return t('receipt.failed', { reason: receiptResult?.detail || t('error.generic') });
+      case 'unknown': return t('receipt.unknown');
+      default: return status;
+    }
+  }
+
+  // ---------------- More menu ----------------
+  const moreItems = $derived.by<MenuItem[]>(() => {
+    if (!detail) return [];
+    const items: MenuItem[] = [];
+    if (senderActionsVisible) {
+      items.push({
+        label: t('related.title'),
+        icon: Search,
+        disabled: !caps.search,
+        hint: !caps.search ? t('reader.unsupported.related') : t('related.byList'),
+        onSelect: () => { void openRelated(); }
+      });
+      items.push({
+        label: t('mute.action'),
+        icon: BellOff,
+        hint: t('mute.targetList', { value: detail?.message.listId || detail?.message.fromAddress || '—' }),
+        onSelect: () => { void openMute(); }
+      });
+      items.push({ label: '', separatorBefore: true });
+    }
+    items.push({ label: t('reader.inspectHeaders'), icon: Code2, onSelect: () => { headersOpen = true; } });
+    items.push({
+      label: t('reader.copySender'),
+      icon: Copy,
+      disabled: !fromAddress,
+      hint: !fromAddress ? t('reader.senderUnavailable') : detail.message.fromAddress,
+      onSelect: () => { void copyLabeled(fromAddress, t('reader.copySender')); }
+    });
+    items.push({
+      label: t('reader.copyMessageId'),
+      icon: Copy,
+      disabled: !messageIdHeader,
+      hint: !messageIdHeader ? t('reader.messageIdUnavailable') : messageIdHeader,
+      onSelect: () => { void copyLabeled(messageIdHeader, t('reader.copyMessageId')); }
+    });
+    items.push({
+      label: t('reader.downloadEml'),
+      icon: Download,
+      disabled: !canDownloadEml || actionBusy === 'eml',
+      hint: !canDownloadEml ? t('reader.unsupported.raw') : '',
+      onSelect: () => { void downloadEml(); }
+    });
+    if (receipt && receipt.requested && eff.receiptPolicy === 'ask' && !junkBlocked) {
+      items.push({
+        label: t('receipt.action'),
+        icon: Receipt,
+        disabled: receipt.alreadySent || !receipt.canSend || !caps.readReceipts,
+        hint: receipt.alreadySent
+          ? t('receipt.alreadySent')
+          : !caps.readReceipts
+            ? t('receipt.unavailable')
+            : !receipt.canSend
+              ? t('receipt.suppressed', { reason: receipt.suppressedReason || t('receipt.policyNever') })
+              : '',
+        onSelect: () => openReceipt()
+      });
+    }
+    return items;
+  });
+
+  const inspectText = $derived.by(() => {
+    if (!detail) return '';
+    return detail.viewer.headers.map((h) => `${h.name}: ${h.value}`).join('\n');
+  });
+
+  // ---------------- Iframe rendering ----------------
+  function buildFrameDoc(raw: string, mode: Mode): string {
+    if (!raw) return '';
+    const isSimplified = mode === 'simplified';
+    const config: Parameters<typeof DOMPurify.sanitize>[1] = {
+      ALLOWED_TAGS: [
+        'a', 'b', 'strong', 'i', 'em', 'u', 's', 'strike', 'del', 'ins', 'sub', 'sup', 'small', 'big',
+        'p', 'div', 'span', 'br', 'hr', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'ul', 'ol', 'li', 'dl', 'dt', 'dd',
+        'blockquote', 'pre', 'code', 'table', 'thead', 'tbody', 'tfoot', 'tr', 'th', 'td', 'caption', 'colgroup', 'col',
+        'img', 'figure', 'figcaption', 'center', 'font'
+      ],
+      ALLOWED_ATTR: [
+        'style', 'class', 'title', 'dir', 'lang', 'align', 'valign', 'width', 'height', 'colspan', 'rowspan',
+        'cellpadding', 'cellspacing', 'border', 'bgcolor', 'color', 'face', 'size', 'alt', 'src', 'data-mail-image-id',
+        'data-mail-link-id'
+      ],
+      ALLOW_DATA_ATTR: true,
+      FORBID_TAGS: ['script', 'style', 'iframe', 'frame', 'frameset', 'object', 'embed', 'form', 'input', 'button', 'select', 'option', 'textarea', 'link', 'meta', 'base', 'svg', 'math', 'video', 'audio', 'source', 'canvas', 'template', 'noscript'],
+      FORBID_ATTR: ['srcset', 'sizes', 'poster', 'background', 'onerror', 'onload', 'onclick', 'srcdoc', 'formaction', 'ping']
+    };
+    if (isSimplified) {
+      config.FORBID_TAGS = [...(config.FORBID_TAGS as string[]), 'img', 'font', 'center'];
+      config.FORBID_ATTR = [...(config.FORBID_ATTR as string[]), 'style', 'class', 'bgcolor', 'background', 'width', 'height'];
+    }
+    const clean = DOMPurify.sanitize(raw, config) as string;
+    const dark = app.isDark;
+    const fg = dark ? '#e8e8e8' : '#1a1a1a';
+    const muted = dark ? '#a3a3a3' : '#6b6b6b';
+    const border = dark ? '#3a3a3a' : '#d8d8d8';
+    const box = dark ? '#242424' : '#f3f3f3';
+    const link = dark ? '#c7c7c7' : '#1a1a1a';
+    const quote = dark ? '#8d8d8d' : '#5b5b5b';
+    const csp = "default-src 'none'; img-src data: blob:; style-src 'unsafe-inline'; font-src 'none'; media-src 'none'; frame-src 'none'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
+    return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${csp}"><meta name="referrer" content="no-referrer"><meta name="viewport" content="width=device-width, initial-scale=1"><style>
+html,body{margin:0;padding:0;background:transparent;}
+body{font-family:ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,"Noto Sans SC",sans-serif;font-size:14px;line-height:1.6;color:${fg};overflow-wrap:anywhere;word-break:break-word;padding:2px 2px 10px;}
+p{margin:0 0 .75em;}
+a[data-mail-link-id]{color:${link};text-decoration:underline;text-underline-offset:2px;cursor:pointer;}
+a[data-mail-link-id]:focus-visible{outline:2px solid ${link};outline-offset:2px;}
+a[data-unsubscribe-highlight="true"]{outline:2px solid #2563eb !important;outline-offset:2px;border-radius:2px;}
+blockquote{margin:.6em 0;padding-left:.8em;border-left:2px solid ${border};color:${quote};}
+ul,ol{margin:.5em 0;padding-left:1.5em;}
+table{border-collapse:collapse;max-width:100%;}
+th,td{border:1px solid ${border};padding:5px 7px;text-align:left;vertical-align:top;}
+th{background:${box};font-weight:600;}
+img{max-width:100%;height:auto;}
+img[data-mail-image-id]{display:inline-block;min-width:96px;min-height:36px;box-sizing:border-box;border:1px dashed ${border};border-radius:4px;background:${box};color:${muted};font-size:12px;line-height:1.4;padding:6px 8px;vertical-align:middle;}
+img[data-mail-image-id][src]{min-width:0;min-height:0;border:0;background:transparent;padding:0;}
+img[data-load-failed="true"]{border-style:dashed;border-color:#b45309;}
+pre{white-space:pre-wrap;background:${box};padding:8px;border-radius:6px;font-family:ui-monospace,monospace;font-size:12.5px;}
+h1,h2,h3{line-height:1.25;margin:.8em 0 .4em;}
+h1{font-size:1.35em;}h2{font-size:1.2em;}h3{font-size:1.05em;}
+hr{border:0;border-top:1px solid ${border};margin:1em 0;}
+</style></head><body>${clean}</body></html>`;
+  }
+
+  const activeHtml = $derived.by(() => {
+    if (!detail) return '';
+    if (contentMode === 'html') return detail.viewer.html || '';
+    if (contentMode === 'simplified') return detail.viewer.simplifiedHtml || '';
+    return '';
+  });
+  const frameDoc = $derived(contentMode === 'text' || !detail ? '' : buildFrameDoc(activeHtml, contentMode));
+
+  function resizeFrame() {
+    const doc = frame?.contentDocument;
+    if (!doc) return;
+    const h = Math.max(
+      doc.body?.scrollHeight || 0,
+      doc.documentElement?.scrollHeight || 0,
+      160
+    );
+    frameHeight = Math.min(Math.max(h + 6, 160), 30000);
+  }
+
+  async function fetchRemoteImage(rawUrl: string): Promise<string> {
+    if (!/^https:\/\//i.test(rawUrl)) throw new Error('https_required');
+    const res = await fetch(rawUrl, {
+      credentials: 'omit',
+      referrerPolicy: 'no-referrer',
+      redirect: 'error',
+      mode: 'cors'
+    });
+    if (!res.ok) throw new Error(`http_${res.status}`);
+    const ct = (res.headers.get('content-type') || '').split(';')[0].trim().toLowerCase().replace('image/jpg', 'image/jpeg');
+    if (!['image/png', 'image/jpeg', 'image/gif', 'image/webp'].includes(ct)) {
+      throw new Error('content_type');
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    frameBlobUrls.push(url);
+    return url;
+  }
+
+  async function onFrameLoad() {
+    const iframe = frame;
+    const doc = iframe?.contentDocument;
+    if (!iframe || !doc) return;
+    revokeFrameBlobs();
+    bodyObserver = null;
+
+    // Secure link navigation: anchors carry only opaque ids, never hrefs.
+    const anchors = Array.from(doc.querySelectorAll('a[data-mail-link-id]')) as HTMLAnchorElement[];
+    for (const a of anchors) {
+      a.setAttribute('role', 'link');
+      a.setAttribute('tabindex', '0');
+      a.setAttribute('rel', 'noopener noreferrer');
+    }
+    const findLink = (target: EventTarget | null): import('$lib/api').ViewerLink | null => {
+      if (!(target instanceof Element)) return null;
+      const a = target.closest('a[data-mail-link-id]');
+      if (!a) return null;
+      const id = a.getAttribute('data-mail-link-id') || '';
+      return detail?.viewer.links.find((l) => String(l.id) === id) || null;
+    };
+    doc.onmouseover = (ev) => {
+      const link = findLink(ev.target);
+      if (link) showHovered(link);
+    };
+    doc.onmouseout = (ev) => {
+      if (findLink(ev.target)) clearHoveredSoon();
+    };
+    doc.addEventListener('focusin', (ev: Event) => {
+      const link = findLink(ev.target);
+      if (link) showHovered(link);
+    });
+    doc.addEventListener('focusout', (ev: Event) => {
+      if (findLink(ev.target)) clearHoveredSoon();
+    });
+    doc.onclick = (ev) => {
+      const link = findLink(ev.target);
+      if (!link) return;
+      ev.preventDefault();
+      requestOpenLink(link);
+    };
+    doc.onkeydown = (ev) => {
+      if (ev.key !== 'Enter' && ev.key !== ' ') return;
+      const link = findLink(ev.target);
+      if (!link) return;
+      ev.preventDefault();
+      requestOpenLink(link);
+    };
+    (iframe as unknown as { _touchHandler?: (ev: TouchEvent) => void })._touchHandler = (ev: TouchEvent) => {
+      const link = findLink(ev.target);
+      if (link) showHovered(link);
+    };
+    doc.addEventListener('touchstart', (iframe as unknown as { _touchHandler?: (ev: TouchEvent) => void })._touchHandler as EventListener, { passive: true });
+
+    if (contentMode === 'html' && detail) {
+      const images = detail.viewer.remote.images || [];
+      const imgEls = Array.from(doc.querySelectorAll('img[data-mail-image-id]')) as HTMLImageElement[];
+      for (const img of imgEls) {
+        img.removeAttribute('src');
+        const imageId = img.getAttribute('data-mail-image-id') || '';
+        const remote = images.find((x) => String(x.id) === imageId);
+        if (!remote || remote.blocked || !remote.url) {
+          img.setAttribute('data-blocked', 'true');
+          continue;
+        }
+        const loadingId = imageId;
+        void (async () => {
+          try {
+            const blobUrl = await fetchRemoteImage(remote.url!);
+            if (frame !== iframe || !iframe.isConnected) {
+              try { URL.revokeObjectURL(blobUrl); } catch { /* ignore */ }
+              return;
+            }
+            const current = doc.querySelector(`img[data-mail-image-id="${CSS.escape(loadingId)}"]`) as HTMLImageElement | null;
+            if (current) {
+              current.src = blobUrl;
+              current.removeAttribute('data-blocked');
+            }
+            resizeFrame();
+          } catch {
+            const current = doc.querySelector(`img[data-mail-image-id="${CSS.escape(loadingId)}"]`) as HTMLImageElement | null;
+            if (current) {
+              current.removeAttribute('src');
+              current.setAttribute('data-load-failed', 'true');
+              current.setAttribute('data-blocked', 'true');
+            }
+            resizeFrame();
+          }
+        })();
+      }
+    }
+
+    resizeFrame();
+    if (typeof ResizeObserver !== 'undefined' && doc.body) {
+      bodyObserver = new ResizeObserver(() => resizeFrame());
+      try { bodyObserver.observe(doc.body); } catch { /* ignore */ }
+    }
+    if (unsubOpen) highlightUnsubscribeHints();
+    setTimeout(resizeFrame, 60);
+  }
+
+  // Keep frame height adjusted on viewport changes.
+  $effect(() => {
+    const onResize = () => resizeFrame();
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  });
+
+  // When mode changes, clean blob URLs after frame reloads.
+  $effect(() => {
+    const _mode = contentMode;
+    const _doc = frameDoc;
+    hoveredLink = null;
+    if (hoverTimer) clearTimeout(hoverTimer);
+    void _mode;
+    void _doc;
+  });
+
+  function openRelatedMessage(id: string) {
+    relatedOpen = false;
+    onchanged?.({ id, op: 'open' });
+  }
+</script>
+
+<div class="flex h-full min-h-0 flex-col bg-background">
+  {#if loading}
+    <div class="flex flex-col gap-3 p-4" aria-label={t('reader.loading')}>
+      <div class="flex items-center gap-2 text-xs text-muted-foreground"><LoaderCircle class="size-3.5 animate-spin" aria-hidden="true" /> {t('reader.loading')}</div>
+      <Skeleton className="h-5 w-2/3" />
+      <Skeleton className="h-4 w-1/3" />
+      <Skeleton className="h-24 w-full" />
+      <Skeleton className="h-4 w-5/6" />
+      <Skeleton className="h-4 w-4/6" />
+    </div>
+  {:else if loadError}
+    <div class="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
+      <div class="flex size-10 items-center justify-center rounded-full bg-destructive/10 text-destructive"><CircleAlert class="size-5" aria-hidden="true" /></div>
+      <div>
+        <p class="text-sm font-semibold">{t('reader.loadError')}</p>
+        <p class="mt-1 text-xs text-muted-foreground">{loadError}</p>
+      </div>
+      <div class="flex gap-2">
+        {#if showBack}<Button variant="outline" onclick={() => onback?.()}><ArrowLeft class="size-4" aria-hidden="true" /> {t('reader.back')}</Button>{/if}
+        <Button variant="secondary" onclick={() => { if (messageId) void loadDetail(messageId); }}>{t('reader.retry')}</Button>
+      </div>
+    </div>
+  {:else if !detail}
+    <div class="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
+      <div class="flex size-12 items-center justify-center rounded-full bg-muted"><MailOpen class="size-6 text-muted-foreground" aria-hidden="true" /></div>
+      <div>
+        <p class="text-sm font-semibold">{t('reader.noSelectionTitle')}</p>
+        <p class="mt-1 max-w-xs text-xs leading-relaxed text-muted-foreground">{t('reader.noSelectionBody')}</p>
+      </div>
+    </div>
+  {:else}
+    <!-- Header -->
+    <div class="shrink-0 border-b border-border bg-background">
+      <div class="flex flex-wrap items-center gap-x-2 gap-y-1 px-3 pt-2.5 pb-1.5">
+        {#if showBack}
+          <Button variant="ghost" size="sm" className="-ml-1 shrink-0" onclick={() => onback?.()} aria-label={t('reader.back')}>
+            <ArrowLeft class="size-4" aria-hidden="true" /> <span class="hidden sm:inline">{t('reader.back')}</span>
+          </Button>
+        {/if}
+        <div class="flex size-7 shrink-0 items-center justify-center rounded-full bg-muted text-[11px] font-semibold text-muted-foreground" aria-hidden="true">
+          {(detail.message.fromName || detail.message.fromAddress || '?').slice(0, 1).toUpperCase()}
+        </div>
+        <div class="min-w-0 flex-1">
+          <div class="flex min-w-0 flex-wrap items-baseline gap-x-2">
+            <span class="truncate text-[13px] font-semibold">{detail.message.fromName || detail.message.fromAddress}</span>
+            <span class="truncate text-xs text-muted-foreground">&lt;{detail.message.fromAddress}&gt;</span>
+          </div>
+        </div>
+        <Badge variant="outline" className="max-w-[15rem] shrink-0 truncate" title={mailboxLabel}>
+          <Mail class="size-3 shrink-0" aria-hidden="true" /> <span class="truncate">{t('reader.sourceMailbox', { mailbox: detail.message.mailboxName || detail.message.mailboxEmail || '' })}</span>
+        </Badge>
+        <span class="shrink-0 text-[11px] tabular-nums text-muted-foreground">{displayDate}</span>
+        <DropdownMenu items={moreItems} triggerLabel={t('reader.moreActions')} triggerTitle={t('reader.moreActions')} triggerClass="icon-btn icon-btn-sm">
+          {#snippet trigger()}<MoreHorizontal class="size-4" aria-hidden="true" />{/snippet}
+        </DropdownMenu>
+      </div>
+
+      <!-- Narrow-screen receiving mailbox line, before external actions -->
+      {#if mailboxLabel}
+        <div class="px-3 pb-1 text-[11px] text-muted-foreground md:hidden">
+          {t('reader.mailboxBeforeActions', { mailbox: detail.message.mailboxName || '', email: detail.message.mailboxEmail || '' })}
+        </div>
+      {/if}
+
+      <!-- Sender chips: Labeled Unsubscribe, code copy, receipt -->
+      {#if unsubVisible || codeAvailable || receiptButtonVisible || replyToDiffers}
+        <div class="flex flex-wrap items-center gap-1.5 px-3 pb-1.5">
+          {#if unsubVisible}
+            <Button variant="outline" size="sm" onclick={openUnsubscribe}>
+              <BellOff class="size-3.5" aria-hidden="true" /> {t('unsub.button')}
+            </Button>
+          {/if}
+          {#if codeAvailable && detail.viewer.shortcuts.copyCode.code}
+            <span class="inline-flex items-center gap-1 rounded-md border border-border bg-muted/50 py-0.5 pl-2 pr-0.5 text-xs">
+              <span class="text-muted-foreground">{t('code.detected')}:</span>
+              <code class="font-mono font-semibold tracking-wide">{detail.viewer.shortcuts.copyCode.code}</code>
+              <IconButton label={t('code.copyAria', { code: detail.viewer.shortcuts.copyCode.code })} size="sm" onclick={copyCode}>
+                <Copy class="size-3.5" aria-hidden="true" />
+              </IconButton>
+            </span>
+          {/if}
+          {#if receiptButtonVisible}
+            <Button variant="outline" size="sm" onclick={openReceipt}>
+              <Receipt class="size-3.5" aria-hidden="true" /> {t('receipt.action')}
+            </Button>
+          {/if}
+          {#if replyToDiffers && detail.message.replyTo}
+            <Badge variant="warning" className="h-auto whitespace-normal py-1 text-left">
+              <Info class="size-3 shrink-0" aria-hidden="true" /> {t('reader.replyToNotice', { address: detail.message.replyTo })}
+            </Badge>
+          {/if}
+        </div>
+      {/if}
+
+      <!-- Subject -->
+      <div class="px-3 pb-2">
+        <h2 class="text-[15px] font-semibold leading-snug tracking-tight">{detail.message.subject || t('list.noSubject')}</h2>
+        <div class="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
+          <span class="inline-flex min-w-0 items-center gap-1"><span class="shrink-0 text-foreground/70">{t('reader.to')}:</span><span class="truncate">{(detail.message.to || []).map((a) => a.name ? `${a.name} <${a.email}>` : a.email).join(', ') || '—'}</span></span>
+          {#if detail.message.cc?.length}
+            <span class="inline-flex min-w-0 items-center gap-1"><span class="shrink-0 text-foreground/70">{t('reader.cc')}:</span><span class="truncate">{detail.message.cc.map((a) => a.email).join(', ')}</span></span>
+          {/if}
+          <span class="hidden sm:inline">{t('reader.mailbox')}: {detail.message.mailboxName} ({detail.message.mailboxEmail})</span>
+        </div>
+      </div>
+
+      <!-- Action bar -->
+      <div class="flex flex-wrap items-center gap-0.5 border-t border-border px-2 py-1">
+        <IconButton label={t('reader.reply')} size="sm" disabled={Boolean(draftBusy)} onclick={() => startDraft('reply')}>
+          <Reply class="size-4" aria-hidden="true" />
+        </IconButton>
+        <IconButton label={t('reader.replyAll')} size="sm" disabled={Boolean(draftBusy)} onclick={() => startDraft('reply_all')}>
+          <ReplyAll class="size-4" aria-hidden="true" />
+        </IconButton>
+        <IconButton label={t('reader.forward')} size="sm" disabled={Boolean(draftBusy)} onclick={() => startDraft('forward')}>
+          <Forward class="size-4" aria-hidden="true" />
+        </IconButton>
+        <span class="mx-0.5 h-4 w-px bg-border" aria-hidden="true"></span>
+        <IconButton
+          label={detail.message.unread
+            ? actionLabel('reader.markRead', caps.flags, 'reader.unsupported.flags')
+            : actionLabel('reader.markUnread', caps.flags, 'reader.unsupported.flags')}
+          size="sm"
+          disabled={!caps.flags || Boolean(actionBusy)}
+          onclick={() => mutateOne(detail?.message.unread ? 'read' : 'unread')}
+        >
+          {#if detail.message.unread}<MailOpen class="size-4" aria-hidden="true" />{:else}<Mail class="size-4" aria-hidden="true" />{/if}
+        </IconButton>
+        <IconButton
+          label={detail.message.flagged
+            ? actionLabel('reader.unflag', caps.flags, 'reader.unsupported.flags')
+            : actionLabel('reader.flag', caps.flags, 'reader.unsupported.flags')}
+          size="sm"
+          disabled={!caps.flags || Boolean(actionBusy)}
+          active={detail?.message.flagged}
+          onclick={() => mutateOne(detail?.message.flagged ? 'unflag' : 'flag')}
+        >
+          {#if detail.message.flagged}<Star class="size-4 fill-current" aria-hidden="true" />{:else}<StarOff class="size-4" aria-hidden="true" />{/if}
+        </IconButton>
+        <span class="mx-0.5 h-4 w-px bg-border" aria-hidden="true"></span>
+        <IconButton
+          label={actionLabel('reader.archive', caps.archive, 'reader.unsupported.archive')}
+          size="sm"
+          disabled={!caps.archive || Boolean(actionBusy)}
+          onclick={() => mutateOne('archive')}
+        >
+          <Archive class="size-4" aria-hidden="true" />
+        </IconButton>
+        <IconButton
+          label={actionLabel('reader.moveTo', caps.move || caps.labels, caps.move ? 'reader.unsupported.labels' : 'reader.unsupported.move')}
+          size="sm"
+          disabled={!(caps.move || caps.labels) || Boolean(actionBusy)}
+          onclick={openMoveDialog}
+        >
+          <FolderInput class="size-4" aria-hidden="true" />
+        </IconButton>
+        <IconButton
+          label={actionLabel('reader.trash', caps.trash, 'reader.unsupported.trash')}
+          size="sm"
+          disabled={!caps.trash || Boolean(actionBusy)}
+          onclick={() => { trashConfirm = true; }}
+        >
+          <Trash2 class="size-4" aria-hidden="true" />
+        </IconButton>
+        <div class="ml-auto flex min-w-0 items-center">
+          <Tabs bind:value={contentMode} items={modeItems} ariaLabel={t('reader.modeAria')} listClassName="bg-muted/60" />
+        </div>
+      </div>
+    </div>
+
+    <!-- Scrollable message content -->
+    <ScrollArea className="min-h-0 flex-1" bind:viewport={contentViewport}>
+      <div class="relative mx-auto flex w-full max-w-4xl flex-col gap-2 px-3 py-3 md:px-4">
+        {#if detail.message.junk || detail.message.phishing || detail.viewer.remoteContentDisabledReason}
+          <div class="banner banner-warning" role="status">
+            <ShieldAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+            <div class="min-w-0">
+              <p class="font-semibold">{t('reader.junkNoticeTitle')}</p>
+              <p class="mt-0.5">{detail.message.phishing ? t('reader.junkNoticeBodyPhishing') : t('reader.junkNoticeBody')}</p>
+              {#if detail.viewer.remoteContentDisabledReason}
+                <p class="mt-0.5 opacity-90">{reasonText(detail.viewer.remoteContentDisabledReason)}</p>
+              {/if}
+            </div>
+          </div>
+        {:else if remoteHasBlocked && contentMode !== 'html'}
+          <div class="banner" role="status">
+            <ImageOff class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+            <div class="min-w-0 flex-1">
+              <p class="font-medium">{t('remote.blockedTitle')} · {t('remote.blockedSites', { sites: remoteBlockedSites.length, resources: remoteBlockedSites.reduce((n, s) => n + s.count, 0) })}</p>
+              <p class="mt-0.5 text-muted-foreground">{t('remote.readOnlyMode')}</p>
+            </div>
+          </div>
+        {:else if remoteHasBlocked && contentMode === 'html'}
+          <div class="rounded-lg border border-border bg-muted/45 p-2.5" role="status" aria-label={t('remote.blockedTitle')}>
+            <div class="flex flex-wrap items-start gap-2">
+              <ImageOff class="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+              <div class="min-w-0 flex-1">
+                <p class="text-xs font-semibold">{t('remote.blockedTitle')} <span class="font-normal text-muted-foreground">· {t('remote.blockedSites', { sites: remoteBlockedSites.length, resources: remoteBlockedSites.reduce((n, s) => n + s.count, 0) })}</span></p>
+                <p class="mt-0.5 text-[11px] leading-relaxed text-muted-foreground">{t('remote.noticeWarning')}</p>
+              </div>
+              <div class="flex flex-wrap items-center gap-1.5">
+                {#if eligibleSites.length > 0}
+                  <Button variant="secondary" size="sm" disabled={Boolean(actionBusy)} onclick={loadAllEligible}>
+                    {actionBusy === 'all-sites' ? t('remote.loading') : t('remote.loadAllEligible')}
+                  </Button>
+                {/if}
+                <Button variant="ghost" size="sm" onclick={() => router.navigate('/settings/privacy')}>
+                  <ShieldCheck class="size-3.5" aria-hidden="true" /> {t('remote.manageExceptions')}
+                </Button>
+              </div>
+            </div>
+            {#if remoteBlockedSites.length > 0}
+              <ul class="mt-2 flex flex-col gap-1.5">
+                {#each remoteBlockedSites as site (site.origin)}
+                  <li class="rounded-md border border-border bg-background/80 px-2.5 py-2">
+                    <div class="flex flex-wrap items-start gap-x-2 gap-y-1">
+                      <div class="min-w-0 flex-1">
+                        <div class="flex flex-wrap items-center gap-1.5">
+                          <span class="truncate font-mono text-xs font-medium">{site.host}</span>
+                          <Badge variant="outline">{t('remote.siteCount', { count: site.count })}</Badge>
+                          <Badge variant={site.oneTimeGranted || site.decision === 'allow' ? 'success' : 'muted'}>
+                            {siteDecisionText(site)}
+                          </Badge>
+                          <Badge variant={site.eligible ? 'outline' : 'warning'}>{site.eligible ? t('remote.siteEligible') : t('remote.siteIneligible')}</Badge>
+                        </div>
+                        {#if site.reasons?.length}
+                          <p class="mt-1 break-words text-[11px] leading-snug text-muted-foreground">
+                            {t('remote.siteReason', { reason: site.reasons.map(reasonText).join(' · ') })}
+                          </p>
+                        {/if}
+                      </div>
+                      <div class="flex flex-wrap items-center gap-1">
+                        {#if contentMode === 'html' && !junkBlocked}
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            disabled={!site.eligible || Boolean(actionBusy) || site.oneTimeGranted}
+                            title={!site.eligible ? t('remote.siteReason', { reason: (site.reasons || []).map(reasonText).join(' · ') || t('remote.reasonIneligible') }) : ''}
+                            onclick={() => loadOnce(site.origin)}
+                          >
+                            {actionBusy === `site:${site.origin}` ? t('remote.loading') : site.oneTimeGranted ? t('remote.siteOneTime') : t('remote.loadOnce')}
+                          </Button>
+                          <Button variant="ghost" size="sm" onclick={() => openRuleDialog('allow', 'resource_origin', site.origin)}>{t('remote.alwaysAllow')}</Button>
+                          <Button variant="ghost" size="sm" onclick={() => openRuleDialog('block', 'resource_origin', site.origin)}>{t('remote.alwaysBlock')}</Button>
+                        {/if}
+                      </div>
+                    </div>
+                  </li>
+                {/each}
+              </ul>
+            {/if}
+            {#if detail.viewer.remote.authEvidence}
+              <p class="mt-1.5 text-[11px] text-muted-foreground">{t('remote.siteReason', { reason: reasonText(detail.viewer.remote.authEvidence) })}</p>
+            {/if}
+          </div>
+        {/if}
+
+        {#if contentMode === 'text'}
+          <pre class="mail-prose whitespace-pre-wrap break-words font-sans text-[13px] leading-relaxed">{detail.viewer.plainText || ''}</pre>
+        {:else if frameDoc}
+          <iframe
+            bind:this={frame}
+            class="reader-frame"
+            title={t('reader.contentFrameLabel')}
+            sandbox="allow-same-origin"
+            referrerpolicy="no-referrer"
+            srcdoc={frameDoc}
+            onload={onFrameLoad}
+            style={`height:${frameHeight}px`}
+          ></iframe>
+        {/if}
+
+        {#if detail.viewer.attachments.filter((a) => !a.inline).length > 0}
+          <div class="mt-1 rounded-lg border border-border bg-muted/30 p-2.5">
+            <p class="mb-1.5 flex items-center gap-1.5 text-xs font-semibold"><Paperclip class="size-3.5" aria-hidden="true" /> {t('reader.attachmentsTitle')} <span class="font-normal text-muted-foreground">· {t('reader.attachmentsCount', { count: detail.viewer.attachments.filter((a) => !a.inline).length })}</span></p>
+            <ul class="flex flex-wrap gap-1.5">
+              {#each detail.viewer.attachments.filter((a) => !a.inline) as att (att.partId)}
+                <li>
+                  <button
+                    type="button"
+                    class="inline-flex max-w-full items-center gap-1.5 rounded-md border border-border bg-background px-2 py-1 text-xs hover:bg-accent disabled:opacity-50"
+                    disabled={attachmentBusy === att.partId}
+                    aria-label={t('reader.downloadAttachment', { name: att.filename })}
+                    onclick={() => downloadAttachment(att.partId, att.filename)}
+                  >
+                    <Paperclip class="size-3.5 shrink-0" aria-hidden="true" />
+                    <span class="truncate">{att.filename}</span>
+                    <span class="shrink-0 text-[10px] text-muted-foreground">{formatBytes(att.size)}</span>
+                    {#if attachmentBusy === att.partId}
+                      <LoaderCircle class="size-3.5 animate-spin" aria-hidden="true" />
+                    {:else}
+                      <Download class="size-3.5 shrink-0" aria-hidden="true" />
+                    {/if}
+                  </button>
+                </li>
+              {/each}
+            </ul>
+          </div>
+        {/if}
+      </div>
+    </ScrollArea>
+
+    <!-- Link destination hover/focus status bar -->
+    {#if hoveredLink}
+      <div class="pointer-events-none absolute inset-x-0 bottom-0 z-10 px-2 pb-2">
+        <div class="mx-auto flex max-w-2xl flex-wrap items-center gap-x-2 gap-y-1 rounded-md border border-border bg-popover/95 px-2.5 py-1.5 text-[11px] text-popover-foreground shadow-[var(--shadow-pop)] backdrop-blur">
+          <Link2 class="size-3.5 shrink-0" aria-hidden="true" />
+          <span class="min-w-0 truncate">{t('link.destinationHost', { host: hoveredLink.displayHost || hoveredLink.actualHost })}</span>
+          {#if hoveredLink.hostMismatch}<Badge variant="warning">{t('link.mismatchBadge')}</Badge>{/if}
+          {#if hoveredLink.numericHost}<Badge variant="warning">{t('link.numericBadge')}</Badge>{/if}
+          {#if hoveredLink.suspicious}<Badge variant="destructive">{t('link.suspiciousBadge')}</Badge>{/if}
+        </div>
+      </div>
+    {/if}
+  {/if}
+</div>
+
+<!-- Move / label dialog -->
+<Dialog bind:open={moveOpen} title={t('reader.moveToTitle')} description={t('reader.moveToHint')} size="sm">
+  {#if moveLoading}
+    <div class="flex items-center gap-2 text-xs text-muted-foreground"><LoaderCircle class="size-3.5 animate-spin" aria-hidden="true" /> {t('common.loading')}</div>
+  {:else if moveError}
+    <div class="banner banner-destructive">{moveError}</div>
+  {:else if moveFolders.length === 0}
+    <p class="text-xs text-muted-foreground">{t('reader.noDestinationFolders')}</p>
+  {:else}
+    <div class="flex flex-col gap-3">
+      {#if caps.move}
+        <div>
+          <p class="mb-1 text-xs font-semibold">{t('reader.moveTo')}</p>
+          <div class="grid max-h-56 gap-1 overflow-y-auto">
+            {#each moveFolders as f (f.id)}
+              <button type="button" class="flex items-center justify-between gap-2 rounded-md border border-border px-2.5 py-1.5 text-left text-xs hover:bg-accent disabled:opacity-50" disabled={Boolean(moveBusy)} onclick={() => doMove('move', f.id)}>
+                <span class="truncate">{folderLabel(f)}</span>
+                {#if moveBusy === f.id}<LoaderCircle class="size-3.5 animate-spin" aria-hidden="true" />{:else}<FolderInput class="size-3.5 text-muted-foreground" aria-hidden="true" />{/if}
+              </button>
+            {/each}
+          </div>
+        </div>
+      {/if}
+      {#if caps.labels}
+        <div>
+          <p class="mb-1 text-xs font-semibold">{t('reader.addLabel')}</p>
+          <div class="grid max-h-48 gap-1 overflow-y-auto">
+            {#each moveFolders as f (f.id)}
+              <button type="button" class="flex items-center justify-between gap-2 rounded-md border border-border px-2.5 py-1.5 text-left text-xs hover:bg-accent disabled:opacity-50" disabled={Boolean(moveBusy)} onclick={() => doMove('add_label', f.id)}>
+                <span class="truncate">{folderLabel(f)}</span>
+                {#if moveBusy === f.id}<LoaderCircle class="size-3.5 animate-spin" aria-hidden="true" />{:else}<Tag class="size-3.5 text-muted-foreground" aria-hidden="true" />{/if}
+              </button>
+            {/each}
+          </div>
+        </div>
+      {/if}
+      {#if !caps.move && !caps.labels}
+        <div class="banner">{t('reader.unsupportedAction', { action: t('reader.moveTo'), reason: caps.move ? t('reader.unsupported.labels') : t('reader.unsupported.move') })}</div>
+      {/if}
+    </div>
+  {/if}
+</Dialog>
+
+<!-- Trash confirm -->
+<AlertDialog bind:open={trashConfirm} title={t('reader.deleteConfirmTitle')} description={t('reader.deleteConfirmBody')} confirmLabel={t('reader.trash')} destructive pending={actionBusy === 'trash'} onConfirm={doTrash} />
+
+<!-- Inspect headers -->
+<Dialog bind:open={headersOpen} title={t('reader.headerInspectTitle')} description={t('reader.headerInspectNote')} size="lg">
+  <pre class="max-h-[55vh] overflow-auto whitespace-pre-wrap break-all rounded-md border border-border bg-muted/50 p-3 font-mono text-[11.5px] leading-relaxed">{inspectText || t('reader.messageIdUnavailable')}</pre>
+  <div class="mt-3 flex flex-wrap justify-end gap-2">
+    <Button variant="outline" onclick={() => copyLabeled(inspectText, t('reader.inspectHeaders'))}><Copy class="size-3.5" aria-hidden="true" /> {t('reader.headerCopyAll')}</Button>
+    <Button variant="secondary" onclick={() => { headersOpen = false; }}>{t('common.close')}</Button>
+  </div>
+</Dialog>
+
+<!-- Link warning -->
+<Dialog bind:open={linkDialog.open} title={t('link.warningTitle')} description={t('link.warningBody')} size="md" footer={undefined}>
+  {#if linkDialog.link}
+    <div class="flex flex-col gap-3">
+      <div class="rounded-md border border-border bg-muted/40 p-2.5 text-xs">
+        <p class="break-all font-mono">{linkDialog.link.href}</p>
+        <div class="mt-2 flex flex-wrap gap-1.5">
+          <Badge variant="outline">{t('link.displayHost', { host: linkDialog.link.displayHost })}</Badge>
+          <Badge variant="outline">{t('link.actualHost', { host: linkDialog.link.actualHost })}</Badge>
+        </div>
+      </div>
+      <ul class="flex flex-col gap-1 text-xs">
+        {#each linkDialog.reasons as reason (reason)}
+          <li class="flex items-start gap-1.5"><CircleAlert class="mt-0.5 size-3.5 shrink-0 text-warning-fg" aria-hidden="true" /><span>{reason}</span></li>
+        {/each}
+      </ul>
+      <div class="flex flex-wrap justify-end gap-2">
+        <Button variant="outline" onclick={copyLinkUrl}><Copy class="size-3.5" aria-hidden="true" /> {t('link.copyUrl')}</Button>
+        <Button variant="ghost" onclick={() => { linkDialog.open = false; }}>{t('link.cancel')}</Button>
+        <Button variant="primary" onclick={openLinkFromDialog}><ExternalLink class="size-3.5" aria-hidden="true" /> {t('link.openExternal')}</Button>
+      </div>
+    </div>
+  {/if}
+</Dialog>
+
+<!-- Remote content exception dialog -->
+<Dialog bind:open={ruleDlg.open} title={ruleDlg.decision === 'allow' ? t('remote.allowDialogTitle') : t('remote.blockDialogTitle')} description={ruleDlg.decision === 'allow' ? t('remote.allowBroadWarning') : t('remote.blockBroadWarning')} size="md">
+  {#if detail}
+    <div class="flex flex-col gap-3">
+      {#if ruleDlg.decision === 'allow'}
+        <div class="banner banner-warning"><CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span>{t('remote.allowBroadWarning')}</span></div>
+      {:else}
+        <div class="banner banner-warning"><CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span>{t('remote.blockBroadWarning')}</span></div>
+      {/if}
+      {#if ruleDlg.error}<div class="banner banner-destructive" role="alert">{ruleDlg.error}</div>{/if}
+      <FormField label={t('remote.targetLabel')} id="remote-target-type">
+        <Select value={ruleDlg.type} onValueChange={onRuleTypeChange} ariaLabel={t('remote.targetLabel')} options={[
+          { value: 'resource_origin', label: t('remote.targetOrigin', { value: detail.viewer.remote.sites[0]?.origin || '…' }) },
+          { value: 'sender', label: t('remote.targetSender', { value: fromAddress }) },
+          { value: 'sender_domain', label: t('remote.targetSenderDomain', { value: fromDomain }) }
+        ]} />
+      </FormField>
+      <FormField label={t('settings.privacy.exceptionsValue')} id="remote-rule-value" required hint={ruleDlg.type === 'resource_origin' ? t('settings.privacy.exceptionsValuePlaceholderOrigin') : ruleDlg.type === 'sender' ? t('settings.privacy.exceptionsValuePlaceholderSender') : t('settings.privacy.exceptionsValuePlaceholderDomain')}>
+        <Input id="remote-rule-value" className="font-mono" bind:value={ruleDlg.value} />
+      </FormField>
+      <FormField label={t('remote.scopeLabel')} id="remote-scope">
+        <Select
+          value={ruleDlg.scope}
+          onValueChange={(v) => { ruleDlg.scope = v as 'global' | 'mailbox'; }}
+          ariaLabel={t('remote.scopeLabel')}
+          options={[
+            { value: 'mailbox', label: t('remote.scopeMailbox', { mailbox: detail.message.mailboxName || detail.message.mailboxEmail || '' }) },
+            { value: 'global', label: t('remote.scopeGlobal') }
+          ]}
+        />
+      </FormField>
+      {#if ruleDlg.type === 'sender_domain'}
+        <label class="flex items-start gap-2.5 rounded-md border border-warning-border bg-warning-bg p-2.5 text-xs leading-relaxed text-warning-fg">
+          <Checkbox bind:checked={ruleDlg.confirmBroad} ariaLabel={t('remote.broadDomainConfirm', { domain: fromDomain })} />
+          <span>{t('remote.broadDomainConfirm', { domain: fromDomain })}</span>
+        </label>
+      {/if}
+      <div class="flex justify-end gap-2">
+        <Button variant="ghost" onclick={() => { ruleDlg.open = false; }}>{t('common.cancel')}</Button>
+        <Button variant={ruleDlg.decision === 'block' ? 'destructive' : 'primary'} loading={ruleDlg.busy} onclick={saveRule}>
+          {ruleDlg.decision === 'allow' ? t('remote.applyAllow') : t('remote.applyBlock')}
+        </Button>
+      </div>
+    </div>
+  {/if}
+</Dialog>
+
+<!-- Unsubscribe dialog -->
+<Dialog bind:open={unsubOpen} title={t('unsub.dialogTitle')} description={t('unsub.intro')} size="lg">
+  {#if detail}
+    <div class="flex flex-col gap-3">
+      {#if (dataUrl?.bodyHint || Boolean(dataUrl?.bodyHintLinkIds?.length)) && !junkBlocked}
+        <div class="banner"><Info class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span>{t('unsub.bodyHint')}</span></div>
+      {/if}
+      <dl class="grid gap-x-3 gap-y-1.5 rounded-md border border-border bg-muted/35 p-2.5 text-xs sm:grid-cols-[8.5rem_1fr]">
+        <dt class="text-muted-foreground">{t('unsub.receivingMailbox')}</dt><dd class="font-medium">{detail.message.mailboxName} &lt;{detail.message.mailboxEmail}&gt;</dd>
+        <dt class="text-muted-foreground">{t('unsub.sender')}</dt><dd class="break-all">{displayFrom}</dd>
+        <dt class="text-muted-foreground">{t('unsub.listId')}</dt><dd class="break-all font-mono">{listId || t('unsub.listIdUnknown')}</dd>
+      </dl>
+      <div class="banner banner-warning"><CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span>{t('unsub.forwardedWarning')}</span></div>
+      {#if unsubError}<div class="banner banner-destructive" role="alert">{unsubError}</div>{/if}
+      {#if unsubOutcome}
+        <div class={cn('rounded-md border p-3 text-xs', unsubOutcome.status === 'accepted' ? 'border-success-border bg-success-bg' : unsubOutcome.status === 'rejected' ? 'border-destructive/40 bg-destructive/5' : 'border-warning-border bg-warning-bg')} role="status">
+          <p class="flex items-center gap-1.5 font-semibold">
+            {#if unsubOutcome.status === 'accepted'}<CheckCircle2 class="size-4 text-success-fg" aria-hidden="true" />{:else if unsubOutcome.status === 'rejected'}<CircleAlert class="size-4 text-destructive" aria-hidden="true" />{:else}<Info class="size-4 text-warning-fg" aria-hidden="true" />{/if}
+            {unsubOutcome.status === 'accepted' ? t('unsub.oneClickAccepted') : unsubOutcome.status === 'rejected' ? t('unsub.oneClickRejected') : unsubOutcome.status === 'unknown' ? t('unsub.oneClickUnknown') : attemptStatusText(unsubOutcome.status)}
+          </p>
+          <p class="mt-1 leading-relaxed">
+            {unsubOutcome.status === 'accepted' ? t('unsub.oneClickAcceptedBody') : unsubOutcome.status === 'rejected' ? t('unsub.oneClickRejectedBody') : unsubOutcome.status === 'unknown' ? t('unsub.oneClickUnknownBody') : ''}
+          </p>
+          {#if unsubOutcome.httpStatus}<p class="mt-1 text-[11px] text-muted-foreground">HTTP {unsubOutcome.httpStatus}</p>{/if}
+        </div>
+      {:else if latestAttempt}
+        <div class="rounded-md border border-border bg-muted/35 p-2.5 text-xs" role="status">
+          <p class="font-semibold">{t('unsub.lastOutcome')}</p>
+          <p class="mt-0.5 flex flex-wrap items-center gap-1.5">
+            <Badge variant={latestAttempt.status === 'accepted' ? 'success' : latestAttempt.status === 'rejected' ? 'destructive' : 'warning'}>{attemptStatusText(latestAttempt.status)}</Badge>
+            <span class="text-muted-foreground">{methodLabel(latestAttempt.method)} · {latestAttempt.targetHost}</span>
+          </p>
+        </div>
+      {/if}
+
+      <div>
+        <p class="mb-1.5 text-xs font-semibold">{t('unsub.method')}</p>
+        {#if unsubOptions.length === 0}
+          <p class="text-xs text-muted-foreground">{t('unsub.noOptions')}</p>
+        {:else}
+          <ul class="flex flex-col gap-2">
+            {#each unsubOptions as opt, i (opt.method)}
+              {@const blocked = opt.method === 'one_click' ? oneClickBlockReason(opt) : !opt.eligible ? (opt.reason || t('unsub.methodUnavailable')) : ''}
+              {@const disabled = Boolean(blocked) || Boolean(unsubBusy) || unsubConfirming}
+              <li class="rounded-md border border-border bg-background p-2.5">
+                <div class="flex flex-wrap items-start gap-2">
+                  <div class="min-w-0 flex-1">
+                    <p class="flex flex-wrap items-center gap-1.5 text-[13px] font-medium">
+                      <span>{methodLabel(opt.method)}</span>
+                      <Badge variant={blocked ? 'warning' : 'success'}>{blocked ? t('unsub.ineligible') : t('unsub.eligible')}</Badge>
+                    </p>
+                    {#if opt.host || opt.address}
+                      <p class="mt-0.5 break-all font-mono text-[11px] text-muted-foreground">{opt.host || opt.address}</p>
+                    {/if}
+                    {#if blocked}<p class="mt-1 text-[11px] text-muted-foreground">{t('unsub.methodUnavailableReason', { reason: blocked })}</p>{/if}
+                    {#if opt.method === 'one_click'}
+                      <p class="mt-1 text-[11px] leading-relaxed text-muted-foreground">{t('unsub.oneClickWarning')}</p>
+                    {:else if opt.method === 'https'}
+                      <p class="mt-1 text-[11px] leading-relaxed text-muted-foreground">{t('unsub.openPageHint', { host: opt.host || '…' })}</p>
+                    {:else if opt.method === 'mailto'}
+                      <p class="mt-1 text-[11px] leading-relaxed text-muted-foreground">{t('unsub.prepareEmailHint')}</p>
+                    {/if}
+                  </div>
+                  <div class="flex shrink-0 items-center gap-1.5">
+                    {#if opt.method === 'one_click'}
+                      <Button variant="primary" size="sm" disabled={disabled} loading={unsubBusy === 'one_click'} onclick={() => prepareUnsubscribe(opt)}>
+                        {t('unsub.oneClickPrepare')}
+                      </Button>
+                    {:else if opt.method === 'https'}
+                      <Button variant="outline" size="sm" disabled={disabled} loading={unsubBusy === 'https'} onclick={() => prepareUnsubscribe(opt)}>
+                        <ExternalLink class="size-3.5" aria-hidden="true" /> {t('unsub.openPage')}
+                      </Button>
+                    {:else if opt.method === 'mailto'}
+                      <Button variant="outline" size="sm" disabled={disabled} loading={unsubBusy === 'mailto'} onclick={() => prepareUnsubscribe(opt)}>
+                        <FileText class="size-3.5" aria-hidden="true" /> {t('unsub.prepareEmail')}
+                      </Button>
+                    {:else}
+                      <Button variant="outline" size="sm" disabled>{t('unsub.methodUnavailable')}</Button>
+                    {/if}
+                  </div>
+                </div>
+                {#if opt.method === 'one_click' && unsubPrepared?.kind === 'confirm' && i >= 0}
+                  <!-- confirmation panel appears once below the list -->
+                {/if}
+              </li>
+            {/each}
+          </ul>
+          <p class="mt-1.5 text-[11px] text-muted-foreground">{t('unsub.advertisedOrder')} {t('unsub.listTokenNote')}</p>
+        {/if}
+      </div>
+
+      {#if unsubPrepared?.kind === 'confirm'}
+        <div class="rounded-md border border-primary/40 bg-accent p-3" role="group" aria-label={t('unsub.oneClickSubmit')}>
+          <p class="text-xs font-semibold">{t('unsub.oneClickSubmit')}</p>
+          <p class="mt-1 text-xs">{t('unsub.oneClickTarget', { host: unsubPrepared.targetHost })}</p>
+          {#if unsubPrepared.warning}<p class="mt-1 text-[11px] text-muted-foreground">{unsubPrepared.warning}</p>{/if}
+          <p class="mt-1 text-[11px] text-muted-foreground">{t('unsub.oneClickWarning')}</p>
+          <div class="mt-2 flex flex-wrap items-center gap-2">
+            <Button variant="primary" size="sm" loading={unsubConfirming} disabled={unsubConfirming} onclick={confirmOneClick}>
+              {unsubConfirming ? t('unsub.oneClickSubmitting') : t('unsub.oneClickSubmit')}
+            </Button>
+            <Button variant="ghost" size="sm" disabled={unsubConfirming} onclick={() => { unsubPrepared = null; }}>{t('common.cancel')}</Button>
+            {#if unsubPrepared.expiresAt}<span class="text-[11px] text-muted-foreground">{formatDate(unsubPrepared.expiresAt, eff.dateFormat, eff.timeZone)}</span>{/if}
+          </div>
+        </div>
+      {:else if unsubPrepared?.kind === 'open'}
+        <div class="rounded-md border border-border bg-muted/40 p-3">
+          <p class="text-xs font-semibold">{t('unsub.openPage')}</p>
+          <p class="mt-1 text-xs">{t('unsub.openPageHint', { host: unsubPrepared.host })}</p>
+          {#if unsubPrepared.warning}<p class="mt-1 text-[11px] text-warning-fg">{unsubPrepared.warning}</p>{/if}
+          <div class="mt-2 flex flex-wrap items-center gap-2">
+            <Button variant="primary" size="sm" onclick={openPreparedPage}><ExternalLink class="size-3.5" aria-hidden="true" /> {t('unsub.openExternalNow', { host: unsubPrepared.host })}</Button>
+            <Button variant="outline" size="sm" onclick={() => copyLabeled(unsubPrepared?.kind === 'open' ? unsubPrepared.url : '', t('unsub.copyLink'))}><Copy class="size-3.5" aria-hidden="true" /> {t('unsub.copyLink')}</Button>
+            <Button variant="ghost" size="sm" onclick={() => { unsubPrepared = null; }}>{t('common.cancel')}</Button>
+          </div>
+        </div>
+      {/if}
+
+      <div>
+        <p class="mb-1.5 text-xs font-semibold">{t('unsub.localAlternatives')}</p>
+        <div class="flex flex-wrap gap-1.5">
+          <Button variant="outline" size="sm" onclick={unsubSearchSender}><Search class="size-3.5" aria-hidden="true" /> {t('unsub.altSearch')}</Button>
+          <Button variant="outline" size="sm" onclick={openMuteFromUnsub}><BellOff class="size-3.5" aria-hidden="true" /> {t('unsub.altMute')}</Button>
+          <Button variant="outline" size="sm" disabled={!caps.move || junkBusy} loading={junkBusy} onclick={moveToJunk} title={!caps.move ? t('reader.unsupported.move') : ''}>
+            <Archive class="size-3.5" aria-hidden="true" /> {t('unsub.altJunk')}
+          </Button>
+        </div>
+        <p class="mt-1 text-[11px] text-muted-foreground">{t('mute.intro')}</p>
+      </div>
+
+      <div class="border-t border-border pt-2.5">
+        <p class="mb-1.5 flex items-center gap-1.5 text-xs font-semibold"><History class="size-3.5" aria-hidden="true" /> {t('unsub.attemptHistory')}</p>
+        {#if unsubAttemptsLoading}
+          <p class="flex items-center gap-1.5 text-xs text-muted-foreground"><LoaderCircle class="size-3.5 animate-spin" aria-hidden="true" /> {t('common.loading')}</p>
+        {:else if unsubAttempts.length === 0}
+          <p class="text-xs text-muted-foreground">{t('unsub.noAttempts')}</p>
+        {:else}
+          <ul class="flex flex-col gap-1">
+            {#each [...unsubAttempts].sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || '')) as att (att.id)}
+              <li class="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-md border border-border px-2 py-1.5 text-[11.5px]">
+                <Badge variant={att.status === 'accepted' ? 'success' : att.status === 'rejected' ? 'destructive' : 'warning'}>{attemptStatusText(att.status)}</Badge>
+                <span class="font-mono text-muted-foreground">{att.targetHost}</span>
+                <span class="text-muted-foreground">{t('unsub.attemptAt', { time: formatDate(att.createdAt, eff.dateFormat, eff.timeZone), method: methodLabel(att.method), host: att.targetHost })}</span>
+                {#if att.httpStatus}<span class="text-muted-foreground">HTTP {att.httpStatus}</span>{/if}
+              </li>
+            {/each}
+          </ul>
+        {/if}
+      </div>
+      <div class="flex justify-end">
+        <Button variant="secondary" onclick={closeUnsubscribe}>{t('common.close')}</Button>
+      </div>
+    </div>
+  {/if}
+</Dialog>
+
+<!-- Related mail dialog -->
+<Dialog bind:open={relatedOpen} title={t('related.title')} description={t('related.note')} size="lg">
+  {#if detail}
+    <div class="flex flex-col gap-3">
+      <div class="flex flex-col gap-2 rounded-md border border-border bg-muted/35 p-2.5 text-xs">
+        <p class="font-medium">{relatedMode === 'list' ? t('related.byList') : t('related.bySender')}</p>
+        <p class="break-all font-mono text-[11px] text-muted-foreground">{relatedMode === 'list' ? listId : fromAddress}</p>
+        {#if relatedMode === 'list'}<p class="text-[11px] text-muted-foreground">{t('related.filterLocal')}</p>{/if}
+        <label class="flex items-center gap-2">
+          <Checkbox bind:checked={relatedWiden} ariaLabel={t('related.scopeWiden')} onCheckedChange={() => { void runRelated(); }} />
+          <span>{t('related.scopeWiden')}</span>
+        </label>
+      </div>
+      {#if relatedError}<div class="banner banner-destructive" role="alert">{relatedError}</div>{/if}
+      {#if relatedResult}
+        <div class="banner" role="status">
+          <Info class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+          <div>
+            <p>{t('related.archived', { ok: relatedResult.ok, failed: relatedResult.failed.length })}</p>
+            {#if relatedResult.failed.length}
+              <ul class="mt-1 flex flex-col gap-0.5">
+                {#each relatedResult.failed as f (f.id)}<li>{t('related.failed', { reason: f.reason })} — {f.label}</li>{/each}
+              </ul>
+            {/if}
+          </div>
+        </div>
+      {/if}
+      {#if relatedLoading}
+        <div class="flex items-center gap-2 py-4 text-xs text-muted-foreground"><LoaderCircle class="size-3.5 animate-spin" aria-hidden="true" /> {t('related.searching')}</div>
+      {:else}
+        {#if relatedMessages.length > 0}
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <label class="flex items-center gap-2 text-xs">
+              <Checkbox checked={selectedRelatedCount === relatedMessages.length && relatedMessages.length > 0} indeterminate={selectedRelatedCount > 0 && selectedRelatedCount < relatedMessages.length} ariaLabel={t('related.selectHint')} onCheckedChange={toggleAllRelated} />
+              <span>{t('related.selectHint')}</span>
+            </label>
+            <Button variant="primary" size="sm" loading={relatedArchiving} disabled={selectedRelatedCount === 0} onclick={archiveRelated}>
+              <Archive class="size-3.5" aria-hidden="true" /> {t('related.archiveSelected', { count: selectedRelatedCount })}
+            </Button>
+          </div>
+        {/if}
+        {#if relatedGroups.some((g) => g.status !== 'ok')}
+          <div class="flex flex-col gap-1.5">
+            {#each relatedGroups.filter((g) => g.status !== 'ok') as g (g.mailboxId)}
+              <div class="banner banner-warning">
+                <CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+                <span><strong>{g.mailboxName || g.mailboxId}</strong> — {g.status === 'timeout' ? t('search.providerTimeout') : g.error ? t('related.error', { reason: g.error }) : t('search.providerFailed')}</span>
+              </div>
+            {/each}
+          </div>
+        {/if}
+        {#if relatedGroups.some((g) => g.unsupported?.length || g.partial || g.warning)}
+          {#each relatedGroups.filter((g) => g.unsupported?.length || g.partial || g.warning) as g (g.mailboxId)}
+            <div class="banner">
+              <Info class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+              <span class="min-w-0">
+                <strong>{g.mailboxName}</strong>:
+                {#if g.unsupported?.length} {t('search.unsupported')}: {g.unsupported.join(', ')}.{/if}
+                {#if g.warning} {t('search.providerWarning', { warning: g.warning })}.{/if}
+                {#if g.partial} {t('search.providerPartialNote')}{/if}
+              </span>
+            </div>
+          {/each}
+        {/if}
+        {#if relatedMessages.length === 0}
+          <p class="py-4 text-center text-xs text-muted-foreground">{t('related.empty')}</p>
+        {:else}
+          <ul class="flex max-h-[38vh] flex-col divide-y divide-border overflow-y-auto rounded-md border border-border">
+            {#each relatedMessages as item (item.msg.id)}
+              <li class="flex items-start gap-2.5 px-2.5 py-2 text-xs hover:bg-muted/40">
+                <Checkbox checked={Boolean(relatedSelected[item.msg.id])} ariaLabel={item.msg.subject || t('list.noSubject')} onCheckedChange={(v) => toggleRelated(item.msg.id, v)} className="mt-0.5" />
+                <button type="button" class="min-w-0 flex-1 text-left" onclick={() => openRelatedMessage(item.msg.id)}>
+                  <p class="truncate font-medium">{item.msg.subject || t('list.noSubject')}</p>
+                  <p class="mt-0.5 truncate text-[11px] text-muted-foreground">{item.msg.fromName || item.msg.fromAddress} · {item.msg.mailboxName} · {formatDate(item.msg.receivedAt, eff.dateFormat, eff.timeZone)}</p>
+                </button>
+              </li>
+            {/each}
+          </ul>
+        {/if}
+      {/if}
+      <div class="flex justify-end">
+        <Button variant="secondary" onclick={() => { relatedOpen = false; }}>{t('common.close')}</Button>
+      </div>
+    </div>
+  {/if}
+</Dialog>
+
+<!-- Mute / route dialog -->
+<Dialog bind:open={muteOpen} title={t('mute.title')} description={t('mute.intro')} size="md">
+  {#if detail}
+    <div class="flex flex-col gap-3">
+      <div class="rounded-md border border-border bg-muted/35 p-2.5 text-xs">
+        <p class="font-medium">{listId ? t('mute.targetList', { value: listId }) : t('mute.targetSender', { value: fromAddress })}</p>
+        <p class="mt-1 text-muted-foreground">{t('mute.position', { position: muteRuleCount + 1 })}</p>
+      </div>
+      {#if muteError}
+        <div class="banner banner-destructive" role="alert"><CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span>{muteError}</span></div>
+      {/if}
+      {#if muteSavedRule}
+        <div class="banner banner-success" role="status">
+          <CheckCircle2 class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+          <div class="flex flex-1 flex-wrap items-center justify-between gap-2">
+            <span>{t('mute.saved')}</span>
+            <Button variant="outline" size="sm" loading={muteUndoing} onclick={undoMuteRule}><Undo2 class="size-3.5" aria-hidden="true" /> {t('mute.undo')}</Button>
+          </div>
+        </div>
+      {:else if muteLoading}
+        <div class="flex items-center gap-2 py-3 text-xs text-muted-foreground"><LoaderCircle class="size-3.5 animate-spin" aria-hidden="true" /> {t('mute.previewing')}</div>
+      {:else if mutePreview}
+        <div class="flex flex-col gap-2 rounded-md border border-border p-2.5 text-xs">
+          <p class="font-semibold">{t('mute.previewTitle')}</p>
+          {#if mutePreview.wouldBeOverriddenBy}
+            <div class="banner banner-warning">
+              <CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+              <div>
+                <p class="font-semibold">{t('mute.higherPriority')}</p>
+                <p class="mt-0.5">{t('mute.higherPriorityBody', { position: ('position' in mutePreview.wouldBeOverriddenBy && mutePreview.wouldBeOverriddenBy.position) || 1, rule: overrideRuleText(mutePreview.wouldBeOverriddenBy) })}</p>
+              </div>
+            </div>
+          {:else}
+            <p class="flex items-center gap-1.5 text-muted-foreground"><CheckCircle2 class="size-3.5 text-success-fg" aria-hidden="true" /> {t('mute.noHigherPriority')}</p>
+          {/if}
+          <p class="font-medium">{t('mute.previewDecision', { decision: muteDecisionText(mutePreview.decision) })}</p>
+          {#if mutePreview.selectedDestinations?.length}
+            <div>
+              <p class="mb-1 font-medium">{t('settings.routing.selectedDestinations')}</p>
+              <ul class="flex flex-col gap-1">
+                {#each mutePreview.selectedDestinations as d (d.id)}
+                  <li class="rounded border border-border bg-muted/30 p-1.5">
+                    <p class="font-medium">{d.name} <span class="font-normal text-muted-foreground">({d.privacyMax || ''})</span></p>
+                    {#if d.title}<p class="mt-0.5 text-muted-foreground">{t('settings.routing.payloadTitle')}: {d.title}</p>{/if}
+                    {#if d.body}<p class="mt-0.5 whitespace-pre-wrap text-muted-foreground">{t('settings.routing.payloadBody')}: {d.body}</p>{/if}
+                  </li>
+                {/each}
+              </ul>
+            </div>
+          {/if}
+          {#if mutePreview.wouldBeOverriddenBy}
+            <p class="text-[11px] text-muted-foreground">{t('mute.intro')}</p>
+          {/if}
+        </div>
+      {:else if !muteError}
+        <p class="text-xs text-muted-foreground">{t('mute.previewFailed', { reason: t('common.unknown') })}</p>
+      {/if}
+      <div class="flex flex-wrap justify-end gap-2">
+        <Button variant="ghost" onclick={() => { muteOpen = false; }}>{t('common.cancel')}</Button>
+        {#if !muteSavedRule}
+          <Button variant="outline" disabled={muteLoading} onclick={runMutePreview}>{t('mute.preview')}</Button>
+          <Button variant="primary" loading={muteSaving} disabled={!mutePreview || muteLoading || Boolean(muteError)} onclick={saveMuteRule}>{t('mute.save')}</Button>
+        {/if}
+      </div>
+    </div>
+  {/if}
+</Dialog>
+
+<!-- Read receipt dialog -->
+<Dialog bind:open={receiptOpen} title={t('receipt.title')} description={t('receipt.intro')} size="md">
+  {#if detail}
+    <div class="flex flex-col gap-3">
+      {#if receiptResult?.status === 'sent' || receiptResult?.status === 'already_sent'}
+        <div class="banner banner-success" role="status"><CheckCircle2 class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span>{receiptStatusText(receiptResult.status)}</span></div>
+      {:else if receiptResult?.status === 'suppressed' || receiptResult?.status === 'failed'}
+        <div class="banner banner-warning" role="status"><CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span>{receiptStatusText(receiptResult.status)}</span></div>
+      {:else if receiptResult?.status === 'unknown'}
+        <div class="banner banner-warning" role="status"><CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span>{t('receipt.unknown')}</span></div>
+      {:else if receiptError}
+        <div class="banner banner-destructive" role="alert">{receiptError}</div>
+      {/if}
+      <dl class="grid gap-x-3 gap-y-1.5 rounded-md border border-border bg-muted/35 p-2.5 text-xs sm:grid-cols-[9rem_1fr]">
+        <dt class="text-muted-foreground">{t('receipt.target')}</dt><dd class="break-all font-mono">{receipt?.target || '—'}</dd>
+        <dt class="text-muted-foreground">{t('receipt.sendingMailbox')}</dt><dd>{detail.message.mailboxName} &lt;{detail.message.mailboxEmail}&gt;</dd>
+      </dl>
+      <div class="banner banner-warning"><CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span>{t('receipt.warning')} {t('receipt.providerMaySend')}</span></div>
+      {#if !receiptResult}
+        <div class="flex flex-wrap justify-end gap-2">
+          <Button variant="outline" disabled={receiptBusy} autofocus onclick={() => decideReceipt('decline')}>{t('receipt.decline')}</Button>
+          <Button variant="primary" loading={receiptBusy} disabled={!receipt?.canSend || !caps.readReceipts || receipt?.alreadySent} onclick={() => decideReceipt('send')}>
+            {receiptBusy ? t('receipt.sending') : t('receipt.sendOnce')}
+          </Button>
+        </div>
+        {#if !receipt?.canSend && receipt?.suppressedReason}
+          <p class="text-[11px] text-muted-foreground">{t('receipt.suppressed', { reason: receipt.suppressedReason })}</p>
+        {/if}
+      {:else}
+        <div class="flex justify-end">
+          <Button variant="secondary" onclick={() => { receiptOpen = false; }}>{t('common.close')}</Button>
+        </div>
+      {/if}
+    </div>
+  {/if}
+</Dialog>

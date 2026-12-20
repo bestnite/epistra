@@ -1,0 +1,66 @@
+<script lang="ts">
+  import type { Snippet } from 'svelte';
+  import { Dialog } from 'bits-ui';
+  import { X } from '@lucide/svelte';
+  import { t } from '$lib/i18n/index.svelte';
+  import { cn } from '$lib/utils';
+
+  let {
+    open = $bindable(false),
+    title,
+    description = '',
+    size = 'md',
+    className = '',
+    children,
+    footer,
+    bodyClass = '',
+    onOpenChange
+  }: {
+    open?: boolean;
+    title: string;
+    description?: string;
+    size?: 'sm' | 'md' | 'lg' | 'xl';
+    className?: string;
+    children?: Snippet;
+    footer?: Snippet;
+    bodyClass?: string;
+    onOpenChange?: (open: boolean) => void;
+  } = $props();
+
+  const widths: Record<string, string> = {
+    sm: 'max-w-[26rem]',
+    md: 'max-w-[34rem]',
+    lg: 'max-w-[46rem]',
+    xl: 'max-w-[62rem]'
+  };
+</script>
+
+<Dialog.Root bind:open onOpenChange={(next) => onOpenChange?.(next)}>
+  <Dialog.Portal>
+    <Dialog.Overlay class="dialog-overlay" />
+    <Dialog.Content class={cn('dialog-content animate-in', widths[size], className)}>
+      <div class="dialog-header">
+        <div class="min-w-0">
+          <Dialog.Title class="text-[15px] font-semibold leading-5 tracking-tight">{title}</Dialog.Title>
+          <Dialog.Description class={description ? 'mt-1 text-xs leading-relaxed text-muted-foreground' : 'sr-only'}>
+            {description || title}
+          </Dialog.Description>
+        </div>
+        <Dialog.Close
+          class="icon-btn -mr-1.5 -mt-1 shrink-0"
+          aria-label={t('common.close')}
+        >
+          <X class="size-4" aria-hidden="true" />
+        </Dialog.Close>
+      </div>
+      <div class={cn('dialog-body', bodyClass)}>
+        {@render children?.()}
+      </div>
+      {#if footer}
+        <div class="dialog-footer">
+          {@render footer()}
+        </div>
+      {/if}
+    </Dialog.Content>
+  </Dialog.Portal>
+</Dialog.Root>

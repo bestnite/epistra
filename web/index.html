@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-CN" class="h-full">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Mail</title>
+    <script>
+      // Apply the persisted theme before first paint to avoid a wrong-theme flash.
+      (function () {
+        try {
+          var pref = localStorage.getItem('mail.theme') || 'system';
+          var dark = pref === 'dark' || (pref === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+          if (dark) document.documentElement.classList.add('dark');
+          var density = localStorage.getItem('mail.density');
+          if (density === 'compact') document.documentElement.classList.add('density-compact');
+          var lang = localStorage.getItem('mail.language') || 'zh-CN';
+          document.documentElement.lang = lang;
+        } catch (e) {}
+      })();
+    </script>
+  </head>
+  <body class="h-full bg-background text-foreground antialiased">
+    <div id="app" class="h-full"></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

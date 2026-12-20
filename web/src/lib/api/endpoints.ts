@@ -1,0 +1,316 @@
+import { apiFetchBlob, apiRequest, enc, uploadMultipart, type QueryParams } from './client';
+import type {
+  ConnectionsResponse,
+  ConvertPreview,
+  DatabaseConfigInput,
+  Destination,
+  DestinationInput,
+  Draft,
+  Folder,
+  ImportPreview,
+  InstanceResponse,
+  MailboxCreateInput,
+  MailboxTestResult,
+  MailboxView,
+  MessageDetail,
+  MessagePage,
+  MessageRow,
+  NotificationJobView,
+  PrivacyExceptionsResponse,
+  ProviderSearchRequest,
+  ProviderSearchResponse,
+  ReceiptResult,
+  RecoveryStatus,
+  Rule,
+  RuleInput,
+  RulePreview,
+  RulePreviewRequest,
+  SendAttempt,
+  SendResultResponse,
+  SessionInfo,
+  SettingsResponse,
+  SetupMasterKeyResult,
+  SetupStatus,
+  SetupValidateInput,
+  SetupValidateResult,
+  SignatureValue,
+  StatusResponse,
+  UnsubscribeAttempt,
+  UnsubscribeConfirmResult,
+  UnsubscribePrepareResult,
+  Upload,
+  ValidationCheck
+} from './types';
+
+export interface DraftUpdateInput {
+  expectedVersion: number;
+  mailboxId?: string;
+  mode?: string;
+  to?: { name?: string; email: string }[];
+  cc?: { name?: string; email: string }[];
+  bcc?: { name?: string; email: string }[];
+  subject?: string;
+  replyTo?: string;
+  inReplyTo?: string;
+  references?: string;
+  bodyHtml?: string;
+  bodyText?: string;
+  quoteHtml?: string;
+  quoteText?: string;
+  inlineUploadIds?: string[];
+  attachmentIds?: string[];
+  signatureAuto?: boolean;
+  unsubscribeDraft?: boolean;
+}
+
+export interface DraftCreateInput extends Omit<DraftUpdateInput, 'expectedVersion'> {
+  mailboxId: string;
+}
+
+const GET = <T>(path: string, query?: QueryParams) => apiRequest<T>('GET', path, { query });
+const POST = <T>(path: string, body?: unknown, query?: QueryParams) => apiRequest<T>('POST', path, { body, query });
+const PUT = <T>(path: string, body?: unknown) => apiRequest<T>('PUT', path, { body });
+const PATCH = <T>(path: string, body?: unknown) => apiRequest<T>('PATCH', path, { body });
+const DELETE = <T>(path: string, query?: QueryParams) => apiRequest<T>('DELETE', path, { query });
+
+export const api = {
+  setup: {
+    status: () => GET<SetupStatus>('/api/setup/status'),
+    unlock: (code: string) => POST<{ csrfToken: string; sessionId?: string; expiresAt?: string }>('/api/setup/unlock', { code }),
+    password: (password: string) => POST<{ ok: boolean }>('/api/setup/password', { password }),
+    validate: (input: SetupValidateInput) => POST<SetupValidateResult>('/api/setup/validate', input),
+    masterKey: (input: { mode: 'generate' | 'import'; masterKey?: string }) =>
+      POST<SetupMasterKeyResult>('/api/setup/master-key', input),
+    activate: () => POST<{ ok: boolean }>('/api/setup/activate')
+  },
+  auth: {
+    login: (password: string) => POST<SessionInfo>('/api/auth/login', { password }),
+    logout: () => POST<{ ok: boolean }>('/api/auth/logout'),
+    session: () => GET<SessionInfo>('/api/session'),
+    reauth: (password: string) => POST<{ freshUntil: string }>('/api/auth/reauth', { password }),
+    changePassword: (currentPassword: string, newPassword: string) =>
+      POST<{ ok: boolean }>('/api/auth/password', { currentPassword, newPassword }),
+    sessions: () => GET<{ sessions: { id: string; current: boolean; userAgent?: string; createdAt?: string; lastSeenAt?: string; expiresAt?: string }[] }>('/api/auth/sessions'),
+    revokeSession: (id: string) => DELETE<{ ok: boolean }>(`/api/auth/sessions/${enc(id)}`),
+    renewRecoveryCredential: (currentPassword: string) =>
+      POST<{ recoveryCredential: string }>('/api/auth/recovery-credential/renew', { currentPassword })
+  },
+  recovery: {
+    unlock: (credential: string) => POST<{ csrfToken: string }>('/api/recovery/unlock', { credential }),
+    status: () => GET<RecoveryStatus>('/api/recovery/status'),
+    test: (database: DatabaseConfigInput, databasePassword?: string, approvePrivate?: boolean) =>
+      POST<SetupValidateResult>('/api/recovery/test', { database, databasePassword, approvePrivate }),
+    apply: (database: DatabaseConfigInput, databasePassword?: string, approvePrivate?: boolean) =>
+      POST<{ ok: boolean }>('/api/recovery/apply', { database, databasePassword, approvePrivate }),
+    masterKey: (masterKey: string) =>
+      POST<{ ok: boolean; ready?: boolean }>('/api/recovery/master-key', { masterKey })
+  },
+  connections: {
+    get: () => GET<ConnectionsResponse>('/api/connections'),
+    putProvider: (provider: 'gmail' | 'graph', input: { clientId: string; clientSecret?: string }) =>
+      PUT<{ provider: string; configured: boolean; callbackUrl: string }>(`/api/connections/${provider}`, input),
+    deleteProvider: (provider: 'gmail' | 'graph') => DELETE<{ ok: boolean }>(`/api/connections/${provider}`),
+    authorize: (provider: 'gmail' | 'graph', mailboxId?: string) =>
+      POST<{ authorizeUrl: string }>(`/api/connections/${provider}/authorize`, mailboxId ? { mailboxId } : {})
+  },
+  mailboxes: {
+    list: () => GET<MailboxView[]>('/api/mailboxes'),
+    get: (id: string) => GET<MailboxView>(`/api/mailboxes/${enc(id)}`),
+    test: (input: MailboxCreateInput | Record<string, unknown>) => POST<MailboxTestResult>('/api/mailboxes/test', input),
+    create: (input: MailboxCreateInput) => POST<MailboxView>('/api/mailboxes', input),
+    patch: (id: string, input: Record<string, unknown>) => PATCH<MailboxView>(`/api/mailboxes/${enc(id)}`, input),
+    remove: (id: string, opts?: { force?: boolean; discard?: boolean }) =>
+      DELETE<{ ok?: boolean; unresolvedAttempts?: number; draftCount?: number } & Record<string, unknown>>(`/api/mailboxes/${enc(id)}`, opts),
+    pause: (id: string) => POST<{ ok?: boolean }>(`/api/mailboxes/${enc(id)}/pause`),
+    resume: (id: string) => POST<{ ok?: boolean }>(`/api/mailboxes/${enc(id)}/resume`),
+    reconnect: (id: string) => POST<{ authorizeUrl?: string; ok?: boolean }>(`/api/mailboxes/${enc(id)}/reconnect`),
+    clearCache: (id: string) => POST<{ cleared?: number; ok?: boolean }>(`/api/mailboxes/${enc(id)}/clear-cache`),
+    refresh: (id: string) => POST<{ started: boolean }>(`/api/mailboxes/${enc(id)}/refresh`),
+    sync: (id: string) => GET<{ mailboxId: string; states: import('./types').SyncState[]; paused: boolean; possibleGap: boolean }>(`/api/mailboxes/${enc(id)}/sync`),
+    folders: (id: string) => GET<{ folders: Folder[]; countsKnown: boolean }>(`/api/mailboxes/${enc(id)}/folders`),
+    folderOlder: (id: string, folderId: string, pageToken?: string, limit?: number) =>
+      GET<MessagePage>(`/api/mailboxes/${enc(id)}/folders/${enc(folderId)}/older`, { pageToken, limit })
+  },
+  messages: {
+    list: (query: {
+      mailboxId?: string;
+      folderId?: string;
+      folderRole?: string;
+      filter?: string;
+      q?: string;
+      beforeTime?: string;
+      beforeId?: string;
+      limit?: number;
+    }) => GET<MessagePage>('/api/messages', query),
+    get: (id: string) => GET<MessageDetail>(`/api/messages/${enc(id)}`),
+    mutate: (input: {
+      ids: string[];
+      op: 'read' | 'unread' | 'flag' | 'unflag' | 'archive' | 'trash' | 'move' | 'add_label' | 'remove_label';
+      folderId?: string;
+    }) => POST<{ results: import('./types').MutationResult[] }>('/api/messages/mutate', input),
+    eml: (id: string) => apiFetchBlob(`/api/messages/${enc(id)}/eml`),
+    attachment: (id: string, partId: string) => apiFetchBlob(`/api/messages/${enc(id)}/attachments/${enc(partId)}`),
+    remoteGrant: (
+      id: string,
+      target:
+        | { type: 'origin'; origin: string }
+        | { type: 'sender'; email: string }
+        | { type: 'sender_domain'; domain: string },
+      imageIds?: Array<string | number>
+    ) =>
+      POST<Record<string, unknown>>(`/api/messages/${enc(id)}/remote-grant`, {
+        target,
+        imageIds
+      }),
+    remoteRevoke: (id: string) => DELETE<{ ok: boolean }>(`/api/messages/${enc(id)}/remote-grant`)
+  },
+  privacy: {
+    exceptions: (mailboxId?: string) => GET<PrivacyExceptionsResponse>('/api/privacy/exceptions', { mailboxId }),
+    putException: (input: {
+      scope: 'global' | 'mailbox';
+      mailboxId?: string;
+      type: 'sender' | 'sender_domain' | 'resource_origin';
+      value: string;
+      decision: 'allow' | 'block';
+      confirmBroadDomain?: boolean;
+    }) => PUT<PrivacyExceptionsResponse>('/api/privacy/exceptions', input),
+    deleteException: (query: { scope: string; mailboxId?: string; type: string; value: string }) =>
+      DELETE<PrivacyExceptionsResponse>('/api/privacy/exceptions', query),
+    clearExceptions: (input: { scope: 'global' | 'mailbox'; mailboxId?: string; type?: string }) =>
+      POST<PrivacyExceptionsResponse>('/api/privacy/exceptions/clear', input)
+  },
+  search: {
+    local: (query: {
+      q?: string;
+      mailboxId?: string;
+      folderId?: string;
+      from?: string;
+      to?: string;
+      subject?: string;
+      since?: string;
+      before?: string;
+      unread?: boolean;
+      flagged?: boolean;
+      limit?: number;
+    }) => GET<{ messages: MessageRow[]; total?: number }>('/api/search/local', query),
+    providers: (input: ProviderSearchRequest) => POST<ProviderSearchResponse>('/api/search/providers', input)
+  },
+  unsubscribe: {
+    prepare: (messageId: string, method: 'one_click' | 'https' | 'mailto', uriIndex?: number) =>
+      POST<UnsubscribePrepareResult>(`/api/messages/${enc(messageId)}/unsubscribe/prepare`, uriIndex === undefined ? { method } : { method, uriIndex }),
+    confirm: (actionId: string) => POST<UnsubscribeConfirmResult>(`/api/unsubscribe/${enc(actionId)}/confirm`),
+    attempts: (messageId: string) => GET<{ attempts: UnsubscribeAttempt[] }>(`/api/messages/${enc(messageId)}/unsubscribe/attempts`)
+  },
+  receipts: {
+    decide: (messageId: string, decision: 'send' | 'decline') =>
+      POST<ReceiptResult>(`/api/messages/${enc(messageId)}/receipt`, { decision })
+  },
+  drafts: {
+    list: (mailboxId?: string) => GET<{ drafts: Draft[] }>('/api/drafts', { mailboxId }),
+    create: (input: DraftCreateInput) => POST<Draft>('/api/drafts', input),
+    createFromMessage: (messageId: string, action: 'reply' | 'reply_all' | 'forward' | 'new', mailboxId?: string, mode?: string) =>
+      POST<Draft>(`/api/messages/${enc(messageId)}/drafts`, { action, mailboxId, mode }),
+    get: (id: string) => GET<{ draft: Draft; uploads: Upload[] }>(`/api/drafts/${enc(id)}`),
+    update: (id: string, input: DraftUpdateInput) => PUT<Draft>(`/api/drafts/${enc(id)}`, input),
+    duplicate: (id: string, expectedVersion?: number) => POST<{ draft: Draft }>(`/api/drafts/${enc(id)}/duplicate`, { expectedVersion }),
+    remove: (id: string) => DELETE<{ ok: boolean }>(`/api/drafts/${enc(id)}`),
+    convertPreview: (id: string, to: 'plain' | 'rich') => POST<ConvertPreview>(`/api/drafts/${enc(id)}/convert-preview`, { to }),
+    send: (id: string, expectedVersion: number, idempotencyKey: string) =>
+      POST<SendResultResponse>(`/api/drafts/${enc(id)}/send`, { expectedVersion, idempotencyKey })
+  },
+  uploads: {
+    upload: (
+      file: File,
+      opts: {
+        mailboxId: string;
+        draftId?: string;
+        inline: boolean;
+        onProgress?: (percent: number) => void;
+        signal?: AbortSignal;
+      }
+    ) => {
+      const form = new FormData();
+      form.append('file', file, file.name);
+      form.append('mailboxId', opts.mailboxId);
+      if (opts.draftId) form.append('draftId', opts.draftId);
+      form.append('inline', opts.inline ? 'true' : 'false');
+      return uploadMultipart<{ upload: Upload }>('/api/uploads', form, {
+        onProgress: opts.onProgress,
+        signal: opts.signal
+      }).then((r) => r.upload);
+    },
+    remove: (id: string) => DELETE<{ ok: boolean }>(`/api/uploads/${enc(id)}`),
+    contentBlob: (id: string) => apiFetchBlob(`/api/uploads/${enc(id)}/content`)
+  },
+  attempts: {
+    list: (query: { mailboxId?: string; draftId?: string; unresolved?: boolean; limit?: number }) =>
+      GET<{ attempts: SendAttempt[] }>('/api/attempts', query),
+    get: (id: string) => GET<{ attempt: SendAttempt }>(`/api/attempts/${enc(id)}`),
+    retry: (id: string, idempotencyKey: string, confirmUnknown = false) =>
+      POST<SendResultResponse>(`/api/attempts/${enc(id)}/retry`, { idempotencyKey, confirmUnknown })
+  },
+  settings: {
+    get: (mailboxId?: string) => GET<SettingsResponse>('/api/settings', { mailboxId }),
+    put: (input: { scope: 'global' | 'mailbox'; ownerId?: string; mailboxId?: string; values: Record<string, unknown> }) =>
+      PUT<SettingsResponse>('/api/settings', input),
+    deleteOverride: (scope: 'global' | 'mailbox', ownerId: string, key: string) =>
+      DELETE<SettingsResponse>(`/api/settings/${enc(scope)}/${enc(ownerId)}/${enc(key)}`),
+    reset: (input: { scope: 'global' | 'mailbox'; ownerId: string; keys?: string[] }) =>
+      POST<SettingsResponse>('/api/settings/reset', input),
+    exportData: (includeExceptions: boolean) => GET<Record<string, unknown>>('/api/settings/export', { includeExceptions }),
+    importPreview: (document: unknown, options: Record<string, unknown>) =>
+      POST<ImportPreview>('/api/settings/import/preview', { document, options }),
+    importApply: (document: unknown, options: Record<string, unknown>) =>
+      POST<ImportPreview>('/api/settings/import', { document, options })
+  },
+  notifications: {
+    destinations: () => GET<{ destinations: Destination[] }>('/api/notifications/destinations'),
+    createDestination: (input: DestinationInput) => POST<Destination>('/api/notifications/destinations', input),
+    updateDestination: (id: string, input: Omit<DestinationInput, 'token' | 'secret'>) =>
+      PUT<Destination>(`/api/notifications/destinations/${enc(id)}`, input),
+    setDestinationSecret: (id: string, input: { token?: string; secret?: string; header?: string; clear?: boolean }) =>
+      POST<Destination>(`/api/notifications/destinations/${enc(id)}/secret`, input),
+    deleteDestination: (id: string) => DELETE<{ ok: boolean }>(`/api/notifications/destinations/${enc(id)}`),
+    testDestination: (id: string) => POST<{ ok: boolean; status?: number; error?: string }>(`/api/notifications/destinations/${enc(id)}/test`),
+    rules: () => GET<{ rules: Rule[] }>('/api/notifications/rules'),
+    createRule: (input: RuleInput) => POST<Rule>('/api/notifications/rules', input),
+    updateRule: (id: string, input: RuleInput) => PUT<Rule>(`/api/notifications/rules/${enc(id)}`, input),
+    deleteRule: (id: string) => DELETE<{ ok: boolean }>(`/api/notifications/rules/${enc(id)}`),
+    orderRules: (ids: string[]) => PUT<{ rules?: Rule[]; ok?: boolean }>('/api/notifications/rules/order', { ids }),
+    previewRule: (input: RulePreviewRequest) => POST<RulePreview>('/api/notifications/rules/preview', input),
+    jobs: (query: { mailboxId?: string; destinationId?: string; status?: string; limit?: number }) =>
+      GET<{ jobs: NotificationJobView[] }>('/api/notifications/jobs', query),
+    replayJob: (id: string) => POST<{ ok?: boolean; job?: NotificationJobView }>(`/api/notifications/jobs/${enc(id)}/replay`, { confirm: true }),
+    cancelJob: (id: string) => POST<{ ok?: boolean }>(`/api/notifications/jobs/${enc(id)}/cancel`),
+    events: (query: { mailboxId?: string; limit?: number }) => GET<{ events: unknown[] }>('/api/notifications/events', query)
+  },
+  status: () => GET<StatusResponse>('/api/status'),
+  maintenance: {
+    pauseWorkers: () => POST<{ workersPaused: boolean }>('/api/maintenance/pause-workers'),
+    resumeWorkers: () => POST<{ workersPaused: boolean }>('/api/maintenance/resume-workers'),
+    clearCache: (mailboxId?: string) => POST<{ cleared: number }>('/api/maintenance/clear-cache', mailboxId ? { mailboxId } : {}),
+    rebuildCache: (mailboxId?: string) => POST<{ rebuilding: boolean }>('/api/maintenance/rebuild-cache', mailboxId ? { mailboxId } : {})
+  },
+  instance: {
+    get: () => GET<InstanceResponse>('/api/instance'),
+    putNetwork: (input: { publicBaseUrl?: string; privateAllowlist?: { service: string; host: string; port: number }[] }) =>
+      PUT<InstanceResponse>('/api/instance/network', input),
+    listenerTest: (host: string, port: number) => POST<{ ok: boolean; message?: string }>('/api/instance/listener/test', { host, port }),
+    listenerApply: (host: string, port: number) =>
+      POST<{ ok: boolean; listener?: { host: string; port: number }; deadline?: string; url?: string }>('/api/instance/listener/apply', { host, port }),
+    listenerConfirm: () => POST<{ ok: boolean; listener?: { host: string; port: number } }>('/api/instance/listener/confirm'),
+    putDataDir: (dataDir: string) => PUT<{ ok: boolean; dataDir: string; filesCopied: number }>('/api/instance/data-dir', { dataDir })
+  },
+  database: {
+    test: (input: DatabaseConfigInput & { password?: string; approvePrivate?: boolean }) =>
+      POST<{ ok: boolean; checks: ValidationCheck[] }>('/api/database/test', input),
+    apply: (input: DatabaseConfigInput & { password?: string; approvePrivate?: boolean }) =>
+      POST<{ ok: boolean; checks?: ValidationCheck[] }>('/api/database/apply', input)
+  },
+  security: {
+    rotateMasterKey: (input: { mode: 'generate' | 'import'; masterKey?: string }) =>
+      POST<{ ok: boolean; fingerprint?: string }>('/api/security/master-key/rotate', input)
+  }
+};
+
+export type SignatureSetting = SignatureValue;

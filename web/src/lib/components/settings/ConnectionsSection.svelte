@@ -1,0 +1,888 @@
+<script lang="ts">
+  import { onMount } from 'svelte';
+  import {
+    ApiError, api,
+    type ConnectionsResponse, type ConnectionProvider, type Folder, type MailboxTestResult, type MailboxView
+  } from '$lib/api';
+  import {
+    t, localizeError, localizeApiErrorWithCode, errorCategory, mailboxStateLabel, providerName, folderRoleLabel
+  } from '$lib/i18n/index.svelte';
+  import { app } from '$lib/state.svelte';
+  import { router } from '$lib/router.svelte';
+  import { cn, copyText, formatBytes, formatDate as fmtDate } from '$lib/utils';
+  import Button from '$lib/components/ui/Button.svelte';
+  import IconButton from '$lib/components/ui/IconButton.svelte';
+  import Input from '$lib/components/ui/Input.svelte';
+  import Select from '$lib/components/ui/Select.svelte';
+  import Checkbox from '$lib/components/ui/Checkbox.svelte';
+  import Switch from '$lib/components/ui/Switch.svelte';
+  import Badge from '$lib/components/ui/Badge.svelte';
+  import Dialog from '$lib/components/ui/Dialog.svelte';
+  import AlertDialog from '$lib/components/ui/AlertDialog.svelte';
+  import Skeleton from '$lib/components/ui/Skeleton.svelte';
+  import {
+    Mail, Link2, Copy, Check, RefreshCw, Plus, Settings2, Play, CircleAlert, CheckCircle2,
+    LoaderCircle, Pause, RotateCw, Trash2, ShieldAlert, Info, TriangleAlert, KeyRound,
+    FolderTree, Clock, ChevronDown, ChevronRight, Server, Send
+  } from '@lucide/svelte';
+
+  interface Props {
+    mailboxes?: MailboxView[];
+    onChanged?: () => void | Promise<void>;
+  }
+
+  let { mailboxes: propMailboxes = [], onChanged }: Props = $props();
+
+  let providers = $state<ConnectionsResponse['providers'] | null>(null);
+  let mailboxes = $state<MailboxView[]>([]);
+  let loading = $state(true);
+  let loadError = $state('');
+  let oauthNotice = $state<{ kind: 'ok' | 'error'; text: string } | null>(null);
+
+  // Provider client configuration
+  let providerEdits = $state<Record<'gmail' | 'graph', { clientId: string; secret: string; saving: boolean; error: string }>>({
+    gmail: { clientId: '', secret: '', saving: false, error: '' },
+    graph: { clientId: '', secret: '', saving: false, error: '' }
+  });
+  let copiedCallback = $state('');
+  let clearingProvider = $state<'gmail' | 'graph' | ''>('');
+  let clearProviderOpen = $state(false);
+
+  // Per-mailbox action state
+  let actionBusy = $state<Record<string, string>>({});
+  let actionErrors = $state<Record<string, string>>({});
+  let clearCacheTarget = $state<MailboxView | null>(null);
+  let clearCacheOpen = $state(false);
+  let removingTarget = $state<MailboxView | null>(null);
+  let removeOpen = $state(false);
+  let removeBusy = $state(false);
+  let blockedTarget = $state<MailboxView | null>(null);
+  let blockedOpen = $state(false);
+  let blockedInfo = $state({ unresolvedAttempts: 0, draftCount: 0, detail: '' });
+  let blockedBusy = $state(false);
+  let blockedError = $state('');
+
+  // IMAP / SMTP form
+  let addOpen = $state(false);
+  let creating = $state(false);
+  let createError = $state('');
+  let createFieldErrors = $state<Record<string, string>>({});
+  let imapTest = $state<'idle' | 'busy' | 'ok' | 'fail'>('idle');
+  let smtpTest = $state<'idle' | 'busy' | 'ok' | 'fail'>('idle');
+  let imapTestError = $state('');
+  let smtpTestError = $state('');
+  let testFolders = $state<Folder[] | { providerId: string; name: string; role?: string }[]>([]);
+  let folderMapping = $state<Record<string, string>>({});
+  let showMapping = $state(false);
+  let form = $state({
+    name: '',
+    email: '',
+    displayName: '',
+    imapHost: '',
+    imapPort: 993,
+    imapTls: 'tls',
+    imapUser: '',
+    imapPassword: '',
+    smtpHost: '',
+    smtpPort: 465,
+    smtpTls: 'tls',
+    smtpUser: '',
+    smtpPassword: '',
+    reuseImapCredentials: false,
+    sentPolicy: 'server',
+    sentFolderId: ''
+  });
+
+  const MAPPABLE_ROLES = ['inbox', 'sent', 'drafts', 'trash', 'junk', 'archive'] as const;
+  const tlsOptions = $derived([
+    { value: 'tls', label: t('settings.connections.tlsImplicit') },
+    { value: 'starttls', label: t('settings.connections.tlsStarttls') }
+  ]);
+  const sentPolicyOptions = $derived([
+    { value: 'server', label: t('option.server') },
+    { value: 'append', label: t('option.append') }
+  ]);
+  const providerMeta = $derived([
+    { id: 'gmail' as const, name: providerName('gmail'), configured: Boolean(providers?.gmail?.configured), info: providers?.gmail as ConnectionProvider | undefined },
+    { id: 'graph' as const, name: providerName('graph'), configured: Boolean(providers?.graph?.configured), info: providers?.graph as ConnectionProvider | undefined }
+  ]);
+  const isBlockedOpen = $derived(blockedOpen);
+  const folderCandidates = $derived(testFolders.map((f) => ({ id: f.providerId || '', name: f.name || f.providerId || '', role: f.role || '' })).filter((f) => f.id));
+
+  onMount(() => {
+    void loadAll();
+    const q = router.route.query;
+    const oauth = q.get('oauth');
+    const provider = q.get('provider') || q.get('connected') || '';
+    if (oauth === 'success' || q.get('connected')) {
+      oauthNotice = { kind: 'ok', text: t('settings.connections.oauthConnected', { provider: providerName(provider) || provider }) };
+    } else if (oauth === 'error' || q.get('error')) {
+      oauthNotice = { kind: 'error', text: t('settings.connections.oauthError', { reason: q.get('reason') || q.get('error') || '' }) };
+    }
+    if (oauth || q.get('connected') || q.get('error')) router.replaceQuery({}, '/settings/connections');
+  });
+
+  async function loadAll() {
+    loading = true;
+    loadError = '';
+    try {
+      const res = await api.connections.get();
+      providers = res.providers;
+      mailboxes = res.mailboxes?.length ? res.mailboxes : propMailboxes;
+      for (const id of ['gmail', 'graph'] as const) {
+        providerEdits[id].clientId = res.providers?.[id]?.clientId || '';
+        providerEdits[id].secret = '';
+        providerEdits[id].error = '';
+      }
+      try {
+        const list = await api.mailboxes.list();
+        if (list.length || !mailboxes.length) mailboxes = list;
+      } catch { /* keep connections response mailboxes */ }
+    } catch (err) {
+      loadError = localizeError(err);
+    } finally {
+      loading = false;
+    }
+  }
+
+  async function refreshMailboxes() {
+    try {
+      const list = await api.mailboxes.list();
+      mailboxes = list;
+    } catch (err) {
+      app.toast({ title: localizeError(err), variant: 'destructive' });
+    }
+    await onChanged?.();
+  }
+
+  async function copyCallback(provider: 'gmail' | 'graph') {
+    const value = providers?.[provider]?.callbackUrl || '';
+    if (!value) return;
+    const ok = await copyText(value);
+    if (ok) {
+      copiedCallback = provider;
+      app.toast({ title: t('common.copied'), variant: 'success', duration: 1600 });
+    }
+  }
+
+  async function saveProvider(provider: 'gmail' | 'graph') {
+    const ed = providerEdits[provider];
+    if (ed.saving) return;
+    ed.error = '';
+    if (!ed.clientId.trim()) {
+      ed.error = t('settings.connections.providerNotConfigured');
+      return;
+    }
+    ed.saving = true;
+    try {
+      await api.connections.putProvider(provider, {
+        clientId: ed.clientId.trim(),
+        clientSecret: ed.secret.trim() || undefined
+      });
+      ed.secret = '';
+      app.toast({ title: t('settings.connections.providerSaved'), variant: 'success' });
+      await loadAll();
+    } catch (err) {
+      ed.error = err instanceof ApiError && err.status === 422 ? localizeApiErrorWithCode(err) : localizeError(err);
+    } finally {
+      ed.saving = false;
+    }
+  }
+
+  function askClearProvider(provider: 'gmail' | 'graph') {
+    clearingProvider = provider;
+    clearProviderOpen = true;
+  }
+
+  async function clearProvider() {
+    if (!clearingProvider) return;
+    const provider = clearingProvider;
+    try {
+      await api.connections.deleteProvider(provider);
+      clearProviderOpen = false;
+      clearingProvider = '';
+      app.toast({ title: t('settings.connections.providerCleared'), variant: 'success' });
+      await loadAll();
+    } catch (err) {
+      clearProviderOpen = false;
+      app.toast({ title: localizeError(err), variant: 'destructive' });
+    }
+  }
+
+  async function authorize(provider: 'gmail' | 'graph', mailboxId?: string) {
+    if (!providers?.[provider]?.configured && !mailboxId) {
+      app.toast({ title: t('settings.connections.oauthNotConfiguredHint'), variant: 'warning' });
+      return;
+    }
+    try {
+      const res = await api.connections.authorize(provider, mailboxId);
+      if (res.authorizeUrl) window.location.assign(res.authorizeUrl);
+    } catch (err) {
+      app.toast({ title: localizeError(err), variant: 'destructive' });
+    }
+  }
+
+  async function mailboxAction(m: MailboxView, action: 'pause' | 'resume' | 'reconnect' | 'refresh') {
+    if (actionBusy[m.id]) return;
+    actionBusy = { ...actionBusy, [m.id]: action };
+    actionErrors = { ...actionErrors, [m.id]: '' };
+    try {
+      if (action === 'pause') {
+        await api.mailboxes.pause(m.id);
+        app.toast({ title: t('settings.connections.pause'), variant: 'success', duration: 1800 });
+      } else if (action === 'resume') {
+        await api.mailboxes.resume(m.id);
+        app.toast({ title: t('settings.connections.resume'), variant: 'success', duration: 1800 });
+      } else if (action === 'refresh') {
+        await api.mailboxes.refresh(m.id);
+        app.toast({ title: t('sidebar.refresh'), variant: 'success', duration: 1800 });
+      } else {
+        const res = await api.mailboxes.reconnect(m.id);
+        if (res?.authorizeUrl) {
+          window.location.assign(res.authorizeUrl);
+          return;
+        }
+        app.toast({ title: t('settings.connections.reconnect'), variant: 'success', duration: 1800 });
+      }
+      await refreshMailboxes();
+    } catch (err) {
+      actionErrors = { ...actionErrors, [m.id]: localizeError(err) };
+    } finally {
+      const next = { ...actionBusy };
+      delete next[m.id];
+      actionBusy = next;
+    }
+  }
+
+  async function reconnectMailbox(m: MailboxView) {
+    if (m.provider === 'gmail' || m.provider === 'graph') {
+      await authorize(m.provider, m.id);
+      return;
+    }
+    await mailboxAction(m, 'reconnect');
+  }
+
+  function askClearCache(m: MailboxView) {
+    clearCacheTarget = m;
+    clearCacheOpen = true;
+  }
+
+  async function clearMailboxCache() {
+    const m = clearCacheTarget;
+    if (!m) return;
+    actionBusy = { ...actionBusy, [m.id]: 'clear-cache' };
+    try {
+      await api.mailboxes.clearCache(m.id);
+      clearCacheOpen = false;
+      clearCacheTarget = null;
+      app.toast({ title: t('settings.connections.clearCacheDone'), variant: 'success' });
+      await refreshMailboxes();
+    } catch (err) {
+      clearCacheOpen = false;
+      actionErrors = { ...actionErrors, [m.id]: localizeError(err) };
+    } finally {
+      const next = { ...actionBusy };
+      delete next[m.id];
+      actionBusy = next;
+    }
+  }
+
+  function askRemove(m: MailboxView) {
+    removingTarget = m;
+    removeOpen = true;
+    blockedError = '';
+  }
+
+  async function removeMailbox() {
+    const m = removingTarget;
+    if (!m || removeBusy) return;
+    removeBusy = true;
+    blockedError = '';
+    try {
+      await api.mailboxes.remove(m.id);
+      removeOpen = false;
+      blockedOpen = false;
+      blockedTarget = null;
+      removingTarget = null;
+      app.toast({ title: t('settings.connections.removed'), variant: 'success' });
+      await refreshMailboxes();
+    } catch (err) {
+      removeOpen = false;
+      if (err instanceof ApiError && err.status === 409) {
+        const body = (err.body || {}) as { unresolvedAttempts?: number; draftCount?: number; detail?: string };
+        blockedInfo = {
+          unresolvedAttempts: Number(body.unresolvedAttempts || 0),
+          draftCount: Number(body.draftCount || 0),
+          detail: body.detail || err.detail || ''
+        };
+        blockedTarget = m;
+        blockedOpen = true;
+      } else {
+        app.toast({ title: t('settings.connections.removeFailed', { reason: localizeError(err) }), variant: 'destructive' });
+      }
+    } finally {
+      removeBusy = false;
+    }
+  }
+
+  async function discardDrafts() {
+    const m = blockedTarget;
+    if (!m || blockedBusy) return;
+    blockedBusy = true;
+    blockedError = '';
+    try {
+      const res = await api.drafts.list(m.id);
+      for (const d of res.drafts || []) {
+        try { await api.drafts.remove(d.id); } catch { /* keep resolving others */ }
+      }
+      await removeMailboxForce(false);
+    } catch (err) {
+      blockedError = localizeError(err);
+      blockedBusy = false;
+    }
+  }
+
+  async function removeMailboxForce(force: boolean) {
+    const m = blockedTarget;
+    if (!m) return;
+    if (force) blockedBusy = true;
+    blockedError = '';
+    try {
+      await api.mailboxes.remove(m.id, force ? { force: true, discard: true } : undefined);
+      blockedOpen = false;
+      blockedTarget = null;
+      blockedInfo = { unresolvedAttempts: 0, draftCount: 0, detail: '' };
+      app.toast({ title: t('settings.connections.removed'), variant: 'success' });
+      await refreshMailboxes();
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409) {
+        const body = (err.body || {}) as { unresolvedAttempts?: number; draftCount?: number; detail?: string };
+        blockedInfo = {
+          unresolvedAttempts: Number(body.unresolvedAttempts || 0),
+          draftCount: Number(body.draftCount || 0),
+          detail: body.detail || err.detail || ''
+        };
+        blockedError = t('settings.connections.removeBlockedBody');
+      } else {
+        blockedError = err instanceof ApiError && err.status === 422 ? localizeApiErrorWithCode(err) : localizeError(err);
+      }
+    } finally {
+      blockedBusy = false;
+    }
+  }
+
+  async function removeMailboxDiscardAll() {
+    await removeMailboxForce(true);
+  }
+
+  // -------- IMAP/SMTP form --------
+  function resetAddForm() {
+    form = {
+      name: '', email: '', displayName: '',
+      imapHost: '', imapPort: 993, imapTls: 'tls', imapUser: '', imapPassword: '',
+      smtpHost: '', smtpPort: 465, smtpTls: 'tls', smtpUser: '', smtpPassword: '',
+      reuseImapCredentials: false, sentPolicy: 'server', sentFolderId: ''
+    };
+    testFolders = [];
+    folderMapping = {};
+    imapTest = 'idle';
+    smtpTest = 'idle';
+    imapTestError = '';
+    smtpTestError = '';
+    createError = '';
+    createFieldErrors = {};
+    showMapping = false;
+  }
+
+  function openAdd() {
+    resetAddForm();
+    addOpen = true;
+  }
+
+  function validEmail(v: string): boolean {
+    return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v.trim());
+  }
+
+  function buildMailboxPayload() {
+    const reuse = form.reuseImapCredentials;
+    return {
+      name: form.name.trim(),
+      email: form.email.trim(),
+      displayName: form.displayName.trim(),
+      imap: {
+        host: form.imapHost.trim(),
+        port: Number(form.imapPort),
+        tlsMode: form.imapTls,
+        username: form.imapUser.trim(),
+        password: form.imapPassword || undefined
+      },
+      smtp: {
+        host: form.smtpHost.trim(),
+        port: Number(form.smtpPort),
+        tlsMode: form.smtpTls,
+        username: reuse ? (form.imapUser.trim() || form.smtpUser.trim()) : form.smtpUser.trim(),
+        reuseImapCredentials: reuse,
+        password: reuse ? undefined : (form.smtpPassword || undefined)
+      },
+      sentPolicy: form.sentPolicy,
+      sentFolderId: form.sentPolicy === 'append' ? form.sentFolderId || undefined : undefined
+    };
+  }
+
+  function validateSide(side: 'imap' | 'smtp'): Record<string, string> {
+    const errs: Record<string, string> = {};
+    if (side === 'imap') {
+      if (!form.imapHost.trim()) errs.imapHost = t('common.required');
+      const port = Number(form.imapPort);
+      if (!Number.isInteger(port) || port < 1 || port > 65535) errs.imapPort = t('common.invalidValue');
+      if (!form.imapUser.trim()) errs.imapUser = t('common.required');
+      if (!form.imapPassword) errs.imapPassword = t('settings.connections.passwordRequired');
+    } else {
+      if (!form.smtpHost.trim()) errs.smtpHost = t('common.required');
+      const port = Number(form.smtpPort);
+      if (!Number.isInteger(port) || port < 1 || port > 65535) errs.smtpPort = t('common.invalidValue');
+      if (!form.reuseImapCredentials && !form.smtpUser.trim()) errs.smtpUser = t('common.required');
+      if (!form.reuseImapCredentials && !form.smtpPassword) errs.smtpPassword = t('settings.connections.passwordRequired');
+    }
+    return errs;
+  }
+
+  async function testSide(side: 'imap' | 'smtp') {
+    if (side === 'imap' ? imapTest === 'busy' : smtpTest === 'busy') return;
+    createFieldErrors = validateSide(side);
+    if (Object.keys(createFieldErrors).length) return;
+    if (side === 'imap') {
+      imapTest = 'busy';
+      imapTestError = '';
+    } else {
+      smtpTest = 'busy';
+      smtpTestError = '';
+    }
+    try {
+      const res = await api.mailboxes.test(buildMailboxPayload());
+      if (side === 'imap') {
+        const ok = Boolean(res.imap?.ok);
+        imapTest = ok ? 'ok' : 'fail';
+        imapTestError = res.imap?.error || '';
+        const list = res.folders || res.imap?.folders || [];
+        if (list.length) {
+          testFolders = list;
+          showMapping = true;
+          if (Object.keys(folderMapping).length === 0) {
+            const mapped: Record<string, string> = {};
+            for (const f of list) {
+              if (f.role && MAPPABLE_ROLES.includes(f.role as (typeof MAPPABLE_ROLES)[number]) && !mapped[f.role]) mapped[f.role] = f.providerId || '';
+            }
+            folderMapping = mapped;
+          }
+        }
+      } else {
+        const ok = Boolean(res.smtp?.ok);
+        smtpTest = ok ? 'ok' : 'fail';
+        smtpTestError = res.smtp?.error || '';
+      }
+    } catch (err) {
+      const msg = err instanceof ApiError && err.status === 422 ? localizeApiErrorWithCode(err) : localizeError(err);
+      if (side === 'imap') {
+        imapTest = 'fail';
+        imapTestError = msg;
+      } else {
+        smtpTest = 'fail';
+        smtpTestError = msg;
+      }
+    }
+  }
+
+  async function createMailbox() {
+    if (creating) return;
+    createError = '';
+    const errs: Record<string, string> = {};
+    if (!form.name.trim()) errs.name = t('settings.connections.mailboxName');
+    if (!form.email.trim() || !validEmail(form.email)) errs.email = t('settings.connections.mailboxEmail');
+    Object.assign(errs, validateSide('imap'), validateSide('smtp'));
+    createFieldErrors = errs;
+    if (Object.keys(errs).length) {
+      createError = t('settings.connections.testBothRequired');
+      return;
+    }
+    creating = true;
+    try {
+      const payload = buildMailboxPayload() as unknown as Parameters<typeof api.mailboxes.create>[0];
+      if (Object.keys(folderMapping).length) {
+        (payload as unknown as Record<string, unknown>).folderMapping = Object.fromEntries(Object.entries(folderMapping).filter(([, v]) => Boolean(v)));
+      }
+      await api.mailboxes.create(payload);
+      addOpen = false;
+      app.toast({ title: t('settings.connections.mailboxCreated'), variant: 'success' });
+      await refreshMailboxes();
+      await loadAll();
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 422) {
+        createFieldErrors = err.fieldErrors();
+        createError = createFieldErrors.imap || createFieldErrors.smtp || localizeApiErrorWithCode(err);
+      } else {
+        createError = t('settings.connections.mailboxCreateFailed', { reason: localizeError(err) });
+      }
+    } finally {
+      creating = false;
+    }
+  }
+
+  function fmt(iso?: string): string {
+    if (!iso) return t('settings.maintenance.never');
+    try { return fmtDate(iso, 'yyyy-MM-dd HH:mm', ''); } catch { return iso; }
+  }
+
+  const hasProviders = $derived(Boolean(providers));
+</script>
+
+<div class="flex flex-col gap-4">
+  {#if oauthNotice}
+    <div class={cn('banner', oauthNotice.kind === 'ok' ? 'banner-success' : 'banner-destructive')} role="status">
+      {#if oauthNotice.kind === 'ok'}<CheckCircle2 class="mt-0.5 size-4 shrink-0" aria-hidden="true" />{:else}<CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" />{/if}
+      <span class="flex-1">{oauthNotice.text}</span>
+      <Button variant="ghost" size="sm" onclick={() => { oauthNotice = null; }}>{t('common.dismiss')}</Button>
+    </div>
+  {/if}
+
+  {#if loadError}
+    <div class="banner banner-destructive" role="alert"><CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span class="flex-1">{loadError}</span><Button variant="outline" size="sm" onclick={loadAll}>{t('common.retry')}</Button></div>
+  {:else if loading && !providers && mailboxes.length === 0}
+    <div class="flex flex-col gap-3"><Skeleton className="h-36 w-full" /><Skeleton className="h-36 w-full" /><Skeleton className="h-28 w-full" /></div>
+  {:else}
+    <p class="text-[11px] text-muted-foreground">{t('settings.connections.intro')}</p>
+
+    <!-- OAuth providers -->
+    <section>
+      <h2 class="mb-2 flex items-center gap-1.5 text-sm font-semibold"><KeyRound class="size-4" aria-hidden="true" /> {t('settings.connections.oauthTitle')}</h2>
+      <div class="grid gap-3 lg:grid-cols-2">
+        {#each providerMeta as p (p.id)}
+          {@const ed = providerEdits[p.id]}
+          {@const callback = p.info?.callbackUrl || ''}
+          <div class="panel flex flex-col gap-2.5">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="flex items-center gap-2">
+                <h3 class="text-sm font-semibold">{p.name}</h3>
+                {#if p.configured}<Badge variant="success">{t('settings.connections.connected')}</Badge>{:else}<Badge variant="outline">{t('settings.connections.providerNotConfigured')}</Badge>{/if}
+                {#if p.info?.hasSecret}<Badge variant="outline">{t('settings.connections.secretConfigured')}</Badge>{/if}
+              </div>
+              {#if p.configured}
+                <Button variant="ghost" size="sm" onclick={() => askClearProvider(p.id)}>{t('settings.connections.clearProvider')}</Button>
+              {/if}
+            </div>
+            <div>
+              <span class="label-text">{t('settings.connections.callbackUrl')}</span>
+              <div class="mt-1 flex items-center gap-1.5">
+                <code class="min-w-0 flex-1 break-all rounded-md border border-border bg-muted/25 px-2 py-1.5 font-mono text-[10.5px]">{callback || '—'}</code>
+                <IconButton label={t('settings.connections.copyCallback')} size="sm" disabled={!callback} onclick={() => copyCallback(p.id)}>
+                  {#if copiedCallback === p.id}<Check class="size-3.5 text-success-fg" aria-hidden="true" />{:else}<Copy class="size-3.5" aria-hidden="true" />{/if}
+                </IconButton>
+              </div>
+              <p class="mt-1 text-[10.5px] text-muted-foreground">{t('settings.connections.callbackHint')}</p>
+            </div>
+            {#if ed.error}<div class="banner banner-destructive" role="alert"><CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span>{ed.error}</span></div>{/if}
+            <div class="grid gap-2 sm:grid-cols-2">
+              <label class="flex flex-col gap-1">
+                <span class="label-text">{t('settings.connections.clientId')}</span>
+                <Input value={ed.clientId} autocomplete="off" aria-label={t('settings.connections.clientId')} oninput={(e) => { ed.clientId = e.currentTarget.value; }} />
+              </label>
+              <label class="flex flex-col gap-1">
+                <span class="label-text">{t('settings.connections.clientSecret')}</span>
+                <Input type="password" autocomplete="new-password" value={ed.secret} placeholder={p.info?.hasSecret ? t('settings.connections.secretKeep') : t('common.optional')} aria-label={t('settings.connections.clientSecret')} oninput={(e) => { ed.secret = e.currentTarget.value; }} />
+              </label>
+            </div>
+            <div class="flex flex-wrap items-center justify-end gap-1.5">
+              {#if p.info?.hasSecret}<span class="mr-auto text-[10.5px] text-muted-foreground">{t('settings.connections.secretConfigured')} · {t('settings.connections.secretReplace')} / {t('settings.connections.clientSecret')}</span>{/if}
+              <Button variant="outline" size="sm" loading={ed.saving} onclick={() => saveProvider(p.id)}>{t('settings.connections.saveProvider')}</Button>
+              <Button variant="primary" size="sm" disabled={!p.configured} onclick={() => authorize(p.id)}><Link2 class="size-3.5" aria-hidden="true" /> {p.id === 'gmail' ? t('settings.connections.connectGmail') : t('settings.connections.connectGraph')}</Button>
+            </div>
+            {#if !p.configured}<p class="text-[10.5px] text-muted-foreground">{t('settings.connections.oauthNotConfiguredHint')}</p>{/if}
+          </div>
+        {/each}
+      </div>
+    </section>
+
+    <!-- Mailboxes -->
+    <section class="panel">
+      <div class="flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <h2 class="flex items-center gap-1.5 text-sm font-semibold"><Mail class="size-4" aria-hidden="true" /> {t('settings.connections.mailboxesTitle')}</h2>
+          <p class="mt-0.5 text-[11px] text-muted-foreground">{t('settings.connections.intro')}</p>
+        </div>
+        <div class="flex flex-wrap gap-1.5">
+          <Button variant="ghost" size="sm" loading={loading} onclick={loadAll}><RefreshCw class="size-3.5" aria-hidden="true" /> {t('common.refresh')}</Button>
+          <Button variant="primary" size="sm" onclick={openAdd}><Plus class="size-3.5" aria-hidden="true" /> {t('settings.connections.addImap')}</Button>
+        </div>
+      </div>
+
+      {#if mailboxes.length === 0}
+        <div class="mt-3 flex flex-col items-center gap-2 rounded-lg border border-dashed border-border py-8 text-center">
+          <Mail class="size-6 text-muted-foreground" aria-hidden="true" />
+          <p class="text-sm font-medium">{t('settings.connections.noMailboxes')}</p>
+          <Button variant="outline" size="sm" onclick={openAdd}><Plus class="size-3.5" aria-hidden="true" /> {t('settings.connections.addImap')}</Button>
+        </div>
+      {:else}
+        <ul class="mt-3 flex flex-col gap-2">
+          {#each mailboxes as m (m.id)}
+            {@const busy = actionBusy[m.id] || ''}
+            <li class="rounded-lg border border-border bg-muted/15 p-3">
+              <div class="flex flex-wrap items-start gap-2">
+                <div class="min-w-0 flex-1">
+                  <div class="flex flex-wrap items-center gap-1.5">
+                    <h3 class="truncate text-[13px] font-semibold">{m.name}</h3>
+                    <Badge variant="outline">{providerName(m.provider)}</Badge>
+                    <Badge variant={m.state === 'active' ? 'success' : m.state === 'error' ? 'destructive' : 'warning'}>{mailboxStateLabel(m.state)}</Badge>
+                    {#if m.initialSync || !m.lastSuccessAt}<Badge variant="outline">{t('settings.connections.initialSyncStarting')}</Badge>{:else}<Badge variant="outline">{t('settings.connections.initialSyncDone')}</Badge>{/if}
+                    {#if m.possibleGap}<Badge variant="warning">{t('settings.connections.gap')}</Badge>{/if}
+                    {#if !m.hasCredential}<Badge variant="destructive">{t('settings.connections.passwordRequired')}</Badge>{/if}
+                  </div>
+                  <p class="mt-0.5 break-all text-[11px] text-muted-foreground">{m.email} · {m.displayName || m.name}</p>
+                  <dl class="mt-1.5 grid grid-cols-2 gap-x-3 gap-y-0.5 text-[10.5px] text-muted-foreground sm:grid-cols-3">
+                    <div class="flex gap-1"><dt>{t('settings.connections.lastSuccess', { time: fmt(m.lastSuccessAt) })}</dt></div>
+                    <div class="flex gap-1"><dt>{t('settings.connections.nextCheck', { time: fmt(m.nextRunAt) })}</dt></div>
+                    <div class="flex gap-1"><dt>{t('settings.maintenance.state')}:</dt><dd class="text-foreground/80">{m.initialSync ? t('settings.connections.initialSyncStarting') : mailboxStateLabel(m.state)}</dd></div>
+                  </dl>
+                  {#if m.lastError}<p class="mt-1 flex items-start gap-1 text-[11px] text-destructive"><CircleAlert class="mt-0.5 size-3.5 shrink-0" aria-hidden="true" /><span>{errorCategory(m.lastError)} · <span class="break-all">{m.lastError}</span></span></p>{/if}
+                  {#if m.possibleGap}<p class="mt-1 flex items-start gap-1 text-[11px] text-warning-fg"><TriangleAlert class="mt-0.5 size-3.5 shrink-0" aria-hidden="true" /><span>{m.gapNote || t('settings.connections.gap')}</span></p>{/if}
+                  {#if actionErrors[m.id]}<p class="mt-1 text-[11px] text-destructive" role="alert">{actionErrors[m.id]}</p>{/if}
+                </div>
+                <div class="flex flex-wrap items-center gap-1">
+                  {#if m.state === 'paused'}
+                    <Button variant="outline" size="sm" loading={busy === 'resume'} disabled={Boolean(busy)} onclick={() => mailboxAction(m, 'resume')}><Play class="size-3.5" aria-hidden="true" /> {t('settings.connections.resume')}</Button>
+                  {:else}
+                    <Button variant="outline" size="sm" loading={busy === 'pause'} disabled={Boolean(busy)} onclick={() => mailboxAction(m, 'pause')}><Pause class="size-3.5" aria-hidden="true" /> {t('settings.connections.pause')}</Button>
+                  {/if}
+                  <Button variant="outline" size="sm" loading={busy === 'reconnect'} disabled={Boolean(busy)} onclick={() => reconnectMailbox(m)}><RotateCw class="size-3.5" aria-hidden="true" /> {t('settings.connections.reconnect')}</Button>
+                  <Button variant="ghost" size="sm" loading={busy === 'refresh'} disabled={Boolean(busy)} onclick={() => mailboxAction(m, 'refresh')} aria-label={t('sidebar.refresh')}><RefreshCw class="size-3.5" aria-hidden="true" /></Button>
+                  <Button variant="ghost" size="sm" disabled={Boolean(busy)} onclick={() => askClearCache(m)}>{t('settings.connections.clearCache')}</Button>
+                  <Button variant="ghost" size="sm" disabled={Boolean(busy)} onclick={() => askRemove(m)} aria-label={t('settings.connections.remove')}><Trash2 class="size-3.5" aria-hidden="true" /></Button>
+                </div>
+              </div>
+            </li>
+          {/each}
+        </ul>
+      {/if}
+    </section>
+  {/if}
+</div>
+
+<!-- Clear provider confirm -->
+<AlertDialog
+  bind:open={clearProviderOpen}
+  title={t('settings.connections.clearProviderConfirmTitle')}
+  description={t('settings.connections.clearProviderConfirmBody')}
+  confirmLabel={t('settings.connections.clearProvider')}
+  destructive
+  onConfirm={clearProvider}
+  onCancel={() => { clearingProvider = ''; }}
+/>
+
+<!-- Clear mailbox cache confirm -->
+<AlertDialog
+  bind:open={clearCacheOpen}
+  title={t('settings.connections.clearCache')}
+  description={t('settings.connections.clearCacheConfirmBody', { name: clearCacheTarget?.name || '' })}
+  confirmLabel={t('settings.connections.clearCache')}
+  destructive
+  onConfirm={clearMailboxCache}
+  onCancel={() => { clearCacheTarget = null; }}
+/>
+
+<!-- Remove mailbox confirm -->
+<AlertDialog
+  bind:open={removeOpen}
+  title={t('settings.connections.removeTitle', { name: removingTarget?.name || '' })}
+  description={t('settings.connections.removeConfirmBody', { name: removingTarget?.name || '' })}
+  confirmLabel={t('settings.connections.remove')}
+  destructive
+  pending={removeBusy}
+  onConfirm={removeMailbox}
+  onCancel={() => { removingTarget = null; }}
+/>
+
+<!-- Blocked removal dialog -->
+<Dialog bind:open={blockedOpen} title={t('settings.connections.removeBlockedTitle')} description={t('settings.connections.removeBlockedBody')} size="md">
+  <div class="flex flex-col gap-3">
+    {#if blockedError}<div class="banner banner-destructive" role="alert"><CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span>{blockedError}</span></div>{/if}
+    <div class="banner banner-warning"><ShieldAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span>{t('settings.connections.removeBlockedBody')}</span></div>
+    <dl class="grid grid-cols-2 gap-2 text-xs">
+      <div class="rounded-md border border-border bg-muted/25 p-2.5"><dt class="text-[11px] text-muted-foreground">{t('settings.connections.draftCountLabel')}</dt><dd class="mt-0.5 text-lg font-semibold tabular-nums">{blockedInfo.draftCount}</dd></div>
+      <div class="rounded-md border border-border bg-muted/25 p-2.5"><dt class="text-[11px] text-muted-foreground">{t('settings.connections.unresolvedAttemptsLabel')}</dt><dd class="mt-0.5 text-lg font-semibold tabular-nums">{blockedInfo.unresolvedAttempts}</dd></div>
+    </dl>
+    {#if blockedInfo.detail}<p class="break-words text-[11px] text-muted-foreground">{blockedInfo.detail}</p>{/if}
+    {#if blockedInfo.draftCount > 0}
+      <p class="flex items-start gap-1.5 text-[11px] text-muted-foreground"><Info class="mt-0.5 size-3.5 shrink-0" aria-hidden="true" /><span>{t('settings.connections.resolveDrafts')}</span></p>
+    {/if}
+    {#if blockedInfo.unresolvedAttempts > 0}
+      <p class="flex items-start gap-1.5 text-[11px] text-warning-fg"><TriangleAlert class="mt-0.5 size-3.5 shrink-0" aria-hidden="true" /><span>{t('settings.connections.resolveAttempts')}</span></p>
+    {/if}
+    <div class="flex flex-wrap justify-end gap-2">
+      <Button variant="ghost" disabled={blockedBusy} onclick={() => { blockedOpen = false; blockedTarget = null; }}>{t('common.cancel')}</Button>
+      {#if blockedInfo.draftCount > 0}
+        <Button variant="outline" loading={blockedBusy && blockedInfo.draftCount > 0} disabled={blockedBusy} onclick={discardDrafts}>{t('settings.connections.resolveDrafts')}</Button>
+      {/if}
+      <Button variant="destructive" loading={blockedBusy} disabled={blockedBusy} onclick={removeMailboxDiscardAll}>
+        {blockedBusy ? t('common.working') : t('settings.connections.discardAndRemove')}
+      </Button>
+    </div>
+  </div>
+</Dialog>
+
+<!-- IMAP/SMTP add dialog -->
+<Dialog bind:open={addOpen} title={t('settings.connections.addImapTitle')} description={t('settings.connections.intro')} size="xl">
+  <form class="flex flex-col gap-3" onsubmit={(e) => { e.preventDefault(); void createMailbox(); }}>
+    {#if createError}<div class="banner banner-destructive" role="alert"><CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span>{createError}</span></div>{/if}
+    <div class="grid gap-3 sm:grid-cols-3">
+      <label class="flex flex-col gap-1">
+        <span class="label-text">{t('settings.connections.mailboxName')}</span>
+        <Input bind:value={form.name} invalid={Boolean(createFieldErrors.name)} aria-label={t('settings.connections.mailboxName')} />
+        {#if createFieldErrors.name}<p class="field-error">{createFieldErrors.name}</p>{/if}
+      </label>
+      <label class="flex flex-col gap-1">
+        <span class="label-text">{t('settings.connections.mailboxEmail')}</span>
+        <Input type="email" bind:value={form.email} invalid={Boolean(createFieldErrors.email)} aria-label={t('settings.connections.mailboxEmail')} />
+        {#if createFieldErrors.email}<p class="field-error">{createFieldErrors.email}</p>{/if}
+      </label>
+      <label class="flex flex-col gap-1">
+        <span class="label-text">{t('settings.connections.displayName')}</span>
+        <Input bind:value={form.displayName} aria-label={t('settings.connections.displayName')} />
+      </label>
+    </div>
+
+    <!-- Incoming -->
+    <fieldset class="rounded-lg border border-border p-3">
+      <legend class="flex items-center gap-1.5 px-1 text-xs font-semibold"><Server class="size-3.5" aria-hidden="true" /> {t('settings.connections.incomingTitle')}</legend>
+      <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <label class="flex flex-col gap-1 lg:col-span-2">
+          <span class="label-text">{t('settings.connections.host')}</span>
+          <Input bind:value={form.imapHost} invalid={Boolean(createFieldErrors.imapHost)} placeholder="imap.example.com" className="font-mono" aria-label={t('settings.connections.host')} />
+          {#if createFieldErrors.imapHost}<p class="field-error">{createFieldErrors.imapHost}</p>{/if}
+        </label>
+        <label class="flex flex-col gap-1">
+          <span class="label-text">{t('settings.connections.port')}</span>
+          <Input type="number" min={1} max={65535} bind:value={form.imapPort} invalid={Boolean(createFieldErrors.imapPort)} aria-label={t('settings.connections.port')} />
+          {#if createFieldErrors.imapPort}<p class="field-error">{createFieldErrors.imapPort}</p>{/if}
+        </label>
+        <label class="flex flex-col gap-1">
+          <span class="label-text">{t('settings.connections.tlsMode')}</span>
+          <Select value={form.imapTls} options={tlsOptions} ariaLabel={t('settings.connections.tlsMode')} onValueChange={(v) => { form.imapTls = v; }} />
+        </label>
+        <label class="flex flex-col gap-1 lg:col-span-2">
+          <span class="label-text">{t('settings.connections.username')}</span>
+          <Input bind:value={form.imapUser} autocomplete="username" invalid={Boolean(createFieldErrors.imapUser)} aria-label={t('settings.connections.username')} />
+          {#if createFieldErrors.imapUser}<p class="field-error">{createFieldErrors.imapUser}</p>{/if}
+        </label>
+        <label class="flex flex-col gap-1 lg:col-span-2">
+          <span class="label-text">{t('settings.connections.password')}</span>
+          <Input type="password" autocomplete="new-password" bind:value={form.imapPassword} invalid={Boolean(createFieldErrors.imapPassword)} aria-label={t('settings.connections.password')} />
+          {#if createFieldErrors.imapPassword}<p class="field-error">{createFieldErrors.imapPassword}</p>{/if}
+        </label>
+      </div>
+      <div class="mt-2 flex flex-wrap items-center gap-2">
+        <Button variant="outline" size="sm" loading={imapTest === 'busy'} onclick={() => testSide('imap')}><Play class="size-3.5" aria-hidden="true" /> {t('settings.connections.testIncoming')}</Button>
+        {#if imapTest === 'ok'}<span class="flex items-center gap-1 text-[11px] text-success-fg"><CheckCircle2 class="size-3.5" aria-hidden="true" /> {t('settings.connections.testSummaryIncomingOk')}</span>
+        {:else if imapTest === 'fail'}<span class="flex items-center gap-1 text-[11px] text-destructive" role="alert"><CircleAlert class="size-3.5" aria-hidden="true" /> {imapTestError || t('settings.connections.testFailed', { reason: t('common.error') })}</span>{/if}
+      </div>
+    </fieldset>
+
+    <!-- Outgoing -->
+    <fieldset class="rounded-lg border border-border p-3">
+      <legend class="flex items-center gap-1.5 px-1 text-xs font-semibold"><Send class="size-3.5" aria-hidden="true" /> {t('settings.connections.outgoingTitle')}</legend>
+      <label class="mb-3 flex items-start gap-2 text-xs">
+        <Switch checked={form.reuseImapCredentials} ariaLabel={t('settings.connections.reuseCredentials')} onCheckedChange={(v) => { form.reuseImapCredentials = v; }} />
+        <span><span class="block font-medium">{t('settings.connections.reuseCredentials')}</span><span class="mt-0.5 block text-[10.5px] text-muted-foreground">{t('settings.connections.reuseCredentialsHint')}</span></span>
+      </label>
+      <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <label class="flex flex-col gap-1 lg:col-span-2">
+          <span class="label-text">{t('settings.connections.host')}</span>
+          <Input bind:value={form.smtpHost} invalid={Boolean(createFieldErrors.smtpHost)} placeholder="smtp.example.com" className="font-mono" aria-label={t('settings.connections.host')} />
+          {#if createFieldErrors.smtpHost}<p class="field-error">{createFieldErrors.smtpHost}</p>{/if}
+        </label>
+        <label class="flex flex-col gap-1">
+          <span class="label-text">{t('settings.connections.port')}</span>
+          <Input type="number" min={1} max={65535} bind:value={form.smtpPort} invalid={Boolean(createFieldErrors.smtpPort)} aria-label={t('settings.connections.port')} />
+          {#if createFieldErrors.smtpPort}<p class="field-error">{createFieldErrors.smtpPort}</p>{/if}
+        </label>
+        <label class="flex flex-col gap-1">
+          <span class="label-text">{t('settings.connections.tlsMode')}</span>
+          <Select value={form.smtpTls} options={tlsOptions} ariaLabel={t('settings.connections.tlsMode')} onValueChange={(v) => { form.smtpTls = v; }} />
+        </label>
+        {#if !form.reuseImapCredentials}
+          <label class="flex flex-col gap-1 lg:col-span-2">
+            <span class="label-text">{t('settings.connections.smtpUsername')}</span>
+            <Input bind:value={form.smtpUser} autocomplete="off" invalid={Boolean(createFieldErrors.smtpUser)} aria-label={t('settings.connections.smtpUsername')} />
+            {#if createFieldErrors.smtpUser}<p class="field-error">{createFieldErrors.smtpUser}</p>{/if}
+          </label>
+          <label class="flex flex-col gap-1 lg:col-span-2">
+            <span class="label-text">{t('settings.connections.smtpPassword')}</span>
+            <Input type="password" autocomplete="new-password" bind:value={form.smtpPassword} invalid={Boolean(createFieldErrors.smtpPassword)} aria-label={t('settings.connections.smtpPassword')} />
+            {#if createFieldErrors.smtpPassword}<p class="field-error">{createFieldErrors.smtpPassword}</p>{/if}
+          </label>
+        {/if}
+      </div>
+      <div class="mt-2 flex flex-wrap items-center gap-2">
+        <Button variant="outline" size="sm" loading={smtpTest === 'busy'} onclick={() => testSide('smtp')}><Play class="size-3.5" aria-hidden="true" /> {t('settings.connections.testOutgoing')}</Button>
+        {#if smtpTest === 'ok'}<span class="flex items-center gap-1 text-[11px] text-success-fg"><CheckCircle2 class="size-3.5" aria-hidden="true" /> {t('settings.connections.testSummaryOutgoingOk')}</span>
+        {:else if smtpTest === 'fail'}<span class="flex items-center gap-1 text-[11px] text-destructive" role="alert"><CircleAlert class="size-3.5" aria-hidden="true" /> {smtpTestError || t('settings.connections.testFailed', { reason: t('common.error') })}</span>{/if}
+      </div>
+    </fieldset>
+
+    <!-- Sent policy -->
+    <div class="grid gap-3 sm:grid-cols-2">
+      <label class="flex flex-col gap-1">
+        <span class="label-text">{t('settings.connections.sentPolicy')}</span>
+        <Select value={form.sentPolicy} options={sentPolicyOptions} ariaLabel={t('settings.connections.sentPolicy')} onValueChange={(v) => { form.sentPolicy = v; }} />
+      </label>
+      {#if form.sentPolicy === 'append'}
+        <label class="flex flex-col gap-1">
+          <span class="label-text">{t('settings.connections.sentFolder')}</span>
+          <Select
+            value={form.sentFolderId}
+            options={[{ value: '', label: t('settings.identity.folderNone') }, ...folderCandidates.map((f) => ({ value: f.id, label: f.name }))]}
+            disabled={folderCandidates.length === 0}
+            ariaLabel={t('settings.connections.sentFolder')}
+            onValueChange={(v) => { form.sentFolderId = v; }}
+          />
+        </label>
+      {/if}
+    </div>
+
+    <!-- Folder mapping -->
+    <div class="rounded-lg border border-border">
+      <button type="button" class="flex w-full items-center gap-2 px-3 py-2 text-left text-xs font-medium" aria-expanded={showMapping} onclick={() => { showMapping = !showMapping; }}>
+        {#if showMapping}<ChevronDown class="size-3.5" aria-hidden="true" />{:else}<ChevronRight class="size-3.5" aria-hidden="true" />{/if}
+        <FolderTree class="size-3.5" aria-hidden="true" /> {t('settings.connections.folderMappingTitle')}
+        <span class="ml-auto font-normal text-muted-foreground">{folderCandidates.length ? `${folderCandidates.length}` : ''}</span>
+      </button>
+      {#if showMapping}
+        <div class="border-t border-border p-3">
+          {#if folderCandidates.length === 0}
+            <p class="text-[11px] text-muted-foreground">{t('settings.connections.folderMappingHint')}</p>
+          {:else}
+            <p class="mb-2 text-[11px] text-muted-foreground">{t('settings.connections.folderMappingHint')}</p>
+            <div class="grid gap-2 sm:grid-cols-2">
+              {#each MAPPABLE_ROLES as role (role)}
+                <label class="grid grid-cols-[6.5rem_1fr] items-center gap-2">
+                  <span class="text-xs">{folderRoleLabel(role)}</span>
+                  <Select
+                    value={folderMapping[role] || ''}
+                    options={[{ value: '', label: t('settings.identity.folderNone') }, ...folderCandidates.map((f) => ({ value: f.id, label: f.name }))]}
+                    ariaLabel={`${folderRoleLabel(role)} · ${t('settings.connections.folderMappingTitle')}`}
+                    onValueChange={(v) => { folderMapping = { ...folderMapping, [role]: v }; }}
+                  />
+                </label>
+              {/each}
+            </div>
+          {/if}
+        </div>
+      {/if}
+    </div>
+
+    <p class="text-[10.5px] text-muted-foreground">{t('settings.connections.manualFolderMapping')} · {t('settings.connections.tlsMode')}: {t('settings.connections.tlsImplicit')} / {t('settings.connections.tlsStarttls')}</p>
+
+    <div class="flex flex-wrap justify-end gap-2 border-t border-border pt-3">
+      <Button variant="ghost" type="button" disabled={creating} onclick={() => { addOpen = false; }}>{t('common.cancel')}</Button>
+      <Button variant="primary" type="submit" loading={creating}>{creating ? t('settings.connections.creatingMailbox') : t('settings.connections.createMailbox')}</Button>
+    </div>
+  </form>
+</Dialog>
