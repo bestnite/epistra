@@ -1,0 +1,717 @@
+package api
+
+import (
+	"context"
+	"errors"
+	"mime"
+	"net/http"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/danielgtaylor/huma/v2"
+	"github.com/go-chi/chi/v5"
+
+	"mail/internal/app"
+	"mail/internal/domain"
+	"mail/internal/mimeparse"
+	"mail/internal/reader"
+)
+
+type messageCursor struct {
+	BeforeTime time.Time `json:"beforeTime"`
+	BeforeID   string    `json:"beforeId"`
+}
+
+type messagePageResponse struct {
+	Messages   []messageRow   `json:"messages"`
+	NextCursor *messageCursor `json:"nextCursor,omitempty"`
+	Source     string         `json:"source"`
+}
+
+type messagesListInput struct {
+	Session    string `cookie:"mail_session"`
+	MailboxID  string `query:"mailboxId"`
+	FolderID   string `query:"folderId"`
+	FolderRole string `query:"folderRole"`
+	Filter     string `query:"filter"`
+	Q          string `query:"q"`
+	BeforeTime string `query:"beforeTime"`
+	BeforeID   string `query:"beforeId"`
+	Limit      int    `query:"limit"`
+}
+
+type messagesListOutput struct {
+	Body messagePageResponse
+}
+
+func (s *Server) handleMessagesList(ctx context.Context, in *messagesListInput) (*messagesListOutput, error) {
+	_, core, err := s.authWeb(ctx, in.Session, "", false)
+	if err != nil {
+		return nil, err
+	}
+	mailboxID := strings.TrimSpace(in.MailboxID)
+	folderID := strings.TrimSpace(in.FolderID)
+	beforeID := strings.TrimSpace(in.BeforeID)
+	search := strings.TrimSpace(in.Q)
+	var fields []domain.FieldError
+	if len(mailboxID) > mailMaxFieldLen || mailHasControl(mailboxID) {
+		fields = append(fields, domain.FieldError{Field: "mailboxId", Message: "mailboxId is invalid"})
+	}
+	if len(folderID) > mailMaxFieldLen || mailHasControl(folderID) {
+		fields = append(fields, domain.FieldError{Field: "folderId", Message: "folderId is invalid"})
+	}
+	if folderID != "" && mailboxID == "" {
+		fields = append(fields, domain.FieldError{Field: "folderId", Message: "folderId requires mailboxId"})
+	}
+	if len(beforeID) > mailMaxFieldLen || mailHasControl(beforeID) {
+		fields = append(fields, domain.FieldError{Field: "beforeId", Message: "beforeId is invalid"})
+	}
+	if len(search) > mailMaxQueryLen || mailHasControl(search) {
+		fields = append(fields, domain.FieldError{Field: "q", Message: "q is invalid"})
+	}
+	unreadOnly, flaggedOnly := false, false
+	switch strings.ToLower(strings.TrimSpace(in.Filter)) {
+	case "", "all":
+	case "unread":
+		unreadOnly = true
+	case "flagged":
+		flaggedOnly = true
+	default:
+		fields = append(fields, domain.FieldError{Field: "filter", Message: "filter must be all, unread or flagged"})
+	}
+	role := strings.ToLower(strings.TrimSpace(in.FolderRole))
+	if role != "" && role != "all" && !mailValidFolderRole(role) {
+		fields = append(fields, domain.FieldError{Field: "folderRole", Message: "folderRole is invalid"})
+	}
+	var beforeTime time.Time
+	if raw := strings.TrimSpace(in.BeforeTime); raw != "" {
+		t, err := time.Parse(time.RFC3339Nano, raw)
+		if err != nil {
+			fields = append(fields, domain.FieldError{Field: "beforeTime", Message: "beforeTime must be RFC3339"})
+		} else {
+			beforeTime = t.UTC()
+		}
+	}
+	if len(fields) > 0 {
+		return nil, ValidationError(fields)
+	}
+	if mailboxID != "" {
+		if _, err := loadMailbox(ctx, core, mailboxID); err != nil {
+			return nil, err
+		}
+	}
+	roleFilter := domain.FolderRole("")
+	if folderID == "" {
+		if role == "" {
+			roleFilter = domain.FolderInbox
+		} else if role != "all" {
+			roleFilter = domain.FolderRole(role)
+		}
+	}
+	limit := parseMessagePageLimit(ctx, core, mailboxID, in.Limit)
+	reqLimit := limit
+	if limit < mailMaxPageLimit {
+		reqLimit = limit + 1
+	}
+	rows, err := core.Store.Messages().ListMessages(ctx, domain.MessageQuery{
+		MailboxID:   mailboxID,
+		FolderID:    folderID,
+		FolderRole:  roleFilter,
+		UnreadOnly:  unreadOnly,
+		FlaggedOnly: flaggedOnly,
+		Search:      search,
+		BeforeTime:  beforeTime,
+		BeforeID:    beforeID,
+		Limit:       reqLimit,
+	})
+	if err != nil {
+		return nil, MapError(err)
+	}
+	hasMore := false
+	if len(rows) > limit {
+		hasMore = true
+		rows = rows[:limit]
+	} else if limit >= mailMaxPageLimit && len(rows) == limit {
+		hasMore = true
+	}
+	mailboxes, err := mailboxesByID(ctx, core)
+	if err != nil {
+		return nil, MapError(err)
+	}
+	outRows := make([]messageRow, 0, len(rows))
+	for _, m := range rows {
+		mb := mailboxes[m.MailboxID]
+		outRows = append(outRows, makeMessageRow(m, mb.Name, mb.Email))
+	}
+	out := &messagesListOutput{}
+	out.Body.Messages = outRows
+	out.Body.Source = "cache"
+	if hasMore && len(rows) > 0 {
+		last := rows[len(rows)-1]
+		out.Body.NextCursor = &messageCursor{BeforeTime: last.ReceivedAt.UTC(), BeforeID: last.ID}
+	}
+	return out, nil
+}
+
+type messageDetailInput struct {
+	Session string `cookie:"mail_session"`
+	ID      string `path:"id"`
+	Mode    string `query:"mode"`
+}
+
+type messageDetailOutput struct {
+	Body *reader.Detail
+}
+
+func (s *Server) handleMessageDetail(ctx context.Context, in *messageDetailInput) (*messageDetailOutput, error) {
+	sess, core, err := s.authWeb(ctx, in.Session, "", false)
+	if err != nil {
+		return nil, err
+	}
+	mode := strings.ToLower(strings.TrimSpace(in.Mode))
+	switch mode {
+	case "", "html", "simplified", "text":
+	default:
+		return nil, FieldError("mode", "mode must be html, simplified or text")
+	}
+	mailboxID, _, err := domain.ParseMessageID(in.ID)
+	if err != nil {
+		return nil, APIError(http.StatusNotFound, "not_found", "message not found")
+	}
+	mb, err := loadMailbox(ctx, core, mailboxID)
+	if err != nil {
+		return nil, err
+	}
+	if mb.State == domain.MailboxNeedsReauth {
+		return nil, APIError(http.StatusConflict, "reauthorization_required", "mailbox requires reauthorization")
+	}
+	if core.Reader == nil {
+		return nil, APIError(http.StatusServiceUnavailable, "unavailable", "reader is unavailable")
+	}
+	detail, err := core.Reader.Detail(ctx, sess.ID, in.ID, mode)
+	if err != nil {
+		return nil, MapError(err)
+	}
+	if detail == nil {
+		return nil, APIError(http.StatusNotFound, "not_found", "message not found")
+	}
+	out := &messageDetailOutput{}
+	out.Body = detail
+	return out, nil
+}
+
+type mutationResult struct {
+	ID          string `json:"id"`
+	OK          bool   `json:"ok"`
+	Error       string `json:"error,omitempty"`
+	Unsupported bool   `json:"unsupported,omitempty"`
+}
+
+type messagesMutateInput struct {
+	Session string `cookie:"mail_session"`
+	CSRF    string `header:"X-CSRF-Token"`
+	Body    struct {
+		IDs      []string `json:"ids,omitempty"`
+		ID       string   `json:"id,omitempty"`
+		Op       string   `json:"op,omitempty"`
+		FolderID string   `json:"folderId,omitempty"`
+	}
+}
+
+type messagesMutateOutput struct {
+	Body struct {
+		Results []mutationResult `json:"results"`
+	}
+}
+
+func validMutationOp(op string) bool {
+	switch op {
+	case "read", "unread", "flag", "unflag", "archive", "trash", "move", "add_label", "remove_label":
+		return true
+	}
+	return false
+}
+
+func mutationNeedsFolder(op string) bool {
+	return op == "move" || op == "add_label" || op == "remove_label"
+}
+
+func (s *Server) handleMessagesMutate(ctx context.Context, in *messagesMutateInput) (*messagesMutateOutput, error) {
+	_, core, err := s.authWeb(ctx, in.Session, in.CSRF, true)
+	if err != nil {
+		return nil, err
+	}
+	op := strings.ToLower(strings.TrimSpace(in.Body.Op))
+	folderID := strings.TrimSpace(in.Body.FolderID)
+	var fields []domain.FieldError
+	if !validMutationOp(op) {
+		fields = append(fields, domain.FieldError{Field: "op", Message: "op is not supported"})
+	}
+	if mutationNeedsFolder(op) {
+		if folderID == "" {
+			fields = append(fields, domain.FieldError{Field: "folderId", Message: "folderId is required for this operation"})
+		} else if len(folderID) > mailMaxFieldLen || mailHasControl(folderID) {
+			fields = append(fields, domain.FieldError{Field: "folderId", Message: "folderId is invalid"})
+		}
+	}
+	rawIDs := append([]string(nil), in.Body.IDs...)
+	if single := strings.TrimSpace(in.Body.ID); single != "" {
+		found := false
+		for _, id := range rawIDs {
+			if strings.TrimSpace(id) == single {
+				found = true
+				break
+			}
+		}
+		if !found {
+			rawIDs = append(rawIDs, single)
+		}
+	}
+	ids := make([]string, 0, len(rawIDs))
+	seen := make(map[string]bool, len(rawIDs))
+	for _, id := range rawIDs {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			fields = append(fields, domain.FieldError{Field: "ids", Message: "message ids must not be empty"})
+			continue
+		}
+		if len(id) > 1024 || mailHasControl(id) {
+			fields = append(fields, domain.FieldError{Field: "ids", Message: "message id is invalid"})
+			continue
+		}
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		ids = append(ids, id)
+	}
+	if len(ids) == 0 {
+		fields = append(fields, domain.FieldError{Field: "ids", Message: "at least one message id is required"})
+	}
+	if len(ids) > mailMaxMutateIDs {
+		fields = append(fields, domain.FieldError{Field: "ids", Message: "at most 200 message ids are allowed"})
+	}
+	if len(fields) > 0 {
+		return nil, ValidationError(fields)
+	}
+
+	results := make([]mutationResult, len(ids))
+	sem := make(chan struct{}, 4)
+	var wg sync.WaitGroup
+	for i, id := range ids {
+		wg.Add(1)
+		go func(idx int, messageID string) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			results[idx] = s.mutateOneMessage(ctx, core, messageID, op, folderID)
+		}(i, id)
+	}
+	wg.Wait()
+	out := &messagesMutateOutput{}
+	out.Body.Results = results
+	return out, nil
+}
+
+func (s *Server) mutateOneMessage(ctx context.Context, core *app.Core, id, op, folderID string) mutationResult {
+	res := mutationResult{ID: id}
+	mailboxID, providerID, err := domain.ParseMessageID(id)
+	if err != nil {
+		res.Error = "invalid_message_id"
+		return res
+	}
+	mb, err := core.Store.Mailboxes().GetMailbox(ctx, mailboxID)
+	if err != nil || mb == nil {
+		if err != nil && !errors.Is(err, domain.ErrNotFound) {
+			res.Error = providerErrorCategory(err)
+		} else {
+			res.Error = "mailbox_not_found"
+		}
+		return res
+	}
+	if mb.State == domain.MailboxNeedsReauth {
+		res.Error = "reauthorization_required"
+		return res
+	}
+	if core.Factory == nil {
+		res.Error = "unavailable"
+		return res
+	}
+	providerFolderID := ""
+	if mutationNeedsFolder(op) {
+		folders, ferr := core.Store.Folders().ListFolders(ctx, mb.ID)
+		if ferr != nil {
+			res.Error = providerErrorCategory(ferr)
+			return res
+		}
+		providerFolderID = resolveProviderFolderID(folders, folderID)
+		if providerFolderID == "" {
+			res.Error = "invalid_folder"
+			return res
+		}
+	}
+	opCtx, cancel := providerOpContext(ctx, core, mb.ID)
+	defer cancel()
+	prov, err := core.Factory.ForMailbox(opCtx, mb)
+	if err != nil {
+		res.Error = providerErrorCategory(err)
+		return res
+	}
+	defer prov.Close()
+	caps, err := prov.Capabilities(opCtx)
+	if err != nil {
+		res.Error = providerErrorCategory(err)
+		if res.Error == "provider_error" {
+			res.Error = "capabilities_unavailable"
+		}
+		return res
+	}
+	supported := false
+	switch op {
+	case "read", "unread", "flag", "unflag":
+		supported = caps.Flags
+	case "archive":
+		supported = caps.Archive
+	case "trash":
+		supported = caps.Trash
+	case "move":
+		supported = caps.Move
+	case "add_label", "remove_label":
+		supported = caps.Labels
+	}
+	if !supported {
+		res.Error = "unsupported"
+		res.Unsupported = true
+		return res
+	}
+	mutation := domain.Mutation{Op: op}
+	if mutationNeedsFolder(op) {
+		mutation.FolderID = providerFolderID
+	}
+	if err := prov.Mutate(opCtx, providerID, mutation); err != nil {
+		res.Error = providerErrorCategory(err)
+		res.Unsupported = errors.Is(err, domain.ErrUnsupported)
+		return res
+	}
+	// Best-effort cache maintenance after the provider accepted the change.
+	switch op {
+	case "read", "unread", "flag", "unflag":
+		meta, gerr := core.Store.Messages().GetMessage(ctx, id)
+		if gerr == nil && meta != nil && meta.MailboxID == mb.ID {
+			unread, flagged := meta.Unread, meta.Flagged
+			switch op {
+			case "read":
+				unread = false
+			case "unread":
+				unread = true
+			case "flag":
+				flagged = true
+			case "unflag":
+				flagged = false
+			}
+			_ = core.Store.Messages().UpdateFlags(ctx, id, unread, flagged)
+		}
+	case "archive", "trash", "move", "remove_label":
+		_ = core.Store.Messages().DeleteMessage(ctx, id)
+	case "add_label":
+		// Retain the row; membership will refresh on the next sync.
+	}
+	res.OK = true
+	return res
+}
+
+func (s *Server) rawAuthWeb(w http.ResponseWriter, r *http.Request) (*domain.Session, *app.Core, bool) {
+	token := ""
+	if c, err := r.Cookie(SessionCookieName); err == nil && c != nil {
+		token = c.Value
+	}
+	sess, core, err := s.authWeb(r.Context(), token, "", false)
+	if err != nil {
+		WriteAPIError(w, err)
+		return nil, nil, false
+	}
+	return sess, core, true
+}
+
+func (s *Server) lookupMessageProvider(ctx context.Context, core *app.Core, messageID string) (*domain.Mailbox, string, domain.Provider, context.Context, context.CancelFunc, error) {
+	mailboxID, providerID, err := domain.ParseMessageID(messageID)
+	if err != nil {
+		return nil, "", nil, nil, nil, APIError(http.StatusNotFound, "not_found", "message not found")
+	}
+	mb, err := core.Store.Mailboxes().GetMailbox(ctx, mailboxID)
+	if err != nil || mb == nil {
+		if err != nil && !errors.Is(err, domain.ErrNotFound) {
+			return nil, "", nil, nil, nil, MapError(err)
+		}
+		return nil, "", nil, nil, nil, APIError(http.StatusNotFound, "not_found", "message not found")
+	}
+	if mb.State == domain.MailboxNeedsReauth {
+		return nil, "", nil, nil, nil, APIError(http.StatusConflict, "reauthorization_required", "mailbox requires reauthorization")
+	}
+	if core.Factory == nil {
+		return nil, "", nil, nil, nil, APIError(http.StatusServiceUnavailable, "unavailable", "provider is unavailable")
+	}
+	opCtx, cancel := providerOpContext(ctx, core, mb.ID)
+	prov, err := core.Factory.ForMailbox(opCtx, mb)
+	if err != nil {
+		cancel()
+		return nil, "", nil, nil, nil, mapMailProviderError(err)
+	}
+	return mb, providerID, prov, opCtx, cancel, nil
+}
+
+func (s *Server) handleMessageEML(w http.ResponseWriter, r *http.Request) {
+	_, core, ok := s.rawAuthWeb(w, r)
+	if !ok {
+		return
+	}
+	messageID := chi.URLParam(r, "id")
+	mb, providerID, prov, opCtx, cancel, err := s.lookupMessageProvider(r.Context(), core, messageID)
+	if err != nil {
+		WriteAPIError(w, err)
+		return
+	}
+	defer cancel()
+	defer prov.Close()
+	_ = mb
+	caps, err := prov.Capabilities(opCtx)
+	if err != nil {
+		WriteAPIError(w, mapMailProviderError(err))
+		return
+	}
+	if !caps.RawDownload {
+		WriteAPIError(w, APIError(http.StatusUnprocessableEntity, "unsupported", "raw download is not supported"))
+		return
+	}
+	raw, err := prov.FetchRaw(opCtx, providerID)
+	if err != nil {
+		WriteAPIError(w, mapMailProviderError(err))
+		return
+	}
+	if int64(len(raw)) > mailMaxRawBytes {
+		WriteAPIError(w, APIError(http.StatusRequestEntityTooLarge, "too_large", "message is too large"))
+		return
+	}
+	h := w.Header()
+	h.Set("Content-Type", "application/octet-stream")
+	h.Set("Content-Disposition", `attachment; filename="message.eml"`)
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Cache-Control", "no-store")
+	h.Set("Referrer-Policy", "no-referrer")
+	h.Set("Content-Length", strconv.Itoa(len(raw)))
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(raw)
+}
+
+func validAttachmentPartID(partID string) bool {
+	if partID == "" || len(partID) > 64 {
+		return false
+	}
+	for i := 0; i < len(partID); i++ {
+		c := partID[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func attachmentBaseType(raw string) string {
+	ct := strings.TrimSpace(raw)
+	if ct == "" {
+		return ""
+	}
+	if parsed, _, err := mime.ParseMediaType(ct); err == nil && parsed != "" {
+		return strings.ToLower(strings.TrimSpace(parsed))
+	}
+	if i := strings.IndexByte(ct, ';'); i >= 0 {
+		ct = ct[:i]
+	}
+	return strings.ToLower(strings.TrimSpace(ct))
+}
+
+func isSafeRasterType(mediaType string) bool {
+	switch mediaType {
+	case "image/png", "image/jpeg", "image/gif", "image/webp":
+		return true
+	}
+	return false
+}
+
+func isActiveContentType(mediaType string) bool {
+	if mediaType == "" {
+		return true
+	}
+	if strings.HasPrefix(mediaType, "multipart/") || strings.HasPrefix(mediaType, "message/") {
+		return true
+	}
+	if strings.HasSuffix(mediaType, "+xml") || strings.HasSuffix(mediaType, "+html") {
+		return true
+	}
+	if strings.Contains(mediaType, "javascript") || strings.Contains(mediaType, "ecmascript") {
+		return true
+	}
+	switch mediaType {
+	case "text/html", "application/xhtml+xml", "image/svg+xml", "application/xml", "text/xml":
+		return true
+	}
+	return false
+}
+
+func attachmentResponseContentType(raw string) (mediaType string, safeRaster bool) {
+	base := attachmentBaseType(raw)
+	if base == "" {
+		return "application/octet-stream", false
+	}
+	if isSafeRasterType(base) {
+		return base, true
+	}
+	if isActiveContentType(base) {
+		return "application/octet-stream", false
+	}
+	// Only a well-formed type/subtype header is preserved; anything else is
+	// served as opaque bytes.
+	parts := strings.SplitN(base, "/", 2)
+	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
+		return "application/octet-stream", false
+	}
+	for _, r := range base {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '/' || r == '.' || r == '+' || r == '-' {
+			continue
+		}
+		return "application/octet-stream", false
+	}
+	return base, false
+}
+
+func sanitizeAttachmentFilename(raw string) string {
+	name := strings.TrimSpace(raw)
+	if i := strings.LastIndexAny(name, `/\`); i >= 0 {
+		name = name[i+1:]
+	}
+	var b strings.Builder
+	for _, r := range name {
+		switch {
+		case r < 0x20 || r == 0x7f:
+			continue
+		case r == '"' || r == '\\' || r == '/' || r == ';' || r == '%':
+			continue
+		case r > 0x7e:
+			b.WriteByte('_')
+		default:
+			b.WriteRune(r)
+		}
+		if b.Len() >= 120 {
+			break
+		}
+	}
+	out := strings.TrimSpace(strings.Trim(b.String(), ". "))
+	if out == "" || out == "." || out == ".." {
+		return "attachment"
+	}
+	return out
+}
+
+func (s *Server) handleMessageAttachment(w http.ResponseWriter, r *http.Request) {
+	_, core, ok := s.rawAuthWeb(w, r)
+	if !ok {
+		return
+	}
+	messageID := chi.URLParam(r, "id")
+	partID := chi.URLParam(r, "partId")
+	if !validAttachmentPartID(partID) {
+		WriteAPIError(w, APIError(http.StatusUnprocessableEntity, "invalid_part_id", "invalid attachment identifier"))
+		return
+	}
+	_, providerID, prov, opCtx, cancel, err := s.lookupMessageProvider(r.Context(), core, messageID)
+	if err != nil {
+		WriteAPIError(w, err)
+		return
+	}
+	defer cancel()
+	defer prov.Close()
+	raw, err := prov.FetchRaw(opCtx, providerID)
+	if err != nil {
+		WriteAPIError(w, mapMailProviderError(err))
+		return
+	}
+	if int64(len(raw)) > mailMaxRawBytes {
+		WriteAPIError(w, APIError(http.StatusRequestEntityTooLarge, "too_large", "message is too large"))
+		return
+	}
+	opts := mimeparse.DefaultOptions()
+	opts.MaxRawBytes = mailMaxRawBytes
+	data, contentType, filename, _, partErr := mimeparse.PartBytesWithOptions(raw, partID, opts)
+	if partErr != nil {
+		switch {
+		case errors.Is(partErr, domain.ErrNotFound):
+			WriteAPIError(w, APIError(http.StatusNotFound, "not_found", "attachment not found"))
+		case errors.Is(partErr, domain.ErrTooLarge):
+			WriteAPIError(w, APIError(http.StatusRequestEntityTooLarge, "too_large", "attachment is too large"))
+		case errors.Is(partErr, domain.ErrInvalid):
+			WriteAPIError(w, APIError(http.StatusUnprocessableEntity, "invalid_attachment", "attachment is invalid"))
+		default:
+			WriteAPIError(w, MapError(partErr))
+		}
+		return
+	}
+	if int64(len(data)) > mailMaxRawBytes {
+		WriteAPIError(w, APIError(http.StatusRequestEntityTooLarge, "too_large", "attachment is too large"))
+		return
+	}
+	mediaType, safeRaster := attachmentResponseContentType(contentType)
+	inline := safeRaster && r.URL.Query().Get("inline") == "1"
+	disposition := "attachment"
+	if inline {
+		disposition = "inline"
+	}
+	safeName := sanitizeAttachmentFilename(filename)
+	h := w.Header()
+	h.Set("Content-Type", mediaType)
+	h.Set("Content-Disposition", disposition+`; filename="`+safeName+`"`)
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Cache-Control", "no-store")
+	h.Set("Referrer-Policy", "no-referrer")
+	h.Set("Content-Security-Policy", "default-src 'none'; sandbox")
+	h.Set("Content-Length", strconv.Itoa(len(data)))
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(data)
+}
+
+func init() {
+	registerMount(func(api huma.API, s *Server) {
+		huma.Register(api, huma.Operation{
+			OperationID: "messages-list",
+			Method:      http.MethodGet,
+			Path:        "/api/messages",
+			Summary:     "List recent cached messages",
+			Tags:        []string{"messages"},
+			Errors:      []int{401, 404, 409, 422, 503},
+		}, s.handleMessagesList)
+
+		huma.Register(api, huma.Operation{
+			OperationID: "messages-get",
+			Method:      http.MethodGet,
+			Path:        "/api/messages/{id}",
+			Summary:     "Open one message with sanitized viewer content",
+			Tags:        []string{"messages"},
+			Errors:      []int{401, 404, 409, 422, 503, 504},
+		}, s.handleMessageDetail)
+
+		huma.Register(api, WithJSONBodyLimit(huma.Operation{
+			OperationID: "messages-mutate",
+			Method:      http.MethodPost,
+			Path:        "/api/messages/mutate",
+			Summary:     "Apply message operations with per-message results",
+			Tags:        []string{"messages"},
+			Errors:      []int{400, 401, 403, 409, 422, 503},
+		}), s.handleMessagesMutate)
+	})
+	registerRawMount(func(r chi.Router, s *Server) {
+		r.Get("/api/messages/{id}/eml", s.handleMessageEML)
+		r.Get("/api/messages/{id}/attachments/{partId}", s.handleMessageAttachment)
+	})
+}

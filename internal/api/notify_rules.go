@@ -1,0 +1,1376 @@
+package api
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"regexp"
+	"sort"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/danielgtaylor/huma/v2"
+
+	"mail/internal/app"
+	"mail/internal/domain"
+	"mail/internal/notifications"
+	"mail/internal/settings"
+	"mail/internal/textsafe"
+)
+
+const (
+	notifyRuleMatcherMaxEntries = 50
+	notifyRuleMatcherMaxRunes   = 256
+	notifyRuleDestinationMax    = 50
+	notifyRuleIDMaxBytes        = 128
+)
+
+// notifyRuleInput is the create/update payload for one routing rule. Slices
+// replace stored values on update. enabled defaults to true when omitted on
+// create.
+type notifyRuleInput struct {
+	Enabled              *bool    `json:"enabled,omitempty"`
+	MailboxID            string   `json:"mailboxId,omitempty"`
+	MatchFromAddresses   []string `json:"matchFromAddresses,omitempty"`
+	MatchFromDomains     []string `json:"matchFromDomains,omitempty"`
+	MatchListIDs         []string `json:"matchListIds,omitempty"`
+	MatchSubjectContains []string `json:"matchSubjectContains,omitempty"`
+	Action               string   `json:"action,omitempty"`
+	DestinationIDs       []string `json:"destinationIds,omitempty"`
+}
+
+// notifyRuleDTO is the public rule shape. Matcher arrays are always present so
+// clients can reliably distinguish a full rule from a summary reference.
+type notifyRuleDTO struct {
+	ID                   string     `json:"id,omitempty"`
+	Position             int        `json:"position"`
+	Enabled              bool       `json:"enabled"`
+	MailboxID            string     `json:"mailboxId,omitempty"`
+	MatchFromAddresses   []string   `json:"matchFromAddresses"`
+	MatchFromDomains     []string   `json:"matchFromDomains"`
+	MatchListIDs         []string   `json:"matchListIds"`
+	MatchSubjectContains []string   `json:"matchSubjectContains"`
+	Action               string     `json:"action"`
+	DestinationIDs       []string   `json:"destinationIds,omitempty"`
+	CreatedAt            *time.Time `json:"createdAt,omitempty"`
+	UpdatedAt            *time.Time `json:"updatedAt,omitempty"`
+}
+
+func notifyRuleDTOFrom(r *domain.Rule) *notifyRuleDTO {
+	if r == nil {
+		return nil
+	}
+	out := &notifyRuleDTO{
+		ID:                   r.ID,
+		Position:             r.Position,
+		Enabled:              r.Enabled,
+		MailboxID:            r.MailboxID,
+		MatchFromAddresses:   append([]string{}, r.MatchFromAddresses...),
+		MatchFromDomains:     append([]string{}, r.MatchFromDomains...),
+		MatchListIDs:         append([]string{}, r.MatchListIDs...),
+		MatchSubjectContains: append([]string{}, r.MatchSubject...),
+		Action:               r.Action,
+		DestinationIDs:       append([]string(nil), r.DestinationIDs...),
+	}
+	if !r.CreatedAt.IsZero() {
+		t := r.CreatedAt.UTC()
+		out.CreatedAt = &t
+	}
+	if !r.UpdatedAt.IsZero() {
+		t := r.UpdatedAt.UTC()
+		out.UpdatedAt = &t
+	}
+	return out
+}
+
+type notifyRuleListOutput struct {
+	Body struct {
+		Rules []notifyRuleDTO `json:"rules"`
+	}
+}
+
+type notifyRuleOutput struct {
+	Body notifyRuleDTO
+}
+
+type notifyRuleListInput struct {
+	Session string `cookie:"mail_session"`
+}
+
+type notifyRuleCreateInput struct {
+	Session string `cookie:"mail_session"`
+	CSRF    string `header:"X-CSRF-Token"`
+	Body    notifyRuleInput
+}
+
+type notifyRuleUpdateInput struct {
+	Session string `cookie:"mail_session"`
+	CSRF    string `header:"X-CSRF-Token"`
+	ID      string `path:"id"`
+	Body    notifyRuleInput
+}
+
+type notifyRuleIDInput struct {
+	Session string `cookie:"mail_session"`
+	CSRF    string `header:"X-CSRF-Token"`
+	ID      string `path:"id"`
+}
+
+type notifyRuleOrderInput struct {
+	Session string `cookie:"mail_session"`
+	CSRF    string `header:"X-CSRF-Token"`
+	Body    struct {
+		IDs []string `json:"ids"`
+	}
+}
+
+type notifyRuleOrderOutput struct {
+	Body struct {
+		OK    bool            `json:"ok"`
+		Rules []notifyRuleDTO `json:"rules"`
+	}
+}
+
+type notifyOKOutput struct {
+	Body struct {
+		OK bool `json:"ok"`
+	}
+}
+
+func notifyMatcherLimitError(field string, count int) *domain.FieldError {
+	if count > notifyRuleMatcherMaxEntries {
+		return &domain.FieldError{Field: field, Message: "at most 50 entries are allowed"}
+	}
+	return nil
+}
+
+func normalizeNotifyEmailList(values []string) ([]string, *domain.FieldError) {
+	if len(values) == 0 {
+		return nil, nil
+	}
+	if ferr := notifyMatcherLimitError("matchFromAddresses", len(values)); ferr != nil {
+		return nil, ferr
+	}
+	out := make([]string, 0, len(values))
+	seen := make(map[string]bool, len(values))
+	for _, raw := range values {
+		v := strings.TrimSpace(raw)
+		if v == "" {
+			return nil, &domain.FieldError{Field: "matchFromAddresses", Message: "entries must be non-empty"}
+		}
+		if utf8.RuneCountInString(v) > notifyRuleMatcherMaxRunes || notifyHasUnsafeText(v) {
+			return nil, &domain.FieldError{Field: "matchFromAddresses", Message: "entries must be at most 256 characters without control characters"}
+		}
+		if strings.ContainsAny(v, "<>()") {
+			return nil, &domain.FieldError{Field: "matchFromAddresses", Message: "entries must be bare email addresses without display names"}
+		}
+		norm, err := domain.NormalizeEmail(v)
+		if err != nil {
+			return nil, &domain.FieldError{Field: "matchFromAddresses", Message: "entries must be bare valid email addresses"}
+		}
+		if !seen[norm] {
+			seen[norm] = true
+			out = append(out, norm)
+		}
+	}
+	if len(out) == 0 {
+		return nil, nil
+	}
+	return out, nil
+}
+
+func normalizeNotifyDomainList(values []string) ([]string, *domain.FieldError) {
+	if len(values) == 0 {
+		return nil, nil
+	}
+	if ferr := notifyMatcherLimitError("matchFromDomains", len(values)); ferr != nil {
+		return nil, ferr
+	}
+	out := make([]string, 0, len(values))
+	seen := make(map[string]bool, len(values))
+	for _, raw := range values {
+		v := strings.TrimSpace(raw)
+		if v == "" {
+			return nil, &domain.FieldError{Field: "matchFromDomains", Message: "entries must be non-empty"}
+		}
+		if utf8.RuneCountInString(v) > notifyRuleMatcherMaxRunes || notifyHasUnsafeText(v) {
+			return nil, &domain.FieldError{Field: "matchFromDomains", Message: "entries must be at most 256 characters without control characters"}
+		}
+		norm, err := domain.NormalizeDomain(v)
+		if err != nil {
+			return nil, &domain.FieldError{Field: "matchFromDomains", Message: "entries must be valid domains"}
+		}
+		if domain.IsPublicSuffix(norm) {
+			return nil, &domain.FieldError{Field: "matchFromDomains", Message: "entries must be exact non-public-suffix domains"}
+		}
+		if !seen[norm] {
+			seen[norm] = true
+			out = append(out, norm)
+		}
+	}
+	if len(out) == 0 {
+		return nil, nil
+	}
+	return out, nil
+}
+
+func normalizeNotifyListIDList(values []string) ([]string, *domain.FieldError) {
+	if len(values) == 0 {
+		return nil, nil
+	}
+	if ferr := notifyMatcherLimitError("matchListIds", len(values)); ferr != nil {
+		return nil, ferr
+	}
+	out := make([]string, 0, len(values))
+	seen := make(map[string]bool, len(values))
+	for _, raw := range values {
+		v := strings.TrimSpace(raw)
+		if v == "" {
+			return nil, &domain.FieldError{Field: "matchListIds", Message: "entries must be non-empty"}
+		}
+		if utf8.RuneCountInString(v) > notifyRuleMatcherMaxRunes || notifyHasUnsafeText(v) {
+			return nil, &domain.FieldError{Field: "matchListIds", Message: "entries must be at most 256 characters without control characters"}
+		}
+		id := notifications.ParseListID(v)
+		if id == "" || len(id) > notifyRuleMatcherMaxRunes {
+			return nil, &domain.FieldError{Field: "matchListIds", Message: "entries must be exact List-ID identifiers"}
+		}
+		if !seen[id] {
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	if len(out) == 0 {
+		return nil, nil
+	}
+	return out, nil
+}
+
+func normalizeNotifySubjectList(values []string) ([]string, *domain.FieldError) {
+	if len(values) == 0 {
+		return nil, nil
+	}
+	if ferr := notifyMatcherLimitError("matchSubjectContains", len(values)); ferr != nil {
+		return nil, ferr
+	}
+	out := make([]string, 0, len(values))
+	seen := make(map[string]bool, len(values))
+	for _, raw := range values {
+		v := strings.TrimSpace(raw)
+		if v == "" {
+			return nil, &domain.FieldError{Field: "matchSubjectContains", Message: "entries must be non-empty"}
+		}
+		if utf8.RuneCountInString(v) > notifyRuleMatcherMaxRunes || notifyHasUnsafeText(v) {
+			return nil, &domain.FieldError{Field: "matchSubjectContains", Message: "entries must be at most 256 characters without control characters"}
+		}
+		key := strings.ToLower(v)
+		if !seen[key] {
+			seen[key] = true
+			out = append(out, v)
+		}
+	}
+	if len(out) == 0 {
+		return nil, nil
+	}
+	return out, nil
+}
+
+func normalizeNotifyDestinationIDList(values []string) ([]string, *domain.FieldError) {
+	if len(values) == 0 {
+		return nil, nil
+	}
+	if len(values) > notifyRuleDestinationMax {
+		return nil, &domain.FieldError{Field: "destinationIds", Message: "at most 50 destination ids are allowed"}
+	}
+	out := make([]string, 0, len(values))
+	seen := make(map[string]bool, len(values))
+	for _, raw := range values {
+		v := strings.TrimSpace(raw)
+		if v == "" {
+			return nil, &domain.FieldError{Field: "destinationIds", Message: "entries must be non-empty"}
+		}
+		if len(v) > notifyRuleIDMaxBytes || notifyHasUnsafeText(v) {
+			return nil, &domain.FieldError{Field: "destinationIds", Message: "entries must be valid destination ids"}
+		}
+		if !seen[v] {
+			seen[v] = true
+			out = append(out, v)
+		}
+	}
+	if len(out) == 0 {
+		return nil, nil
+	}
+	return out, nil
+}
+
+// normalizeNotifyRuleInput validates and canonicalizes matcher values. It does
+// not check that referenced destinations still exist; create/update call
+// validateNotifyRuleDestinations, while dry-run preview reports missing
+// targets as skipped instead.
+func (s *Server) normalizeNotifyRuleInput(ctx context.Context, core *app.Core, in *notifyRuleInput, base *domain.Rule) (*domain.Rule, []domain.FieldError, error) {
+	if in == nil {
+		return nil, []domain.FieldError{{Field: "rule", Message: "rule is required"}}, nil
+	}
+	rule := &domain.Rule{Enabled: true}
+	if base != nil {
+		rule.ID = base.ID
+		rule.Position = base.Position
+		rule.Enabled = base.Enabled
+		rule.CreatedAt = base.CreatedAt
+		rule.UpdatedAt = base.UpdatedAt
+	}
+	if in.Enabled != nil {
+		rule.Enabled = *in.Enabled
+	}
+	var fields []domain.FieldError
+	add := func(field, msg string) {
+		fields = append(fields, domain.FieldError{Field: field, Message: msg})
+	}
+	rule.Action = strings.ToLower(strings.TrimSpace(in.Action))
+	switch rule.Action {
+	case "mute", "notify":
+	case "":
+		add("action", "action is required")
+	default:
+		add("action", "action must be mute or notify")
+	}
+	rule.MailboxID = strings.TrimSpace(in.MailboxID)
+	if rule.MailboxID != "" {
+		if len(rule.MailboxID) > notifyRuleIDMaxBytes || notifyHasUnsafeText(rule.MailboxID) {
+			add("mailboxId", "mailboxId is invalid")
+		} else if core == nil || core.Store == nil {
+			add("mailboxId", "mailboxId is invalid")
+		} else if _, err := core.Store.Mailboxes().GetMailbox(ctx, rule.MailboxID); err != nil {
+			if errors.Is(err, domain.ErrNotFound) {
+				add("mailboxId", "mailbox does not exist")
+			} else {
+				return nil, nil, err
+			}
+		}
+	}
+	if vals, ferr := normalizeNotifyEmailList(in.MatchFromAddresses); ferr != nil {
+		fields = append(fields, *ferr)
+	} else {
+		rule.MatchFromAddresses = vals
+	}
+	if vals, ferr := normalizeNotifyDomainList(in.MatchFromDomains); ferr != nil {
+		fields = append(fields, *ferr)
+	} else {
+		rule.MatchFromDomains = vals
+	}
+	if vals, ferr := normalizeNotifyListIDList(in.MatchListIDs); ferr != nil {
+		fields = append(fields, *ferr)
+	} else {
+		rule.MatchListIDs = vals
+	}
+	if vals, ferr := normalizeNotifySubjectList(in.MatchSubjectContains); ferr != nil {
+		fields = append(fields, *ferr)
+	} else {
+		rule.MatchSubject = vals
+	}
+	if vals, ferr := normalizeNotifyDestinationIDList(in.DestinationIDs); ferr != nil {
+		fields = append(fields, *ferr)
+	} else {
+		rule.DestinationIDs = vals
+	}
+	return rule, fields, nil
+}
+
+func notifyValidateRuleSyntax(r *domain.Rule) []domain.FieldError {
+	if r == nil {
+		return []domain.FieldError{{Field: "rule", Message: "rule is required"}}
+	}
+	var fields []domain.FieldError
+	if err := notifications.ValidateRuleConfig(r); err != nil {
+		var ve *domain.ValidationError
+		if errors.As(err, &ve) {
+			fields = append(fields, ve.Fields...)
+		} else {
+			fields = append(fields, domain.FieldError{Field: "rule", Message: "invalid rule"})
+		}
+	}
+	if r.Action == "mute" && len(r.DestinationIDs) > 0 {
+		fields = append(fields, domain.FieldError{Field: "destinationIds", Message: "mute rules must not specify destinations"})
+	}
+	return fields
+}
+
+func notifyValidateRuleDestinations(ctx context.Context, core *app.Core, r *domain.Rule) ([]domain.FieldError, error) {
+	if r == nil || r.Action != "notify" || len(r.DestinationIDs) == 0 {
+		return nil, nil
+	}
+	destinations, err := core.Store.Destinations().ListDestinations(ctx)
+	if err != nil {
+		return nil, err
+	}
+	known := make(map[string]bool, len(destinations))
+	for i := range destinations {
+		known[destinations[i].ID] = true
+	}
+	for _, id := range r.DestinationIDs {
+		if !known[id] {
+			return []domain.FieldError{{Field: "destinationIds", Message: "rule references an unknown destination"}}, nil
+		}
+	}
+	return nil, nil
+}
+
+func notifyMaxRulePosition(rules []domain.Rule) int {
+	maxPos := 0
+	for i := range rules {
+		if rules[i].Position > maxPos {
+			maxPos = rules[i].Position
+		}
+	}
+	return maxPos
+}
+
+func (s *Server) handleNotifyRulesList(ctx context.Context, in *notifyRuleListInput) (*notifyRuleListOutput, error) {
+	_, core, err := s.authWeb(ctx, in.Session, "", false)
+	if err != nil {
+		return nil, err
+	}
+	rules, err := core.Store.Rules().ListRules(ctx)
+	if err != nil {
+		return nil, MapError(err)
+	}
+	out := &notifyRuleListOutput{}
+	out.Body.Rules = make([]notifyRuleDTO, 0, len(rules))
+	for i := range rules {
+		out.Body.Rules = append(out.Body.Rules, *notifyRuleDTOFrom(&rules[i]))
+	}
+	return out, nil
+}
+
+func (s *Server) handleNotifyRuleCreate(ctx context.Context, in *notifyRuleCreateInput) (*notifyRuleOutput, error) {
+	_, core, err := s.authWeb(ctx, in.Session, in.CSRF, true)
+	if err != nil {
+		return nil, err
+	}
+	if core.Store == nil {
+		return nil, APIError(http.StatusServiceUnavailable, "unavailable", "notifications are unavailable")
+	}
+	rule, fields, err := s.normalizeNotifyRuleInput(ctx, core, &in.Body, nil)
+	if err != nil {
+		return nil, MapError(err)
+	}
+	fields = append(fields, notifyValidateRuleSyntax(rule)...)
+	if len(fields) == 0 {
+		destFields, err := notifyValidateRuleDestinations(ctx, core, rule)
+		if err != nil {
+			return nil, MapError(err)
+		}
+		fields = append(fields, destFields...)
+	}
+	if len(fields) > 0 {
+		return nil, ValidationError(notifyDedupeFields(fields))
+	}
+	rules, err := core.Store.Rules().ListRules(ctx)
+	if err != nil {
+		return nil, MapError(err)
+	}
+	now := time.Now().UTC()
+	rule.ID = domain.NewID("rule")
+	rule.Position = notifyMaxRulePosition(rules) + 1
+	rule.CreatedAt = now
+	rule.UpdatedAt = now
+	if err := core.Store.Rules().CreateRule(ctx, rule); err != nil {
+		return nil, MapError(err)
+	}
+	return &notifyRuleOutput{Body: *notifyRuleDTOFrom(rule)}, nil
+}
+
+func (s *Server) handleNotifyRuleUpdate(ctx context.Context, in *notifyRuleUpdateInput) (*notifyRuleOutput, error) {
+	_, core, err := s.authWeb(ctx, in.Session, in.CSRF, true)
+	if err != nil {
+		return nil, err
+	}
+	if core.Store == nil {
+		return nil, APIError(http.StatusServiceUnavailable, "unavailable", "notifications are unavailable")
+	}
+	existing, err := core.Store.Rules().GetRule(ctx, in.ID)
+	if err != nil {
+		return nil, MapError(err)
+	}
+	rule, fields, err := s.normalizeNotifyRuleInput(ctx, core, &in.Body, existing)
+	if err != nil {
+		return nil, MapError(err)
+	}
+	fields = append(fields, notifyValidateRuleSyntax(rule)...)
+	if len(fields) == 0 {
+		destFields, err := notifyValidateRuleDestinations(ctx, core, rule)
+		if err != nil {
+			return nil, MapError(err)
+		}
+		fields = append(fields, destFields...)
+	}
+	if len(fields) > 0 {
+		return nil, ValidationError(notifyDedupeFields(fields))
+	}
+	now := time.Now().UTC()
+	rule.ID = existing.ID
+	rule.Position = existing.Position
+	rule.CreatedAt = existing.CreatedAt
+	rule.UpdatedAt = now
+	if err := core.Store.Rules().UpdateRule(ctx, rule); err != nil {
+		return nil, MapError(err)
+	}
+	return &notifyRuleOutput{Body: *notifyRuleDTOFrom(rule)}, nil
+}
+
+func (s *Server) handleNotifyRuleDelete(ctx context.Context, in *notifyRuleIDInput) (*notifyOKOutput, error) {
+	_, core, err := s.authWeb(ctx, in.Session, in.CSRF, true)
+	if err != nil {
+		return nil, err
+	}
+	if core.Store == nil {
+		return nil, APIError(http.StatusServiceUnavailable, "unavailable", "notifications are unavailable")
+	}
+	if _, err := core.Store.Rules().GetRule(ctx, in.ID); err != nil {
+		return nil, MapError(err)
+	}
+	if err := core.Store.Rules().DeleteRule(ctx, in.ID); err != nil {
+		return nil, MapError(err)
+	}
+	out := &notifyOKOutput{}
+	out.Body.OK = true
+	return out, nil
+}
+
+func (s *Server) handleNotifyRuleOrder(ctx context.Context, in *notifyRuleOrderInput) (*notifyRuleOrderOutput, error) {
+	_, core, err := s.authWeb(ctx, in.Session, in.CSRF, true)
+	if err != nil {
+		return nil, err
+	}
+	if core.Store == nil {
+		return nil, APIError(http.StatusServiceUnavailable, "unavailable", "notifications are unavailable")
+	}
+	rules, err := core.Store.Rules().ListRules(ctx)
+	if err != nil {
+		return nil, MapError(err)
+	}
+	valid := make(map[string]bool, len(rules))
+	for i := range rules {
+		valid[rules[i].ID] = true
+	}
+	var fields []domain.FieldError
+	ids := make([]string, 0, len(in.Body.IDs))
+	seen := make(map[string]bool, len(in.Body.IDs))
+	bad := len(in.Body.IDs) != len(rules)
+	for _, raw := range in.Body.IDs {
+		id := strings.TrimSpace(raw)
+		if id == "" || seen[id] || !valid[id] {
+			bad = true
+			continue
+		}
+		seen[id] = true
+		ids = append(ids, id)
+	}
+	if !bad && len(seen) != len(valid) {
+		bad = true
+	}
+	if bad {
+		fields = append(fields, domain.FieldError{Field: "ids", Message: "ids must contain every current rule id exactly once"})
+		return nil, ValidationError(notifyDedupeFields(fields))
+	}
+	if len(ids) > 0 {
+		if err := core.Store.Rules().ReorderRules(ctx, ids); err != nil {
+			return nil, MapError(err)
+		}
+	}
+	updated, err := core.Store.Rules().ListRules(ctx)
+	if err != nil {
+		return nil, MapError(err)
+	}
+	out := &notifyRuleOrderOutput{}
+	out.Body.OK = true
+	out.Body.Rules = make([]notifyRuleDTO, 0, len(updated))
+	for i := range updated {
+		out.Body.Rules = append(out.Body.Rules, *notifyRuleDTOFrom(&updated[i]))
+	}
+	return out, nil
+}
+
+type notifyRulePreviewEvent struct {
+	MailboxID  string `json:"mailboxId,omitempty"`
+	From       string `json:"from,omitempty"`
+	ListID     string `json:"listId,omitempty"`
+	Subject    string `json:"subject,omitempty"`
+	ReceivedAt string `json:"receivedAt,omitempty"`
+	Unread     *bool  `json:"unread,omitempty"`
+}
+
+type notifyRulePreviewInput struct {
+	Session string `cookie:"mail_session"`
+	CSRF    string `header:"X-CSRF-Token"`
+	Body    struct {
+		Rule           *notifyRuleInput       `json:"rule,omitempty"`
+		RuleID         string                 `json:"ruleId,omitempty"`
+		Event          notifyRulePreviewEvent `json:"event"`
+		DestinationIDs []string               `json:"destinationIds,omitempty"`
+	}
+}
+
+type notifyPreviewSelected struct {
+	ID            string   `json:"id"`
+	Name          string   `json:"name"`
+	Kind          string   `json:"kind,omitempty"`
+	PrivacyMax    string   `json:"privacyMax"`
+	AllowedFields []string `json:"allowedFields"`
+	Title         string   `json:"title,omitempty"`
+	Body          string   `json:"body,omitempty"`
+}
+
+type notifyPreviewSkipped struct {
+	ID     string `json:"id"`
+	Name   string `json:"name,omitempty"`
+	Reason string `json:"reason"`
+}
+
+type notifyPayloadPreview struct {
+	Title   string         `json:"title,omitempty"`
+	Body    string         `json:"body,omitempty"`
+	Fields  []string       `json:"fields,omitempty"`
+	Payload map[string]any `json:"payload,omitempty"`
+}
+
+type notifyRulePreviewResponse struct {
+	Decision             string                  `json:"decision"`
+	DecidingRule         *notifyRuleDTO          `json:"decidingRule,omitempty"`
+	WouldBeOverriddenBy  *notifyRuleDTO          `json:"wouldBeOverriddenBy,omitempty"`
+	SelectedDestinations []notifyPreviewSelected `json:"selectedDestinations"`
+	SkippedTargets       []notifyPreviewSkipped  `json:"skippedTargets"`
+	PayloadPreview       *notifyPayloadPreview   `json:"payloadPreview,omitempty"`
+	SubjectSuppressed    bool                    `json:"subjectSuppressed"`
+	ListIDUnavailable    bool                    `json:"listIdUnavailable,omitempty"`
+}
+
+type notifyRulePreviewOutput struct {
+	Body notifyRulePreviewResponse
+}
+
+type notifyPreviewFields struct {
+	mailboxLabel      string
+	from              string
+	subject           string
+	subjectSuppressed bool
+}
+
+func notifyTruncateRunes(s string, max int) string {
+	if max <= 0 || utf8.RuneCountInString(s) <= max {
+		return s
+	}
+	r := []rune(s)
+	return string(r[:max])
+}
+
+func notifyCollapseSpaces(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	space := false
+	for _, r := range s {
+		if unicode.IsSpace(r) {
+			if !space {
+				b.WriteByte(' ')
+				space = true
+			}
+			continue
+		}
+		space = false
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+func notifySanitizeText(s string) string {
+	if s == "" {
+		return ""
+	}
+	cleaned := strings.Map(func(r rune) rune {
+		if r == '\t' || r == '\r' || r == '\n' || unicode.IsSpace(r) {
+			return ' '
+		}
+		if unicode.IsControl(r) || r == '\u2028' || r == '\u2029' || unicode.Is(unicode.Cf, r) {
+			return ' '
+		}
+		return r
+	}, s)
+	cleaned = domain.StripControlChars(cleaned)
+	return strings.TrimSpace(notifyCollapseSpaces(cleaned))
+}
+
+func notifyFormatFrom(displayName, address string) string {
+	name := notifySanitizeText(displayName)
+	email := notifySanitizeText(strings.TrimSpace(address))
+	if email == "" {
+		return name
+	}
+	if a, err := domain.ParseAddress(email); err == nil {
+		if name == "" {
+			name = notifySanitizeText(a.Name)
+		}
+		email = notifySanitizeText(a.Email)
+	}
+	if name != "" && email != "" {
+		return name + " <" + email + ">"
+	}
+	if email != "" {
+		return email
+	}
+	return name
+}
+
+func notifyBuildAvailableFields(mailbox *domain.Mailbox, fromName, fromAddr, subjectRaw string) notifyPreviewFields {
+	suppressed := textsafe.LooksLikeVerificationSubject(subjectRaw)
+	out := notifyPreviewFields{subjectSuppressed: suppressed}
+	if mailbox != nil {
+		label := notifySanitizeText(mailbox.Name)
+		if label == "" {
+			label = notifySanitizeText(mailbox.DisplayName)
+		}
+		out.mailboxLabel = notifyTruncateRunes(label, 256)
+	}
+	out.from = notifyTruncateRunes(notifyFormatFrom(fromName, fromAddr), 512)
+	if !suppressed {
+		out.subject = notifyTruncateRunes(notifySanitizeText(subjectRaw), 2048)
+	}
+	return out
+}
+
+func notifyMatchAddresses(values []string, candidate string) bool {
+	if len(values) == 0 {
+		return true
+	}
+	if candidate == "" {
+		return false
+	}
+	for _, v := range values {
+		v = strings.TrimSpace(v)
+		if v == "" || strings.ContainsAny(v, "<>") {
+			continue
+		}
+		norm, err := domain.NormalizeEmail(v)
+		if err != nil {
+			continue
+		}
+		if norm == candidate {
+			return true
+		}
+	}
+	return false
+}
+
+func notifyMatchDomains(values []string, candidate string) bool {
+	if len(values) == 0 {
+		return true
+	}
+	if candidate == "" {
+		return false
+	}
+	for _, v := range values {
+		d, err := domain.NormalizeDomain(v)
+		if err != nil || d == "" {
+			continue
+		}
+		if d == candidate {
+			return true
+		}
+	}
+	return false
+}
+
+func notifyMatchListIDs(values []string, candidate string) bool {
+	if len(values) == 0 {
+		return true
+	}
+	if candidate == "" {
+		return false
+	}
+	for _, v := range values {
+		if id := notifications.ParseListID(v); id != "" && id == candidate {
+			return true
+		}
+	}
+	return false
+}
+
+func notifyMatchSubjects(patterns []string, subject string) bool {
+	if len(patterns) == 0 {
+		return true
+	}
+	has := strings.ToLower(subject)
+	for _, p := range patterns {
+		if strings.TrimSpace(p) == "" {
+			continue
+		}
+		if strings.Contains(has, strings.ToLower(p)) {
+			return true
+		}
+	}
+	return false
+}
+
+func notifyRuleMatches(r *domain.Rule, mailboxID, senderAddr, senderDomain, listID, subject string) bool {
+	if r == nil || !r.Enabled {
+		return false
+	}
+	if r.MailboxID != "" && r.MailboxID != mailboxID {
+		return false
+	}
+	if !notifyMatchAddresses(r.MatchFromAddresses, senderAddr) {
+		return false
+	}
+	if !notifyMatchDomains(r.MatchFromDomains, senderDomain) {
+		return false
+	}
+	if !notifyMatchListIDs(r.MatchListIDs, listID) {
+		return false
+	}
+	if !notifyMatchSubjects(r.MatchSubject, subject) {
+		return false
+	}
+	return true
+}
+
+func notifySelectPreviewTargets(ids []string, byID map[string]*domain.Destination) ([]*domain.Destination, []notifyPreviewSkipped) {
+	selected := make([]*domain.Destination, 0, len(ids))
+	skipped := []notifyPreviewSkipped{}
+	seen := make(map[string]bool, len(ids))
+	for _, raw := range ids {
+		id := strings.TrimSpace(raw)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		d, ok := byID[id]
+		if !ok {
+			skipped = append(skipped, notifyPreviewSkipped{ID: id, Reason: "missing"})
+			continue
+		}
+		if !d.Enabled {
+			skipped = append(skipped, notifyPreviewSkipped{ID: d.ID, Name: d.Name, Reason: "disabled"})
+			continue
+		}
+		selected = append(selected, d)
+	}
+	return selected, skipped
+}
+
+type notifyPreviewOutcome struct {
+	decision string
+	rule     *domain.Rule
+	selected []*domain.Destination
+	skipped  []notifyPreviewSkipped
+}
+
+func notifyRoutePreview(eval []domain.Rule, mailboxID, senderAddr, senderDomain, listID, subject string, fallbackIDs []string, byID map[string]*domain.Destination) notifyPreviewOutcome {
+	for i := range eval {
+		r := &eval[i]
+		if !notifyRuleMatches(r, mailboxID, senderAddr, senderDomain, listID, subject) {
+			continue
+		}
+		switch r.Action {
+		case "mute":
+			return notifyPreviewOutcome{decision: notifications.DecisionMuted, rule: r}
+		case "notify":
+			selected, skipped := notifySelectPreviewTargets(r.DestinationIDs, byID)
+			if len(selected) == 0 {
+				return notifyPreviewOutcome{decision: notifications.DecisionNoDestination, rule: r, skipped: skipped}
+			}
+			return notifyPreviewOutcome{decision: notifications.DecisionNotified, rule: r, selected: selected, skipped: skipped}
+		default:
+			return notifyPreviewOutcome{decision: notifications.DecisionNoDestination, rule: r}
+		}
+	}
+	selected, skipped := notifySelectPreviewTargets(fallbackIDs, byID)
+	if len(selected) == 0 {
+		return notifyPreviewOutcome{decision: notifications.DecisionNoDestination, skipped: skipped}
+	}
+	return notifyPreviewOutcome{decision: notifications.DecisionFallback, selected: selected, skipped: skipped}
+}
+
+func notifyPrivacyRank(level string) int {
+	switch strings.ToLower(strings.TrimSpace(level)) {
+	case "", notifications.PrivacyGeneric:
+		return 0
+	case notifications.PrivacyMailbox:
+		return 1
+	case notifications.PrivacySender:
+		return 2
+	case notifications.PrivacySubject:
+		return 3
+	default:
+		return -1
+	}
+}
+
+func notifyCanonicalPrivacy(level string) string {
+	switch notifyPrivacyRank(level) {
+	case 1:
+		return notifications.PrivacyMailbox
+	case 2:
+		return notifications.PrivacySender
+	case 3:
+		return notifications.PrivacySubject
+	default:
+		return notifications.PrivacyGeneric
+	}
+}
+
+func notifyStricterPrivacy(a, b string) string {
+	ra, rb := notifyPrivacyRank(a), notifyPrivacyRank(b)
+	if ra < 0 {
+		ra = 0
+	}
+	if rb < 0 {
+		rb = 0
+	}
+	if ra <= rb {
+		return notifyCanonicalPrivacy(a)
+	}
+	return notifyCanonicalPrivacy(b)
+}
+
+func notifyPermittedFields(level string) map[string]bool {
+	switch notifyCanonicalPrivacy(level) {
+	case notifications.PrivacyMailbox:
+		return map[string]bool{"mailbox_label": true}
+	case notifications.PrivacySender:
+		return map[string]bool{"mailbox_label": true, "from": true}
+	case notifications.PrivacySubject:
+		return map[string]bool{"mailbox_label": true, "from": true, "subject": true}
+	default:
+		return map[string]bool{}
+	}
+}
+
+var notifyTitlePlaceholderRe = regexp.MustCompile(`\{[^{}]*\}`)
+
+func notifyRenderTitle(format string, fields map[string]string) string {
+	if strings.TrimSpace(format) == "" {
+		if v := fields["mailbox_label"]; v != "" {
+			return notifyTruncateRunes(notifySanitizeText(v), 200)
+		}
+		return "New mail"
+	}
+	out := notifyTitlePlaceholderRe.ReplaceAllStringFunc(format, func(m string) string {
+		name := m[1 : len(m)-1]
+		if v, ok := fields[name]; ok {
+			return v
+		}
+		return ""
+	})
+	out = notifySanitizeText(out)
+	if out == "" {
+		return "New mail"
+	}
+	return notifyTruncateRunes(out, 200)
+}
+
+func notifyBuildNtfyBody(fields map[string]string) string {
+	lines := []string{"New mail"}
+	if v := fields["from"]; v != "" {
+		lines = append(lines, "From: "+v)
+	}
+	if v := fields["subject"]; v != "" {
+		lines = append(lines, "Subject: "+v)
+	}
+	return strings.Join(lines, "\n")
+}
+
+func notifyPreviewDestination(dest *domain.Destination, disclosure string, fields notifyPreviewFields, eventID string, receivedAt time.Time) (notifyPreviewSelected, *notifyPayloadPreview) {
+	level := notifyStricterPrivacy(dest.PrivacyMax, disclosure)
+	permitted := notifyPermittedFields(level)
+	allowed := make([]string, 0, 3)
+	effective := make(map[string]string, 3)
+	for _, f := range []string{"mailbox_label", "from", "subject"} {
+		if !permitted[f] {
+			continue
+		}
+		var v string
+		switch f {
+		case "mailbox_label":
+			v = fields.mailboxLabel
+		case "from":
+			v = fields.from
+		case "subject":
+			if fields.subjectSuppressed || textsafe.LooksLikeVerificationSubject(fields.subject) {
+				continue
+			}
+			v = fields.subject
+		}
+		if v == "" {
+			continue
+		}
+		allowed = append(allowed, f)
+		effective[f] = v
+	}
+	sel := notifyPreviewSelected{
+		ID:            dest.ID,
+		Name:          dest.Name,
+		Kind:          dest.Kind,
+		PrivacyMax:    level,
+		AllowedFields: allowed,
+	}
+	var pp *notifyPayloadPreview
+	switch strings.TrimSpace(dest.Kind) {
+	case notifications.KindNtfy:
+		title := notifyRenderTitle(dest.TitleFormat, effective)
+		body := notifyBuildNtfyBody(effective)
+		sel.Title = title
+		sel.Body = body
+		pp = &notifyPayloadPreview{Title: title, Body: body, Fields: allowed}
+	case notifications.KindWebhook:
+		payload := map[string]any{
+			"version":     "1",
+			"event_id":    eventID,
+			"type":        "new_mail",
+			"received_at": receivedAt.UTC().Format(time.RFC3339),
+		}
+		for _, f := range []string{"mailbox_label", "from", "subject"} {
+			if v := effective[f]; v != "" {
+				payload[f] = v
+			}
+		}
+		pp = &notifyPayloadPreview{Fields: allowed, Payload: payload}
+	}
+	return sel, pp
+}
+
+func notifyPreviewDecision(decision string, selected int) string {
+	switch decision {
+	case notifications.DecisionNotified, notifications.DecisionFallback:
+		if selected > 0 {
+			return "notify"
+		}
+		return "none"
+	case notifications.DecisionMuted:
+		return "mute"
+	case notifications.DecisionDisabled, notifications.DecisionRead, notifications.DecisionOld:
+		return "silent"
+	default:
+		return "none"
+	}
+}
+
+func (s *Server) handleNotifyRulePreview(ctx context.Context, in *notifyRulePreviewInput) (*notifyRulePreviewOutput, error) {
+	_, core, err := s.authWeb(ctx, in.Session, in.CSRF, true)
+	if err != nil {
+		return nil, err
+	}
+	if core.Store == nil || core.Settings == nil {
+		return nil, APIError(http.StatusServiceUnavailable, "unavailable", "notifications are unavailable")
+	}
+
+	body := &in.Body
+	var fields []domain.FieldError
+	add := func(field, msg string) {
+		fields = append(fields, domain.FieldError{Field: field, Message: msg})
+	}
+
+	mailboxID := strings.TrimSpace(body.Event.MailboxID)
+	var mailbox *domain.Mailbox
+	if mailboxID == "" {
+		add("mailboxId", "mailboxId is required")
+	} else {
+		mb, err := core.Store.Mailboxes().GetMailbox(ctx, mailboxID)
+		if err != nil {
+			if errors.Is(err, domain.ErrNotFound) {
+				add("mailboxId", "mailbox does not exist")
+			} else {
+				return nil, MapError(err)
+			}
+		} else {
+			mailbox = mb
+		}
+	}
+
+	fromAddr, fromName := "", ""
+	if raw := strings.TrimSpace(body.Event.From); raw != "" {
+		addr, err := domain.ParseAddress(raw)
+		if err != nil {
+			add("from", "from must be a valid email address")
+		} else {
+			fromAddr = addr.Email
+			fromName = addr.Name
+		}
+	}
+	senderAddr := fromAddr
+	if fromAddr != "" {
+		if norm, err := domain.NormalizeEmail(fromAddr); err == nil {
+			senderAddr = norm
+		}
+	}
+	now := time.Now().UTC()
+	receivedAt := time.Time{}
+	if raw := strings.TrimSpace(body.Event.ReceivedAt); raw != "" {
+		parsed, err := time.Parse(time.RFC3339, raw)
+		if err != nil {
+			add("receivedAt", "receivedAt must be an RFC3339 timestamp")
+		} else {
+			receivedAt = parsed.UTC()
+		}
+	}
+	if receivedAt.IsZero() {
+		receivedAt = now
+	}
+	unread := true
+	if body.Event.Unread != nil {
+		unread = *body.Event.Unread
+	}
+	if len(fields) > 0 {
+		return nil, ValidationError(notifyDedupeFields(fields))
+	}
+
+	existingRules, err := core.Store.Rules().ListRules(ctx)
+	if err != nil {
+		return nil, MapError(err)
+	}
+	orderedRules := append([]domain.Rule(nil), existingRules...)
+	sort.SliceStable(orderedRules, func(i, j int) bool {
+		if orderedRules[i].Position != orderedRules[j].Position {
+			return orderedRules[i].Position < orderedRules[j].Position
+		}
+		return orderedRules[i].ID < orderedRules[j].ID
+	})
+	destinations, err := core.Store.Destinations().ListDestinations(ctx)
+	if err != nil {
+		return nil, MapError(err)
+	}
+	byID := make(map[string]*domain.Destination, len(destinations))
+	for i := range destinations {
+		byID[destinations[i].ID] = &destinations[i]
+	}
+
+	candidateID := strings.TrimSpace(body.RuleID)
+	var candidate *domain.Rule
+	switch {
+	case body.Rule != nil:
+		var base *domain.Rule
+		if candidateID != "" {
+			existing, err := core.Store.Rules().GetRule(ctx, candidateID)
+			if err != nil {
+				return nil, MapError(err)
+			}
+			b := *existing
+			base = &b
+		}
+		built, nerrs, err := s.normalizeNotifyRuleInput(ctx, core, body.Rule, base)
+		if err != nil {
+			return nil, MapError(err)
+		}
+		fields = append(fields, nerrs...)
+		if len(body.DestinationIDs) > 0 {
+			ids, ferr := normalizeNotifyDestinationIDList(body.DestinationIDs)
+			if ferr != nil {
+				fields = append(fields, *ferr)
+			} else {
+				built.DestinationIDs = ids
+			}
+		}
+		fields = append(fields, notifyValidateRuleSyntax(built)...)
+		if base == nil {
+			built.ID = ""
+			built.Position = notifyMaxRulePosition(orderedRules) + 1
+		}
+		candidate = built
+	case candidateID != "":
+		existing, err := core.Store.Rules().GetRule(ctx, candidateID)
+		if err != nil {
+			return nil, MapError(err)
+		}
+		cand := *existing
+		if len(body.DestinationIDs) > 0 {
+			ids, ferr := normalizeNotifyDestinationIDList(body.DestinationIDs)
+			if ferr != nil {
+				fields = append(fields, *ferr)
+			} else {
+				cand.DestinationIDs = ids
+			}
+		}
+		fields = append(fields, notifyValidateRuleSyntax(&cand)...)
+		candidate = &cand
+	}
+	if len(fields) > 0 {
+		return nil, ValidationError(notifyDedupeFields(fields))
+	}
+
+	eval := append([]domain.Rule(nil), orderedRules...)
+	candidateIdx := -1
+	if candidate != nil {
+		if candidate.ID != "" {
+			found := false
+			for i := range eval {
+				if eval[i].ID == candidate.ID {
+					eval[i] = *candidate
+					candidateIdx = i
+					found = true
+					break
+				}
+			}
+			if !found {
+				eval = append(eval, *candidate)
+				candidateIdx = len(eval) - 1
+			}
+		} else {
+			eval = append(eval, *candidate)
+			candidateIdx = len(eval) - 1
+		}
+	}
+
+	listID := notifications.ParseListID(body.Event.ListID)
+	senderDomain := domain.DomainOfEmail(senderAddr)
+
+	var overriddenBy *notifyRuleDTO
+	if candidate != nil && candidateIdx > 0 && candidate.Enabled &&
+		notifyRuleMatches(candidate, mailbox.ID, senderAddr, senderDomain, listID, body.Event.Subject) {
+		for i := 0; i < candidateIdx; i++ {
+			if notifyRuleMatches(&eval[i], mailbox.ID, senderAddr, senderDomain, listID, body.Event.Subject) {
+				overriddenBy = notifyRuleDTOFrom(&eval[i])
+				break
+			}
+		}
+	}
+
+	eventFields := notifyBuildAvailableFields(mailbox, fromName, fromAddr, body.Event.Subject)
+	outcome := notifyPreviewOutcome{decision: notifications.DecisionDisabled}
+	disclosure := notifications.PrivacyGeneric
+	routingAttempted := false
+
+	enabled, err := core.Settings.Bool(ctx, mailbox.ID, settings.KeyNotifyEnabled)
+	if err != nil {
+		return nil, MapError(err)
+	}
+	if enabled {
+		catchUp, err := core.Settings.Int(ctx, mailbox.ID, settings.KeyNotifyCatchUp)
+		if err != nil {
+			return nil, MapError(err)
+		}
+		if catchUp <= 0 {
+			catchUp = 24
+		}
+		cutoff := now.Add(-time.Duration(catchUp) * time.Hour)
+		if receivedAt.Before(cutoff) {
+			outcome.decision = notifications.DecisionOld
+		} else {
+			unreadOnly, err := core.Settings.Bool(ctx, mailbox.ID, settings.KeyNotifyUnreadOnly)
+			if err != nil {
+				return nil, MapError(err)
+			}
+			if unreadOnly && !unread {
+				outcome.decision = notifications.DecisionRead
+			} else {
+				disclosure, err = core.Settings.String(ctx, mailbox.ID, settings.KeyNotifyDisclosure)
+				if err != nil {
+					return nil, MapError(err)
+				}
+				if strings.TrimSpace(disclosure) == "" {
+					disclosure = notifications.PrivacyGeneric
+				}
+				fallbackIDs, err := core.Settings.Strings(ctx, mailbox.ID, settings.KeyNotifyFallback)
+				if err != nil {
+					return nil, MapError(err)
+				}
+				outcome = notifyRoutePreview(eval, mailbox.ID, senderAddr, senderDomain, listID, body.Event.Subject, fallbackIDs, byID)
+				routingAttempted = true
+			}
+		}
+	}
+
+	out := &notifyRulePreviewResponse{
+		SelectedDestinations: []notifyPreviewSelected{},
+		SkippedTargets:       []notifyPreviewSkipped{},
+		SubjectSuppressed:    eventFields.subjectSuppressed,
+	}
+	if routingAttempted {
+		out.WouldBeOverriddenBy = overriddenBy
+	}
+	out.Decision = notifyPreviewDecision(outcome.decision, len(outcome.selected))
+	if outcome.rule != nil {
+		out.DecidingRule = notifyRuleDTOFrom(outcome.rule)
+	}
+	if len(outcome.skipped) > 0 {
+		out.SkippedTargets = append(out.SkippedTargets, outcome.skipped...)
+	}
+	if routingAttempted {
+		hasListRules := false
+		for i := range eval {
+			if eval[i].Enabled && len(eval[i].MatchListIDs) > 0 {
+				hasListRules = true
+				break
+			}
+		}
+		out.ListIDUnavailable = hasListRules && listID == ""
+	}
+	eventID := notifications.EventID(mailbox.ID, "preview")
+	for i, dest := range outcome.selected {
+		sel, pp := notifyPreviewDestination(dest, disclosure, eventFields, eventID, receivedAt)
+		out.SelectedDestinations = append(out.SelectedDestinations, sel)
+		if i == 0 {
+			out.PayloadPreview = pp
+		}
+	}
+	return &notifyRulePreviewOutput{Body: *out}, nil
+}
+
+func init() {
+	registerMount(func(api huma.API, s *Server) {
+		huma.Register(api, huma.Operation{
+			OperationID: "notifications-rules-list",
+			Method:      http.MethodGet,
+			Path:        "/api/notifications/rules",
+			Summary:     "List routing rules in evaluation order",
+			Tags:        []string{"notifications"},
+			Errors:      []int{401, 409, 503},
+		}, s.handleNotifyRulesList)
+
+		huma.Register(api, WithJSONBodyLimit(huma.Operation{
+			OperationID: "notifications-rules-create",
+			Method:      http.MethodPost,
+			Path:        "/api/notifications/rules",
+			Summary:     "Create a routing rule at the end of the order",
+			Tags:        []string{"notifications"},
+			Errors:      []int{400, 401, 403, 409, 422, 503},
+		}), s.handleNotifyRuleCreate)
+
+		// Static /order is registered before the {id} parameter route so a
+		// reorder request is never captured as a rule id.
+		huma.Register(api, WithJSONBodyLimit(huma.Operation{
+			OperationID: "notifications-rules-order",
+			Method:      http.MethodPut,
+			Path:        "/api/notifications/rules/order",
+			Summary:     "Reorder all routing rules with a complete id permutation",
+			Tags:        []string{"notifications"},
+			Errors:      []int{400, 401, 403, 409, 422, 503},
+		}), s.handleNotifyRuleOrder)
+
+		huma.Register(api, WithJSONBodyLimit(huma.Operation{
+			OperationID: "notifications-rules-update",
+			Method:      http.MethodPut,
+			Path:        "/api/notifications/rules/{id}",
+			Summary:     "Replace a routing rule while preserving its position",
+			Tags:        []string{"notifications"},
+			Errors:      []int{400, 401, 403, 404, 409, 422, 503},
+		}), s.handleNotifyRuleUpdate)
+
+		huma.Register(api, huma.Operation{
+			OperationID: "notifications-rules-delete",
+			Method:      http.MethodDelete,
+			Path:        "/api/notifications/rules/{id}",
+			Summary:     "Delete a routing rule; existing mail and alerts are unchanged",
+			Tags:        []string{"notifications"},
+			Errors:      []int{401, 403, 404, 409, 503},
+		}, s.handleNotifyRuleDelete)
+
+		huma.Register(api, WithJSONBodyLimit(huma.Operation{
+			OperationID: "notifications-rules-preview",
+			Method:      http.MethodPost,
+			Path:        "/api/notifications/rules/preview",
+			Summary:     "Dry-run routing with redacted payloads; never writes or delivers",
+			Tags:        []string{"notifications"},
+			Errors:      []int{400, 401, 403, 404, 409, 422, 503},
+		}), s.handleNotifyRulePreview)
+	})
+}
