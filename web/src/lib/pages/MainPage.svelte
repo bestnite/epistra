@@ -1,11 +1,12 @@
 <script lang="ts">
   import { onMount, onDestroy, tick } from 'svelte';
   import { api, type Folder, type MailboxView, type MessageRow, type StatusResponse } from '$lib/api';
-  import { t, localizeError, folderRoleLabel } from '$lib/i18n/index.svelte';
+  import { t, localizeError, folderRoleLabel, currentLocale } from '$lib/i18n/index.svelte';
   import { app, saveScroll, readScroll } from '$lib/state.svelte';
   import { router } from '$lib/router.svelte';
   import { announceSyncStarted, onSyncStarted } from '$lib/sync-bus';
-  import { cn, formatDate } from '$lib/utils';
+  import { cn, formatDate, formatMessageDate } from '$lib/utils';
+  import { clock } from '$lib/clock.svelte';
   import MailSidebar from '$lib/components/MailSidebar.svelte';
   import ReaderPane from '$lib/components/ReaderPane.svelte';
   import Button from '$lib/components/ui/Button.svelte';
@@ -62,6 +63,7 @@
   let layout = $state<'auto' | 'split' | 'single'>('auto');
   let pageSize = $state(50);
   let dateFormat = $state('yyyy-MM-dd HH:mm');
+  let relativeDates = $state(true);
   let timeZone = $state('');
 
   let listSeq = 0;
@@ -258,6 +260,7 @@
       const ps = Number(get('appearance.pageSize', 50));
       pageSize = Number.isFinite(ps) ? Math.max(10, Math.min(200, ps)) : 50;
       dateFormat = String(get('appearance.dateFormat', 'yyyy-MM-dd HH:mm'));
+      relativeDates = Boolean(get('appearance.relativeDates', true));
       timeZone = String(get('appearance.timeZone', ''));
     } catch {
       // defaults suffice
@@ -964,7 +967,7 @@
                       {#if msg.flagged}<Star class="size-3.5 fill-current text-foreground" role="img" aria-label={t('list.flagged')} />{/if}
                       {#if msg.hasAttachments}<Paperclip class="size-3.5" role="img" aria-label={t('list.hasAttachment')} />{/if}
                     </span>
-                    <span class="msg-time">{formatDate(msg.receivedAt, dateFormat, timeZone)}</span>
+                    <span class="msg-time" title={formatDate(msg.receivedAt, dateFormat, timeZone)}>{formatMessageDate(msg.receivedAt, relativeDates, dateFormat, timeZone, clock.now, currentLocale())}</span>
                   </span>
                   <span class="msg-subject-row">
                     <span class="msg-subject">{msg.subject || t('list.noSubject')}</span>

@@ -119,7 +119,7 @@ When several manual methods exist, preserve their advertised order. Never switch
 
 | Area | Proposed initial behavior | Editable scope |
 | --- | --- | --- |
-| Appearance | System theme, compact density, reading pane on wide screens, 50 rows per page | Global: language, theme, density, layout, page size, date and time zone |
+| Appearance | System theme, compact density, reading pane on wide screens, 50 rows per page, relative time for recent mail | Global: language, theme, density, layout, page size, date format, relative time toggle, time zone |
 | Background checks | Every 5 minutes, Inbox only; manual refresh available | Global and mailbox: interval; mailbox: pause and resume. Advanced: scan overlap and reconciliation interval |
 | Recent lists | Keep 30 days of metadata; non-Inbox folders refresh on access | Global and mailbox: retention in days, clear or rebuild cache |
 | Reading | Sanitized HTML, mark read after 2 seconds | Global and mailbox: HTML, simplified HTML or text; read delay or manual only |

@@ -163,6 +163,7 @@ func buildRegistry() []Definition {
 		stringDef(KeyLayout, "appearance", "auto", globalMailboxScopes(), []string{"auto", "split", "single"}),
 		intDef(KeyPageSize, "appearance", 50, 10, 200, "rows", globalMailboxScopes()),
 		stringDef(KeyDateFormat, "appearance", "yyyy-MM-dd HH:mm", globalMailboxScopes(), []string{"yyyy-MM-dd HH:mm", "MMM d, yyyy HH:mm", "dd/MM/yyyy HH:mm"}),
+		boolDef(KeyRelativeDates, "appearance", true, globalMailboxScopes()),
 		stringDef(KeyTimeZone, "appearance", "", globalMailboxScopes(), nil),
 
 		intDef(KeySyncInterval, "sync", 5, 1, 1440, "minutes", globalMailboxScopes()),

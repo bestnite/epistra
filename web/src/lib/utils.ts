@@ -96,17 +96,47 @@ export function formatDate(iso: string | Date | undefined, pattern = 'yyyy-MM-dd
     .replace(/mm/g, parts.mm ?? '');
 }
 
-export function formatRelative(iso: string | undefined, now = Date.now()): string {
-  if (!iso) return '';
-  const t = new Date(iso).getTime();
+/** Recent messages (younger than this) may use relative time labels. */
+export const RECENT_MESSAGE_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+
+function timestampOf(iso: string | Date | undefined): number {
+  if (!iso) return Number.NaN;
+  return (iso instanceof Date ? iso : new Date(iso)).getTime();
+}
+
+export function formatRelative(iso: string | Date | undefined, now = Date.now(), locale = 'zh-CN'): string {
+  const t = timestampOf(iso);
   if (Number.isNaN(t)) return '';
-  const diff = Math.round((t - now) / 1000);
-  const abs = Math.abs(diff);
-  const rtf = new Intl.RelativeTimeFormat(undefined, { numeric: 'auto' });
-  if (abs < 60) return rtf.format(diff, 'second');
-  if (abs < 3600) return rtf.format(Math.round(diff / 60), 'minute');
-  if (abs < 86400) return rtf.format(Math.round(diff / 3600), 'hour');
-  return rtf.format(Math.round(diff / 86400), 'day');
+  const age = Math.max(0, Math.floor((now - t) / 1000));
+  let rtf: Intl.RelativeTimeFormat;
+  try {
+    rtf = new Intl.RelativeTimeFormat(locale, { numeric: 'auto' });
+  } catch {
+    rtf = new Intl.RelativeTimeFormat(undefined, { numeric: 'auto' });
+  }
+  if (age < 60) return rtf.format(0, 'second');
+  if (age < 3600) return rtf.format(-Math.floor(age / 60), 'minute');
+  if (age < 86400) return rtf.format(-Math.floor(age / 3600), 'hour');
+  return rtf.format(-Math.floor(age / 86400), 'day');
+}
+
+/** Formats message dates, using relative labels for recent mail when enabled. */
+export function formatMessageDate(
+  iso: string | Date | undefined,
+  relative: boolean,
+  pattern = 'yyyy-MM-dd HH:mm',
+  timeZone = '',
+  now = Date.now(),
+  locale = 'zh-CN'
+): string {
+  const t = timestampOf(iso);
+  if (relative && !Number.isNaN(t)) {
+    const age = now - t;
+    if (age >= 0 && age < RECENT_MESSAGE_WINDOW_MS) {
+      return formatRelative(iso, now, locale);
+    }
+  }
+  return formatDate(iso, pattern, timeZone);
 }
 
 export function initials(name: string, email = ''): string {

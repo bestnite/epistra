@@ -6,11 +6,11 @@
     type Folder, type MessageDetail, type ProviderSearchGroup, type UnsubscribeAttempt,
     type UnsubscribeOption, type RulePreview, type Rule, type ReceiptResult, type MessageViewer
   } from '$lib/api';
-  import { t, localizeError, hasKey } from '$lib/i18n/index.svelte';
-  import { formatDate } from '$lib/utils';
+  import { t, localizeError, hasKey, currentLocale } from '$lib/i18n/index.svelte';
   import { app } from '$lib/state.svelte';
   import { router } from '$lib/router.svelte';
-  import { cn, copyText, downloadBlob, extractDomain, safeOpenExternal, isHttpUrl, formatBytes } from '$lib/utils';
+  import { cn, copyText, downloadBlob, extractDomain, safeOpenExternal, isHttpUrl, formatBytes, formatDate, formatMessageDate } from '$lib/utils';
+  import { clock } from '$lib/clock.svelte';
   import Button from '$lib/components/ui/Button.svelte';
   import IconButton from '$lib/components/ui/IconButton.svelte';
   import Dialog from '$lib/components/ui/Dialog.svelte';
@@ -60,6 +60,7 @@
     warnLinks: boolean;
     receiptPolicy: string;
     dateFormat: string;
+    relativeDates: boolean;
     timeZone: string;
   }
 
@@ -75,6 +76,7 @@
     warnLinks: true,
     receiptPolicy: 'never',
     dateFormat: 'yyyy-MM-dd HH:mm',
+    relativeDates: true,
     timeZone: ''
   };
 
@@ -193,7 +195,8 @@
   const replyToDiffers = $derived(Boolean(
     detail && detail.message.replyTo && detail.message.replyTo.toLowerCase() !== detail.message.fromAddress.toLowerCase()
   ));
-  const displayDate = $derived(detail ? formatDate(detail.message.receivedAt, eff.dateFormat, eff.timeZone) : '');
+  const displayDate = $derived(detail ? formatMessageDate(detail.message.receivedAt, eff.relativeDates, eff.dateFormat, eff.timeZone, clock.now, currentLocale()) : '');
+  const displayDateTitle = $derived(detail ? formatDate(detail.message.receivedAt, eff.dateFormat, eff.timeZone) : '');
   const displayFrom = $derived.by(() => {
     if (!detail) return '';
     return detail.message.fromName ? `${detail.message.fromName} <${detail.message.fromAddress}>` : detail.message.fromAddress;
@@ -357,6 +360,7 @@
         warnLinks: b('privacy.warnSuspiciousLinks', true),
         receiptPolicy: s('privacy.receiptPolicy', 'never'),
         dateFormat: s('appearance.dateFormat', 'yyyy-MM-dd HH:mm'),
+        relativeDates: b('appearance.relativeDates', true),
         timeZone: s('appearance.timeZone', '')
       };
     } catch {
@@ -1416,7 +1420,7 @@
       ALLOWED_ATTR: [
         'style', 'class', 'title', 'dir', 'lang', 'align', 'valign', 'width', 'height', 'colspan', 'rowspan',
         'cellpadding', 'cellspacing', 'border', 'bgcolor', 'color', 'face', 'size', 'alt', 'src', 'data-mail-image-id',
-        'data-mail-link-id'
+        'data-mail-link-id', 'start', 'hspace', 'vspace', 'clear', 'nowrap', 'noshade'
       ],
       ALLOW_DATA_ATTR: true,
       FORBID_TAGS: ['script', 'style', 'iframe', 'frame', 'frameset', 'object', 'embed', 'form', 'input', 'button', 'select', 'option', 'textarea', 'link', 'meta', 'base', 'svg', 'math', 'video', 'audio', 'source', 'canvas', 'template', 'noscript'],
@@ -1437,16 +1441,14 @@
     const csp = "default-src 'none'; img-src data: blob:; style-src 'unsafe-inline'; font-src 'none'; media-src 'none'; frame-src 'none'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
     return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${csp}"><meta name="referrer" content="no-referrer"><meta name="viewport" content="width=device-width, initial-scale=1"><style>
 html,body{margin:0;padding:0;background:transparent;}
-body{font-family:ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,"Noto Sans SC",sans-serif;font-size:${app.densityPref === 'compact' ? '87.5%' : '100%'};line-height:1.6;color:${fg};overflow-wrap:anywhere;word-break:break-word;padding:2px 2px 10px;}
+body{font-family:ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,"Noto Sans SC",sans-serif;font-size:${app.densityPref === 'compact' ? '87.5%' : '100%'};line-height:1.6;color:${fg};overflow-wrap:break-word;padding:2px 2px 10px;}
 p{margin:0 0 .75em;}
-a[data-mail-link-id]{color:${link};text-decoration:underline;text-underline-offset:2px;cursor:pointer;}
+a[data-mail-link-id]{color:inherit;text-decoration:underline;text-underline-offset:2px;cursor:pointer;}
 a[data-mail-link-id]:focus-visible{outline:2px solid ${link};outline-offset:2px;}
 a[data-unsubscribe-highlight="true"]{outline:2px solid #2563eb !important;outline-offset:2px;border-radius:2px;}
 blockquote{margin:.6em 0;padding-left:.8em;border-left:2px solid ${border};color:${quote};}
 ul,ol{margin:.5em 0;padding-left:1.5em;}
-table{border-collapse:collapse;max-width:100%;}
-th,td{border:1px solid ${border};padding:5px 7px;text-align:left;vertical-align:top;}
-th{background:${box};font-weight:600;}
+table{max-width:100%;}
 img{max-width:100%;height:auto;}
 img[data-mail-image-id]{display:inline-block;min-width:96px;min-height:36px;box-sizing:border-box;border:1px dashed ${border};border-radius:4px;background:${box};color:${muted};font-size:12px;line-height:1.4;padding:6px 8px;vertical-align:middle;}
 img[data-mail-image-id][src]{min-width:0;min-height:0;border:0;background:transparent;padding:0;}
@@ -1735,7 +1737,7 @@ hr{border:0;border-top:1px solid ${border};margin:1em 0;}
               {#if mailboxLabel} · {mailboxLabel}{/if}
             </div>
           </div>
-          <time class="message-time">{displayDate}</time>
+          <time class="message-time" title={displayDateTitle}>{displayDate}</time>
         </div>
 
         <h2 class="reader-subject">{detail.message.subject || t('list.noSubject')}</h2>
@@ -2281,7 +2283,7 @@ hr{border:0;border-top:1px solid ${border};margin:1em 0;}
                 <Checkbox checked={Boolean(relatedSelected[item.msg.id])} ariaLabel={item.msg.subject || t('list.noSubject')} onCheckedChange={(v) => toggleRelated(item.msg.id, v)} className="mt-0.5" />
                 <button type="button" class="min-w-0 flex-1 text-left" onclick={() => openRelatedMessage(item.msg.id)}>
                   <p class="truncate font-medium">{item.msg.subject || t('list.noSubject')}</p>
-                  <p class="mt-0.5 truncate text-xs text-muted-foreground">{item.msg.fromName || item.msg.fromAddress} · {item.msg.mailboxName} · {formatDate(item.msg.receivedAt, eff.dateFormat, eff.timeZone)}</p>
+                  <p class="mt-0.5 truncate text-xs text-muted-foreground">{item.msg.fromName || item.msg.fromAddress} · {item.msg.mailboxName} · <span title={formatDate(item.msg.receivedAt, eff.dateFormat, eff.timeZone)}>{formatMessageDate(item.msg.receivedAt, eff.relativeDates, eff.dateFormat, eff.timeZone, clock.now, currentLocale())}</span></p>
                 </button>
               </li>
             {/each}

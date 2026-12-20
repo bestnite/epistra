@@ -325,7 +325,7 @@
             {:else if response}
               {#if section === 'appearance'}
                 <RegistryFields
-                  keys={['appearance.language', 'appearance.theme', 'appearance.density', 'appearance.layout', 'appearance.pageSize', 'appearance.dateFormat', 'appearance.timeZone']}
+                  keys={['appearance.language', 'appearance.theme', 'appearance.density', 'appearance.layout', 'appearance.pageSize', 'appearance.dateFormat', 'appearance.relativeDates', 'appearance.timeZone']}
                   {response}
                   mailboxId={selectedMailboxId}
                   {mailboxes}

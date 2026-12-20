@@ -12,6 +12,7 @@ const (
 	KeyLayout            = "appearance.layout"
 	KeyPageSize          = "appearance.pageSize"
 	KeyDateFormat        = "appearance.dateFormat"
+	KeyRelativeDates     = "appearance.relativeDates"
 	KeyTimeZone          = "appearance.timeZone"
 	KeySyncInterval      = "sync.intervalMinutes"
 	KeyScanOverlap       = "sync.scanOverlapMinutes"

@@ -193,6 +193,7 @@ const REGISTRY = [
   sdef('appearance.layout', 'appearance', 'string', 'auto', undefined, { enum: ['auto', 'split', 'single'] }),
   sdef('appearance.pageSize', 'appearance', 'int', 50, undefined, { min: 10, max: 200, unit: 'rows' }),
   sdef('appearance.dateFormat', 'appearance', 'string', 'yyyy-MM-dd HH:mm', undefined, { enum: ['yyyy-MM-dd HH:mm', 'MMM d, yyyy HH:mm', 'dd/MM/yyyy HH:mm'] }),
+  sdef('appearance.relativeDates', 'appearance', 'bool', true),
   sdef('appearance.timeZone', 'appearance', 'string', ''),
   sdef('sync.intervalMinutes', 'sync', 'int', 5, undefined, { min: 1, max: 1440, unit: 'minutes' }),
   sdef('sync.scanOverlapMinutes', 'sync', 'int', 5, undefined, { min: 0, max: 60, unit: 'minutes', advanced: true }),

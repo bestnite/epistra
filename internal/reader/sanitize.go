@@ -3,6 +3,7 @@ package reader
 import (
 	"bytes"
 	"encoding/base64"
+	"fmt"
 	"image"
 	_ "image/gif"
 	_ "image/jpeg"
@@ -78,7 +79,8 @@ var fullAllowedTags = map[string]bool{
 	"th": true, "td": true, "caption": true, "colgroup": true, "col": true,
 	"b": true, "strong": true, "i": true, "em": true, "u": true, "s": true,
 	"strike": true, "del": true, "ins": true, "sub": true, "sup": true,
-	"small": true, "span": true, "abbr": true, "cite": true, "q": true, "wbr": true,
+	"small": true, "big": true, "span": true, "abbr": true, "cite": true, "q": true, "wbr": true,
+	"center": true, "font": true,
 }
 
 var simplifiedKeepTags = map[string]bool{
@@ -121,7 +123,11 @@ func sanitizeHTML(parsed *mimeparse.Parsed, raw []byte, limits sanitizeLimits) *
 		collecting: true,
 		cidCache:   map[string]string{},
 	}
-	out.HTML = w.renderChildren(root, false, false)
+	fullHTML := w.renderChildren(root, false, false)
+	if bodyAttrs := bodyWrapperAttrs(root); bodyAttrs != "" {
+		fullHTML = "<div" + bodyAttrs + ">" + fullHTML + "</div>"
+	}
+	out.HTML = fullHTML
 	out.Links = w.links
 	out.Images = w.images
 	out.PlainFromHTML = htmlToText(out.HTML)
@@ -211,6 +217,9 @@ func (w *htmlWalker) renderNode(n *html.Node, simp bool, quoted bool) string {
 			return inner
 		}
 		attrs := structuralAttrs(n, tag)
+		if !simp {
+			attrs = presentationalAttrs(n, tag)
+		}
 		if voidTags[tag] {
 			return "<" + tag + attrs + ">"
 		}
@@ -264,7 +273,11 @@ func (w *htmlWalker) renderAnchor(n *html.Node, simp bool, quoted bool) string {
 	if !valid {
 		return inner
 	}
-	return `<a data-mail-link-id="` + strconv.Itoa(id) + `">` + inner + `</a>`
+	attrs := ""
+	if !simp {
+		attrs = presentationalAttrs(n, "a")
+	}
+	return `<a data-mail-link-id="` + strconv.Itoa(id) + `"` + attrs + `>` + inner + `</a>`
 }
 
 func (w *htmlWalker) renderImg(n *html.Node, simp bool, quoted bool) string {
@@ -276,6 +289,10 @@ func (w *htmlWalker) renderImg(n *html.Node, simp bool, quoted bool) string {
 
 	src, _ := attrValue(n, "src")
 	src = stripControlAndTrim(src)
+	extra := ""
+	if !simp {
+		extra = presentationalAttrs(n, "img")
+	}
 	if len(src) >= 4 && strings.EqualFold(src[:4], "cid:") {
 		cid := strings.TrimSpace(src[4:])
 		if cid != "" {
@@ -286,7 +303,7 @@ func (w *htmlWalker) renderImg(n *html.Node, simp bool, quoted bool) string {
 				}
 				if ok {
 					w.inlineTotal += int64(len(dataURI))
-					return `<img src="` + dataURI + `" alt="` + html.EscapeString(alt) + `">`
+					return `<img src="` + dataURI + `" alt="` + html.EscapeString(alt) + `"` + extra + `>`
 				}
 			}
 		}
@@ -327,7 +344,7 @@ func (w *htmlWalker) renderImg(n *html.Node, simp bool, quoted bool) string {
 			Alt:      alt,
 		})
 	}
-	return `<img data-mail-image-id="` + strconv.Itoa(id) + `" alt="` + html.EscapeString(alt) + `">`
+	return `<img data-mail-image-id="` + strconv.Itoa(id) + `" alt="` + html.EscapeString(alt) + `"` + extra + `>`
 }
 
 func (w *htmlWalker) resolveCID(rawCID string) (string, bool) {
@@ -396,6 +413,184 @@ func structuralAttrs(n *html.Node, tag string) string {
 		addNum("rowspan", 0, 1000)
 	case "ol":
 		addNum("start", -1000000, 1000000)
+	}
+	return b.String()
+}
+
+var (
+	dimensionAttrRe = regexp.MustCompile(`^(?:[0-9]{1,4}(?:\.[0-9]+)?)(?:px|%)?$`)
+	colorAttrRe     = regexp.MustCompile(`^(?:#[0-9a-fA-F]{3}|#[0-9a-fA-F]{6}|[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[A-Za-z]{1,20})$`)
+	fontFaceAttrRe  = regexp.MustCompile(`^[A-Za-z0-9 ,"'._-]{1,200}$`)
+	langAttrRe      = regexp.MustCompile(`^[A-Za-z]{1,8}(?:-[A-Za-z0-9]{1,8})*$`)
+)
+
+// presentationalAttrs serializes the safe visual attributes of an element in
+// the full HTML view. Script, event, identity and URL-bearing attributes are
+// never copied; styles are passed through sanitizeStyle. Simplified view keeps
+// only structural attributes.
+func presentationalAttrs(n *html.Node, tag string) string {
+	var b strings.Builder
+	b.WriteString(structuralAttrs(n, tag))
+	addEnum := func(name string, allowed ...string) {
+		v, ok := attrValue(n, name)
+		if !ok {
+			return
+		}
+		v = strings.ToLower(strings.TrimSpace(v))
+		for _, a := range allowed {
+			if v == a {
+				b.WriteString(" " + name + `="` + html.EscapeString(v) + `"`)
+				return
+			}
+		}
+	}
+	addNum := func(name string, min, max int) {
+		v, ok := attrValue(n, name)
+		if !ok {
+			return
+		}
+		num, err := strconv.Atoi(strings.TrimSpace(v))
+		if err != nil || num < min || num > max {
+			return
+		}
+		b.WriteString(" " + name + `="` + strconv.Itoa(num) + `"`)
+	}
+	addDimension := func(name string) {
+		v, ok := attrValue(n, name)
+		if !ok {
+			return
+		}
+		v = strings.TrimSpace(v)
+		if !dimensionAttrRe.MatchString(v) {
+			return
+		}
+		limit := 4096.0
+		number := v
+		if strings.HasSuffix(v, "%") {
+			limit = 100
+			number = strings.TrimSuffix(v, "%")
+		} else {
+			number = strings.TrimSuffix(v, "px")
+		}
+		var parsed float64
+		if _, err := fmt.Sscanf(number, "%f", &parsed); err != nil || parsed < 0 || parsed > limit {
+			return
+		}
+		b.WriteString(" " + name + `="` + html.EscapeString(v) + `"`)
+	}
+	addColor := func(name string) {
+		v, ok := attrValue(n, name)
+		if !ok {
+			return
+		}
+		v = strings.TrimSpace(v)
+		if colorAttrRe.MatchString(v) {
+			b.WriteString(" " + name + `="` + html.EscapeString(v) + `"`)
+		}
+	}
+	addText := func(name string, max int) {
+		v, ok := attrValue(n, name)
+		if !ok {
+			return
+		}
+		if v = cleanLabel(v, max); v != "" {
+			b.WriteString(" " + name + `="` + html.EscapeString(v) + `"`)
+		}
+	}
+
+	if v, ok := attrValue(n, "style"); ok {
+		if clean := sanitizeStyle(v); clean != "" {
+			b.WriteString(` style="` + html.EscapeString(clean) + `"`)
+		}
+	}
+	addEnum("align", "left", "right", "center", "justify", "top", "middle", "bottom", "baseline")
+	addEnum("valign", "top", "middle", "bottom", "baseline")
+	addEnum("dir", "ltr", "rtl", "auto")
+	addEnum("clear", "left", "right", "all", "none")
+	if v, ok := attrValue(n, "lang"); ok {
+		v = strings.TrimSpace(v)
+		if langAttrRe.MatchString(v) {
+			b.WriteString(` lang="` + html.EscapeString(v) + `"`)
+		}
+	}
+	addText("title", 500)
+
+	switch tag {
+	case "table":
+		addDimension("width")
+		addDimension("height")
+		addColor("bgcolor")
+		addNum("border", 0, 20)
+		addNum("cellpadding", 0, 100)
+		addNum("cellspacing", 0, 100)
+	case "tr", "td", "th":
+		addDimension("width")
+		addDimension("height")
+		addColor("bgcolor")
+		if _, ok := attrValue(n, "nowrap"); ok {
+			b.WriteString(` nowrap`)
+		}
+	case "img":
+		addDimension("width")
+		addDimension("height")
+		addNum("border", 0, 20)
+		addNum("hspace", 0, 100)
+		addNum("vspace", 0, 100)
+	case "hr":
+		addDimension("width")
+		addNum("size", 0, 100)
+		addColor("color")
+		if _, ok := attrValue(n, "noshade"); ok {
+			b.WriteString(` noshade`)
+		}
+	case "font":
+		addColor("color")
+		if v, ok := attrValue(n, "face"); ok {
+			v = strings.TrimSpace(v)
+			if fontFaceAttrRe.MatchString(v) {
+				b.WriteString(` face="` + html.EscapeString(v) + `"`)
+			}
+		}
+		addEnum("size", "1", "2", "3", "4", "5", "6", "7", "+1", "+2", "+3", "+4", "+5", "+6", "+7", "-1", "-2", "-3", "-4", "-5", "-6", "-7")
+	}
+	return b.String()
+}
+
+// bodyWrapperAttrs translates body presentation attributes onto a wrapper div
+// because the client constructs its own body element. bgcolor is converted to
+// an inline background-color declaration, matching browser presentation hints.
+func bodyWrapperAttrs(body *html.Node) string {
+	if body == nil {
+		return ""
+	}
+	var b strings.Builder
+	style := ""
+	if v, ok := attrValue(body, "style"); ok {
+		style = sanitizeStyle(v)
+	}
+	if v, ok := attrValue(body, "bgcolor"); ok {
+		v = strings.TrimSpace(v)
+		if colorAttrRe.MatchString(v) {
+			if style != "" {
+				style += " "
+			}
+			style += "background-color: " + v + ";"
+		}
+	}
+	if style != "" {
+		b.WriteString(` style="` + html.EscapeString(style) + `"`)
+	}
+	if v, ok := attrValue(body, "dir"); ok {
+		v = strings.ToLower(strings.TrimSpace(v))
+		if v == "ltr" || v == "rtl" || v == "auto" {
+			b.WriteString(` dir="` + v + `"`)
+		}
+	}
+	if v, ok := attrValue(body, "lang"); ok {
+		v = strings.TrimSpace(v)
+		if langAttrRe.MatchString(v) {
+			b.WriteString(` lang="` + html.EscapeString(v) + `"`)
+		}
 	}
 	return b.String()
 }

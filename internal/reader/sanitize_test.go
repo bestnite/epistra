@@ -86,7 +86,7 @@ func TestSanitizeHostileHTMLAndRemotePlaceholders(t *testing.T) {
 	if !strings.Contains(htmlOut, `<img data-mail-image-id="1" alt="Hero">`) {
 		t.Errorf("missing hero placeholder: %s", htmlOut)
 	}
-	if !strings.Contains(htmlOut, `<img data-mail-image-id="2" alt="Tracker">`) {
+	if !strings.Contains(htmlOut, `<img data-mail-image-id="2" alt="Tracker" width="1" height="1">`) {
 		t.Errorf("missing tracker placeholder: %s", htmlOut)
 	}
 	if !strings.Contains(htmlOut, `<img data-mail-image-id="3" alt="Quoted pixel">`) {
@@ -114,8 +114,11 @@ func TestSanitizeHostileHTMLAndRemotePlaceholders(t *testing.T) {
 	if !strings.Contains(htmlOut, `<th colspan="2">Head</th>`) {
 		t.Errorf("table structure lost: %s", htmlOut)
 	}
-	if strings.Contains(htmlOut, " border=") || strings.Contains(htmlOut, " style=") || strings.Contains(htmlOut, " class=") || strings.Contains(htmlOut, ` id="`) {
-		t.Errorf("styling/identity attributes survived: %s", htmlOut)
+	if !strings.Contains(htmlOut, `<table style="width: 100%;" border="1">`) {
+		t.Errorf("safe table presentation lost: %s", htmlOut)
+	}
+	if strings.Contains(htmlOut, "evil.example/bg2") || strings.Contains(htmlOut, " class=") || strings.Contains(htmlOut, ` id="`) {
+		t.Errorf("hostile style or identity attributes survived: %s", htmlOut)
 	}
 
 	// Simplified view drops images and styling but keeps structure and safe links.
@@ -264,6 +267,45 @@ func TestSanitizeHostileHTMLAndRemotePlaceholders(t *testing.T) {
 	}
 	if e.provider.fetches != 1 {
 		t.Errorf("provider FetchRaw calls = %d", e.provider.fetches)
+	}
+}
+
+func TestSanitizePreservesSafePresentationAndDropsActiveCSS(t *testing.T) {
+	html := `<html><body bgcolor="#f4f4f4" style="margin: 0; padding: 0; background-image: url(https://track.example/bg.png)">
+<center><table width="600" align="center" border="0" cellpadding="0" cellspacing="0" bgcolor="#ffffff" style="width: 600px; border-collapse: collapse; font-family: &quot;Segoe UI&quot;, Arial, sans-serif;">
+<tr><td width="240" align="left" valign="top" bgcolor="#1b2838" style="width: 240px; padding: 12px 16px; color: #123456; line-height: 1.5; text-align: center; border: 0; background: #ffffff url(https://track.example/pixel.png); position: fixed; behavior: url(x.htc); width: expression(alert(1));">
+<a href="https://store.steampowered.com/account/history/" style="color: #66c0f4; text-decoration: none;">History</a>
+<img src="https://cdn.example/logo.png" width="176" height="44" alt="Steam" style="display: block; border: 0; width: 176px; height: 44px;">
+<font color="#c7d5e0" face="Arial" size="3">Receipt</font>
+</td></tr></table></center></body></html>`
+	raw := []byte("From: Steam <noreply@example.com>\r\nTo: me@example.org\r\nSubject: Receipt\r\nMIME-Version: 1.0\r\nContent-Type: text/html; charset=utf-8\r\n\r\n" + html)
+	e := newTestEnv(t, raw, baseCaps())
+	d := e.detail("html")
+	out := d.Viewer.HTML
+
+	for _, want := range []string{
+		`<div style="margin: 0; padding: 0; background-color: #f4f4f4;">`,
+		`<table style="width: 600px; border-collapse: collapse; font-family: &#34;Segoe UI&#34;, Arial, sans-serif;" align="center" width="600" bgcolor="#ffffff" border="0" cellpadding="0" cellspacing="0">`,
+		`<td style="width: 240px; padding: 12px 16px; color: #123456; line-height: 1.5; text-align: center; border: 0;" align="left" valign="top" width="240" bgcolor="#1b2838">`,
+		`<a data-mail-link-id="1" style="color: #66c0f4; text-decoration: none;">History</a>`,
+		`<img data-mail-image-id="1" alt="Steam" style="display: block; border: 0; width: 176px; height: 44px;" width="176" height="44">`,
+		`<font color="#c7d5e0" face="Arial" size="3">Receipt</font>`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in %s", want, out)
+		}
+	}
+	for _, bad := range []string{
+		"track.example", "url(", "expression", "behavior", "position:", "background-image", "href=", ` class="`, ` id="`, "onclick",
+	} {
+		if strings.Contains(out, bad) {
+			t.Errorf("unsafe content %q survived: %s", bad, out)
+		}
+	}
+	// Simplified view still strips every presentation attribute.
+	if strings.Contains(d.Viewer.SimplifiedHTML, " style=") || strings.Contains(d.Viewer.SimplifiedHTML, " width=") ||
+		strings.Contains(d.Viewer.SimplifiedHTML, " bgcolor=") || strings.Contains(d.Viewer.SimplifiedHTML, " align=") {
+		t.Errorf("simplified view kept presentation: %s", d.Viewer.SimplifiedHTML)
 	}
 }
 

@@ -3,10 +3,11 @@
   import {
     api, type Folder, type MailboxView, type MessageRow, type ProviderSearchGroup, type ProviderSearchQuery, type ProviderSearchRequest
   } from '$lib/api';
-  import { t, localizeError, hasKey } from '$lib/i18n/index.svelte';
+  import { t, localizeError, hasKey, currentLocale } from '$lib/i18n/index.svelte';
   import { app, saveScroll, readScroll } from '$lib/state.svelte';
   import { router } from '$lib/router.svelte';
-  import { cn, formatDate } from '$lib/utils';
+  import { cn, formatDate, formatMessageDate } from '$lib/utils';
+  import { clock } from '$lib/clock.svelte';
   import ReaderPane from '$lib/components/ReaderPane.svelte';
   import Button from '$lib/components/ui/Button.svelte';
   import IconButton from '$lib/components/ui/IconButton.svelte';
@@ -26,6 +27,7 @@
   let mailboxesLoaded = $state(false);
   let pageSize = $state(50);
   let dateFormat = $state('yyyy-MM-dd HH:mm');
+  let relativeDates = $state(true);
   let timeZone = $state('');
 
   let isNarrow = $state(false);
@@ -109,6 +111,7 @@
         const ps = Number(get('appearance.pageSize', 50));
         pageSize = Number.isFinite(ps) ? Math.max(10, Math.min(200, ps)) : 50;
         dateFormat = String(get('appearance.dateFormat', 'yyyy-MM-dd HH:mm'));
+        relativeDates = Boolean(get('appearance.relativeDates', true));
         timeZone = String(get('appearance.timeZone', ''));
       }
     } finally {
@@ -760,7 +763,7 @@
                         <span class={cn('min-w-0 truncate text-xs', msg.unread && 'font-semibold')}>{msg.fromName || msg.fromAddress}</span>
                         {#if msg.flagged}<Star class="size-3.5 shrink-0 fill-current" role="img" aria-label={t('list.flagged')} />{/if}
                         {#if msg.hasAttachments}<Paperclip class="size-3.5 shrink-0 text-muted-foreground" role="img" aria-label={t('list.hasAttachment')} />{/if}
-                        <span class="ml-auto shrink-0 text-xs text-muted-foreground">{formatDate(msg.receivedAt, dateFormat, timeZone)}</span>
+                        <span class="ml-auto shrink-0 text-xs text-muted-foreground" title={formatDate(msg.receivedAt, dateFormat, timeZone)}>{formatMessageDate(msg.receivedAt, relativeDates, dateFormat, timeZone, clock.now, currentLocale())}</span>
                       </span>
                       <span class="truncate text-sm font-medium">{msg.subject || t('list.noSubject')}</span>
                       <span class="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
@@ -847,7 +850,7 @@
                             <span class="shrink-0">{#if msg.unread}<Mail class="size-3.5" aria-hidden="true" /><span class="sr-only">{t('list.unread')}</span>{:else}<MailOpen class="size-3.5 text-muted-foreground" aria-hidden="true" />{/if}</span>
                             <span class={cn('min-w-0 truncate text-xs', msg.unread && 'font-semibold')}>{msg.fromName || msg.fromAddress}</span>
                             {#if msg.flagged}<Star class="size-3.5 shrink-0 fill-current" role="img" aria-label={t('list.flagged')} />{/if}
-                            <span class="ml-auto shrink-0 text-xs text-muted-foreground">{formatDate(msg.receivedAt, dateFormat, timeZone)}</span>
+                            <span class="ml-auto shrink-0 text-xs text-muted-foreground" title={formatDate(msg.receivedAt, dateFormat, timeZone)}>{formatMessageDate(msg.receivedAt, relativeDates, dateFormat, timeZone, clock.now, currentLocale())}</span>
                           </span>
                           <span class="truncate text-sm font-medium">{msg.subject || t('list.noSubject')}</span>
                           <span class="truncate text-xs text-muted-foreground">{msg.snippet || ''}</span>
