@@ -142,7 +142,10 @@ func (p *Provider) syncBaseline(ctx context.Context, req domain.SyncPageRequest,
 			return domain.SyncPageResult{}, domain.Errorf(domain.ErrUnavailable, "gmail boundary is invalid")
 		}
 	}
-	limit := clampLimit(req.Limit, 50, 100)
+	// A baseline page resolves metadata for every listed message inside the
+	// scheduler's per-page timeout. Cap the page so bounded concurrent
+	// metadata fetches stay comfortably within that budget.
+	limit := clampLimit(req.Limit, 50, 50)
 	q := url.Values{}
 	q.Set("labelIds", folderID)
 	q.Set("maxResults", strconv.Itoa(limit))
@@ -153,20 +156,21 @@ func (p *Provider) syncBaseline(ctx context.Context, req domain.SyncPageRequest,
 	if err := p.doGETJSON(ctx, "/users/me/messages", q, &list); err != nil {
 		return domain.SyncPageResult{}, err
 	}
-	events := make([]domain.SyncEvent, 0, len(list.Messages))
+	ids := make([]string, 0, len(list.Messages))
 	for _, ref := range list.Messages {
-		if strings.TrimSpace(ref.ID) == "" {
-			continue
+		if id := strings.TrimSpace(ref.ID); id != "" {
+			ids = append(ids, id)
 		}
-		m, err := p.fetchMetadata(ctx, ref.ID)
-		if err != nil {
-			return domain.SyncPageResult{}, err
+	}
+	metas, err := p.fetchSyncMetadata(ctx, ids)
+	if err != nil {
+		return domain.SyncPageResult{}, err
+	}
+	events := make([]domain.SyncEvent, 0, len(ids))
+	for _, id := range ids {
+		if meta := metas[id]; meta != nil {
+			events = append(events, domain.SyncEvent{Kind: domain.SyncEventBaseline, Message: meta})
 		}
-		meta, ok := p.toMessageMeta(m)
-		if !ok {
-			continue
-		}
-		events = append(events, domain.SyncEvent{Kind: domain.SyncEventBaseline, Message: meta})
 	}
 	res := domain.SyncPageResult{
 		Events:        events,
@@ -355,26 +359,22 @@ func (p *Provider) syncIncremental(ctx context.Context, req domain.SyncPageReque
 		}
 	}
 
-	metaCache := make(map[string]*domain.MessageMeta)
-	fetchMeta := func(id string) (*domain.MessageMeta, error) {
-		if cached, ok := metaCache[id]; ok {
-			return cached, nil
+	metaIDs := make([]string, 0, len(tracker.order))
+	for _, id := range tracker.order {
+		if _, removed := tracker.remove[id]; removed {
+			continue
 		}
-		m, err := p.fetchMetadata(ctx, id)
-		if err != nil {
-			if errors.Is(err, domain.ErrNotFound) {
-				metaCache[id] = nil
-				return nil, nil
-			}
-			return nil, err
+		if _, ok := tracker.arrival[id]; ok {
+			metaIDs = append(metaIDs, id)
+			continue
 		}
-		meta, ok := p.toMessageMeta(m)
-		if !ok {
-			metaCache[id] = nil
-			return nil, nil
+		if _, ok := tracker.update[id]; ok {
+			metaIDs = append(metaIDs, id)
 		}
-		metaCache[id] = meta
-		return meta, nil
+	}
+	metas, err := p.fetchSyncMetadata(ctx, metaIDs)
+	if err != nil {
+		return domain.SyncPageResult{}, err
 	}
 	events := make([]domain.SyncEvent, 0, len(tracker.order))
 	for _, id := range tracker.order {
@@ -388,10 +388,7 @@ func (p *Provider) syncIncremental(ctx context.Context, req domain.SyncPageReque
 			continue
 		}
 		if reason, ok := tracker.arrival[id]; ok {
-			meta, err := fetchMeta(id)
-			if err != nil {
-				return domain.SyncPageResult{}, err
-			}
+			meta := metas[id]
 			if meta == nil {
 				continue
 			}
@@ -411,10 +408,7 @@ func (p *Provider) syncIncremental(ctx context.Context, req domain.SyncPageReque
 			continue
 		}
 		if reason, ok := tracker.update[id]; ok {
-			meta, err := fetchMeta(id)
-			if err != nil {
-				return domain.SyncPageResult{}, err
-			}
+			meta := metas[id]
 			if meta == nil {
 				continue
 			}
@@ -442,6 +436,76 @@ func (p *Provider) syncIncremental(ctx context.Context, req domain.SyncPageReque
 		res.CompletedCursor = marshalHistoryCursor(completed)
 	}
 	return res, nil
+}
+
+// fetchSyncMetadata resolves sync-page message metadata with the same bounded
+// concurrency as folder listing pages. It deduplicates IDs while preserving the
+// caller's ordering through a map, and skips a message deleted between the
+// listing/history request and its metadata GET instead of failing the page.
+func (p *Provider) fetchSyncMetadata(ctx context.Context, ids []string) (map[string]*domain.MessageMeta, error) {
+	unique := make([]string, 0, len(ids))
+	seen := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		id = strings.TrimSpace(id)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		unique = append(unique, id)
+	}
+	metas := make(map[string]*domain.MessageMeta, len(unique))
+	if len(unique) == 0 {
+		return metas, nil
+	}
+	results := make([]*domain.MessageMeta, len(unique))
+	cctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var wg sync.WaitGroup
+	var failOnce sync.Once
+	var firstErr error
+	fail := func(err error) {
+		failOnce.Do(func() {
+			firstErr = err
+			cancel()
+		})
+	}
+	sem := make(chan struct{}, metadataFetchConcurrency)
+	for i, id := range unique {
+		wg.Add(1)
+		go func(i int, id string) {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+			case <-cctx.Done():
+				return
+			}
+			defer func() { <-sem }()
+			raw, err := p.fetchMetadata(cctx, id)
+			if err != nil {
+				if !errors.Is(err, domain.ErrNotFound) {
+					fail(err)
+				}
+				return
+			}
+			meta, ok := p.toMessageMeta(raw)
+			if ok {
+				results[i] = meta
+			}
+		}(i, id)
+	}
+	wg.Wait()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if firstErr != nil {
+		return nil, firstErr
+	}
+	for i, id := range unique {
+		if results[i] != nil {
+			metas[id] = results[i]
+		}
+	}
+	return metas, nil
 }
 
 // ListFolderPage lists messages in one label newest-first. It only issues GET
