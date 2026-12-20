@@ -5,6 +5,7 @@
   import { app } from '$lib/state.svelte';
   import { copyText, formatDate as fmtDate } from '$lib/utils';
   import { browserSupportsWebAuthn, startRegistration } from '@simplewebauthn/browser';
+  import { renderSVG } from 'uqr';
   import Button from '$lib/components/ui/Button.svelte';
   import Input from '$lib/components/ui/Input.svelte';
   import Badge from '$lib/components/ui/Badge.svelte';
@@ -49,6 +50,24 @@
       return false;
     }
   })();
+
+  function totpQrSrc(uri: string): string {
+    if (!uri) return '';
+    try {
+      const svg = renderSVG(uri, {
+        ecc: 'M',
+        border: 4,
+        pixelSize: 8,
+        whiteColor: '#ffffff',
+        blackColor: '#000000'
+      });
+      return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+    } catch {
+      return '';
+    }
+  }
+
+  const setupQrSrc = $derived(totpQrSrc(setupUri));
 
   onMount(() => {
     void loadStatus();
@@ -354,6 +373,15 @@
       </div>
     {/if}
     <p class="text-xs text-muted-foreground">{t('settings.security.totpSetupIntro')}</p>
+    {#if setupQrSrc}
+      <div class="flex justify-center">
+        <img
+          src={setupQrSrc}
+          alt={t('settings.security.totpQrAlt')}
+          class="size-60 max-w-full rounded-md border border-border bg-white p-2"
+        />
+      </div>
+    {/if}
     <div class="rounded-md border border-border bg-muted/25 p-3">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <span class="label-text">{t('settings.security.totpSecretLabel')}</span>
