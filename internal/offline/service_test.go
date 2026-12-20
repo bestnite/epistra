@@ -31,6 +31,26 @@ func (p *archiveProvider) ListFolderPage(ctx context.Context, folderID, pageToke
 }
 func (p *archiveProvider) Close() error { return nil }
 
+type blockingArchiveProvider struct {
+	*archiveProvider
+	blockOn string
+	started chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (p *blockingArchiveProvider) ListFolderPage(ctx context.Context, folderID, pageToken string, limit int) (domain.MessagePage, error) {
+	if folderID == p.blockOn {
+		p.once.Do(func() { close(p.started) })
+		select {
+		case <-p.release:
+		case <-ctx.Done():
+			return domain.MessagePage{}, ctx.Err()
+		}
+	}
+	return p.archiveProvider.ListFolderPage(ctx, folderID, pageToken, limit)
+}
+
 type archiveProviders struct{ p domain.Provider }
 
 func (a archiveProviders) ForMailbox(ctx context.Context, mb *domain.Mailbox) (domain.Provider, error) {
@@ -194,5 +214,82 @@ func TestArchiveExcludesJunkTrashPreservesFoldersAndRetention(t *testing.T) {
 	counts, err := st.(domain.ContentQueueStore).ContentJobs().CountContentJobs(ctx, "mb1", domain.ContentSourceArchive)
 	if err != nil || counts.Total != 3 {
 		t.Fatalf("idempotent archive jobs = %+v, err=%v", counts, err)
+	}
+}
+
+func TestArchiveDownloadsWhileEnumerationIsStillRunning(t *testing.T) {
+	ctx := context.Background()
+	st := openOfflineStore(t)
+	now := time.Now().UTC()
+	mb := &domain.Mailbox{
+		ID: "mb1", Name: "Test", Email: "owner@example.com", Provider: domain.ProviderIMAP,
+		State: domain.MailboxActive, CreatedAt: now,
+	}
+	if err := st.Mailboxes().CreateMailbox(ctx, mb); err != nil {
+		t.Fatalf("CreateMailbox: %v", err)
+	}
+	base := &archiveProvider{folders: map[string][]domain.MessageMeta{
+		"INBOX":   {{ProviderID: "m1"}, {ProviderID: "m2"}},
+		"Archive": {{ProviderID: "m3"}},
+	}}
+	prov := &blockingArchiveProvider{
+		archiveProvider: base,
+		blockOn:         "Archive",
+		started:         make(chan struct{}),
+		release:         make(chan struct{}),
+	}
+	prefetch := &archivePrefetcher{}
+	svc := New(Options{
+		Store: st, Settings: archiveSettings{}, Providers: archiveProviders{p: prov},
+		Prefetcher: prefetch, Events: events.New(), Now: func() time.Time { return now },
+	})
+	if err := svc.Start(ctx, "mb1"); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	svc.tick(ctx)
+	select {
+	case <-prov.started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("enumeration never reached the blocked folder")
+	}
+	// The INBOX page is already enqueued even though enumeration is still
+	// waiting on Archive. A tick must download those jobs before enumeration
+	// finishes.
+	svc.tick(ctx)
+	progress, err := svc.Progress(ctx, "mb1")
+	if err != nil {
+		t.Fatalf("Progress: %v", err)
+	}
+	if progress == nil || progress.Status != domain.ArchiveEnumerating || progress.EnumerationDone {
+		t.Fatalf("archive should still be enumerating: %+v", progress)
+	}
+	if progress.Total != 2 || progress.Processed != 2 {
+		t.Fatalf("archive should download discovered jobs during enumeration: %+v", progress)
+	}
+	close(prov.release)
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		progress, err = svc.Progress(ctx, "mb1")
+		if err != nil {
+			t.Fatalf("Progress: %v", err)
+		}
+		if progress != nil && progress.EnumerationDone {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("enumeration did not complete: %+v", progress)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	for i := 0; i < 10; i++ {
+		svc.tick(ctx)
+		progress, _ = svc.Progress(ctx, "mb1")
+		if progress != nil && progress.Status == domain.ArchiveDone {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if progress == nil || progress.Status != domain.ArchiveDone || progress.Total != 3 || progress.Processed != 3 {
+		t.Fatalf("archive progress after enumeration = %+v", progress)
 	}
 }

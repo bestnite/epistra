@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 
 	"mail/internal/domain"
 )
@@ -444,6 +445,18 @@ func (p *Provider) syncIncremental(ctx context.Context, req domain.SyncPageReque
 // ListFolderPage lists messages in one label newest-first. It only issues GET
 // requests and never changes read state.
 func (p *Provider) ListFolderPage(ctx context.Context, folderID, pageToken string, limit int) (domain.MessagePage, error) {
+	return p.listFolderPage(ctx, folderID, pageToken, limit, false)
+}
+
+// ListArchivePage lists one label for the full-history archive. Archive
+// enumeration visits overlapping Gmail labels with one provider instance, so
+// metadata fetched for an earlier label is reused instead of requested again.
+// Each returned message still carries its complete label membership.
+func (p *Provider) ListArchivePage(ctx context.Context, folderID, pageToken string, limit int) (domain.MessagePage, error) {
+	return p.listFolderPage(ctx, folderID, pageToken, limit, true)
+}
+
+func (p *Provider) listFolderPage(ctx context.Context, folderID, pageToken string, limit int, cached bool) (domain.MessagePage, error) {
 	folderID = folderOrInbox(folderID)
 	limit = clampLimit(limit, 25, 100)
 	q := url.Values{}
@@ -456,24 +469,110 @@ func (p *Provider) ListFolderPage(ctx context.Context, folderID, pageToken strin
 	if err := p.doGETJSON(ctx, "/users/me/messages", q, &list); err != nil {
 		return domain.MessagePage{}, err
 	}
-	msgs := make([]domain.MessageMeta, 0, len(list.Messages))
+	ids := make([]string, 0, len(list.Messages))
 	for _, ref := range list.Messages {
 		if strings.TrimSpace(ref.ID) == "" {
 			continue
 		}
-		m, err := p.fetchMetadata(ctx, ref.ID)
-		if err != nil {
-			return domain.MessagePage{}, err
-		}
-		meta, ok := p.toMessageMeta(m)
-		if !ok {
-			continue
-		}
-		msgs = append(msgs, *meta)
+		ids = append(ids, ref.ID)
+	}
+	msgs, err := p.fetchPageMetadata(ctx, ids, cached)
+	if err != nil {
+		return domain.MessagePage{}, err
 	}
 	return domain.MessagePage{
 		Messages:      msgs,
 		NextPageToken: list.NextPageToken,
 		CountsKnown:   false,
 	}, nil
+}
+
+// metadataFetchConcurrency keeps sustained metadata GETs below Gmail's
+// per-user quota (messages.get costs 5 units of 250 per second) while still
+// parallelizing a page.
+const metadataFetchConcurrency = 4
+
+type metadataResult struct {
+	meta *domain.MessageMeta
+	err  error
+}
+
+// fetchPageMetadata resolves message metadata with bounded concurrency so a
+// large page does not serialize one HTTP round trip per message.
+func (p *Provider) fetchPageMetadata(ctx context.Context, ids []string, cached bool) ([]domain.MessageMeta, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	results := make([]metadataResult, len(ids))
+	cctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var wg sync.WaitGroup
+	var failOnce sync.Once
+	var firstErr error
+	fail := func(err error) {
+		failOnce.Do(func() {
+			firstErr = err
+			cancel()
+		})
+	}
+	sem := make(chan struct{}, metadataFetchConcurrency)
+	for i, id := range ids {
+		wg.Add(1)
+		go func(i int, id string) {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+			case <-cctx.Done():
+				return
+			}
+			defer func() { <-sem }()
+			meta, err := p.fetchOneMeta(cctx, id, cached)
+			results[i] = metadataResult{meta: meta, err: err}
+			if err != nil {
+				fail(err)
+			}
+		}(i, id)
+	}
+	wg.Wait()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if firstErr != nil {
+		return nil, firstErr
+	}
+	msgs := make([]domain.MessageMeta, 0, len(ids))
+	for _, res := range results {
+		if res.err != nil {
+			return nil, res.err
+		}
+		if res.meta != nil {
+			msgs = append(msgs, *res.meta)
+		}
+	}
+	return msgs, nil
+}
+
+func (p *Provider) fetchOneMeta(ctx context.Context, id string, cached bool) (*domain.MessageMeta, error) {
+	if cached {
+		p.archiveMu.Lock()
+		if meta, ok := p.archiveCache[id]; ok {
+			p.archiveMu.Unlock()
+			return meta, nil
+		}
+		p.archiveMu.Unlock()
+	}
+	raw, err := p.fetchMetadata(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	meta, _ := p.toMessageMeta(raw)
+	if cached {
+		p.archiveMu.Lock()
+		if p.archiveCache == nil {
+			p.archiveCache = make(map[string]*domain.MessageMeta)
+		}
+		p.archiveCache[id] = meta
+		p.archiveMu.Unlock()
+	}
+	return meta, nil
 }
