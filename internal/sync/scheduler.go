@@ -187,6 +187,7 @@ func (s *Scheduler) Start(ctx context.Context) {
 // Run blocks running the scheduler loop until ctx is canceled. It performs an
 // immediate tick, then one per PollInterval.
 func (s *Scheduler) Run(ctx context.Context) {
+	s.resumeInterrupted(ctx)
 	lastRetention := time.Time{}
 	s.backgroundTick(ctx, &lastRetention)
 	timer := time.NewTimer(s.pollInterval)
@@ -199,6 +200,44 @@ func (s *Scheduler) Run(ctx context.Context) {
 			s.backgroundTick(ctx, &lastRetention)
 			timer.Reset(s.pollInterval)
 		}
+	}
+}
+
+// resumeInterrupted makes work that was interrupted by a previous process stop
+// due immediately. A persisted running marker identifies a sync run that never
+// reached a terminal outcome; an unfinished inbox baseline likewise continues
+// on startup instead of waiting for an earlier failure backoff.
+func (s *Scheduler) resumeInterrupted(ctx context.Context) {
+	mailboxes, err := s.store.Mailboxes().ListMailboxes(ctx)
+	if err != nil {
+		return
+	}
+	now := s.clock()
+	for i := range mailboxes {
+		mb := &mailboxes[i]
+		_, marked, err := metaGet(ctx, s.store.Meta(), runningKey(mb.ID))
+		if err != nil {
+			continue
+		}
+		st, err := s.inboxState(ctx, mb.ID)
+		if err != nil {
+			continue
+		}
+		if st == nil {
+			if marked {
+				_ = metaSet(ctx, s.store.Meta(), initDueKey(mb.ID), strconv.FormatInt(now.UnixMilli(), 10))
+			}
+			continue
+		}
+		if !marked && (!isActive(mb) || st.BaselineDone) {
+			continue
+		}
+		if !st.NextRunAt.After(now) {
+			continue
+		}
+		st.NextRunAt = now
+		st.UpdatedAt = now
+		_ = s.store.SyncStates().PutSyncState(ctx, st)
 	}
 }
 
@@ -914,6 +953,7 @@ func backfillKey(mailboxID string) string  { return "sync.backfill." + mailboxID
 func reconcileKey(mailboxID string) string { return "sync.reconcile." + mailboxID }
 func foldersKey(mailboxID string) string   { return "sync.folders." + mailboxID }
 func initDueKey(mailboxID string) string   { return "sync.initdue." + mailboxID }
+func runningKey(mailboxID string) string   { return "sync.running." + mailboxID }
 
 // SyncError carries only a sanitized category and unwraps to
 // domain.ErrUnavailable so API handlers can return a retryable failure without

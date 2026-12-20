@@ -75,8 +75,8 @@ func (r *contentQueueRepo) EnqueueContentJob(ctx context.Context, job *domain.Co
 
 func (r *contentQueueRepo) ResetRunningContentJobs(ctx context.Context) error {
 	now := ms(time.Now().UTC())
-	_, err := r.s.exec(ctx, `UPDATE content_jobs SET state = ?, updated_at = ?
-		WHERE state = ?`, domain.ContentJobPending, now, domain.ContentJobRunning)
+	_, err := r.s.exec(ctx, `UPDATE content_jobs SET state = ?, updated_at = ?, next_attempt_at = ?
+		WHERE state = ?`, domain.ContentJobPending, now, now, domain.ContentJobRunning)
 	return err
 }
 

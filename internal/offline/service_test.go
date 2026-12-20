@@ -354,3 +354,62 @@ func TestArchiveSinceSkipsOlderMessages(t *testing.T) {
 		t.Fatalf("message inside range missing: %v", err)
 	}
 }
+
+func TestRunResumesInterruptedJobsImmediatelyOnStartup(t *testing.T) {
+	ctx := context.Background()
+	st := openOfflineStore(t)
+	now := time.Now().UTC()
+	mb := &domain.Mailbox{
+		ID: "mb1", Name: "Test", Email: "owner@example.com", Provider: domain.ProviderIMAP,
+		State: domain.MailboxActive, CreatedAt: now,
+	}
+	if err := st.Mailboxes().CreateMailbox(ctx, mb); err != nil {
+		t.Fatalf("CreateMailbox: %v", err)
+	}
+	cq := st.(domain.ContentQueueStore).ContentJobs()
+	if _, err := cq.EnqueueContentJob(ctx, &domain.ContentJob{
+		MailboxID: "mb1", MessageID: domain.MessageID("mb1", "m1"), ProviderID: "m1",
+		Source: domain.ContentSourceArrival, State: domain.ContentJobRunning,
+		NextAttemptAt: now.Add(time.Hour), CreatedAt: now,
+	}); err != nil {
+		t.Fatalf("EnqueueContentJob: %v", err)
+	}
+	prefetch := &archivePrefetcher{}
+	svc := New(Options{
+		Store: st, Providers: archiveProviders{p: &archiveProvider{}},
+		Prefetcher: prefetch, Events: events.New(), Tick: time.Hour,
+	})
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		svc.Run(runCtx)
+		close(done)
+	}()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		counts, err := cq.CountContentJobs(ctx, "mb1", domain.ContentSourceArrival)
+		if err != nil {
+			t.Fatalf("CountContentJobs: %v", err)
+		}
+		if counts.Done == 1 && counts.Pending == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("interrupted job was not resumed immediately: %+v", counts)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("offline worker did not stop")
+	}
+	prefetch.mu.Lock()
+	calls := len(prefetch.calls)
+	prefetch.mu.Unlock()
+	if calls != 1 {
+		t.Fatalf("prefetch calls = %d, want 1", calls)
+	}
+}

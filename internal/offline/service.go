@@ -116,6 +116,9 @@ func (s *Service) Run(ctx context.Context) {
 	if cq := s.queue(s.opts.Store); cq != nil {
 		_ = cq.ResetRunningContentJobs(ctx)
 	}
+	if ctx.Err() == nil {
+		s.tick(ctx)
+	}
 	timer := time.NewTimer(s.opts.Tick)
 	defer timer.Stop()
 	for {
