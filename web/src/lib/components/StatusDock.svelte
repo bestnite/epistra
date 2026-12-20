@@ -5,6 +5,7 @@
   import { t, mailboxStateLabel } from '$lib/i18n/index.svelte';
   import { formatBytes, cn } from '$lib/utils';
   import { announceSyncStarted } from '$lib/sync-bus';
+  import SyncProgress from '$lib/components/SyncProgress.svelte';
   import { app } from '$lib/state.svelte';
   import { router } from '$lib/router.svelte';
   import {
@@ -47,6 +48,7 @@
   let notifyForeground = $state(false);
   let notifyPush = $state(false);
   let notifyBusy = $state(false);
+  let syncDetailsOpen = $state(false);
 
   const mailboxes = $derived(status?.mailboxes || []);
   const archives = $derived(mailboxes.filter((m) => Boolean(m.archive)));
@@ -152,6 +154,11 @@
     return t('sync.preparing');
   });
   const showSync = $derived(!showArchive && (syncBusy || refreshing));
+  const syncEntries = $derived(
+    mailboxes.filter(
+      (m) => Boolean(m.progress) || Boolean(m.running) || pendingInitial.some((p) => p.id === m.id)
+    )
+  );
 
   const totals = $derived.by(() => {
     let total = 0;
@@ -590,7 +597,25 @@
       {/if}
     </div>
   {:else if showSync}
-    <div class="flex min-w-0 items-center gap-1.5 sm:gap-2.5" aria-live="polite">
+    <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+    <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+    <div
+      class="relative flex min-w-0 items-center gap-1.5 rounded outline-none focus-visible:ring-2 focus-visible:ring-primary/40 sm:gap-2.5"
+      role="group"
+      aria-live="polite"
+      aria-label={syncDisplayLabel}
+      aria-describedby={syncDetailsOpen && syncEntries.length > 0 ? 'status-dock-sync-details' : undefined}
+      tabindex="0"
+      onmouseenter={() => (syncDetailsOpen = true)}
+      onmouseleave={() => (syncDetailsOpen = false)}
+      onfocusin={() => (syncDetailsOpen = true)}
+      onfocusout={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) syncDetailsOpen = false;
+      }}
+      onkeydown={(event) => {
+        if (event.key === 'Escape') syncDetailsOpen = false;
+      }}
+    >
       <LoaderCircle class="size-4 shrink-0 animate-spin text-muted-foreground" aria-hidden="true" />
       <span class="hidden truncate text-foreground/90 sm:inline">{syncDisplayLabel}</span>
       <span class="shrink-0 tabular-nums sm:hidden">
@@ -612,6 +637,24 @@
       </div>
       {#if syncPercent !== null}
         <span class="hidden shrink-0 tabular-nums text-muted-foreground sm:inline">{syncPercent}%</span>
+      {/if}
+      {#if syncDetailsOpen && syncEntries.length > 0}
+        <div
+          id="status-dock-sync-details"
+          class="fixed inset-x-2 bottom-8 z-50 pb-2 sm:absolute sm:inset-x-auto sm:bottom-full sm:right-0 sm:w-80"
+          role="region"
+          aria-label={t('statusDock.region')}
+        >
+          <div class="max-h-[45dvh] overflow-y-auto rounded-md border border-border bg-background p-2.5 text-xs shadow-[0_-8px_24px_rgba(0,0,0,0.16)]">
+            <ul class="space-y-2">
+              {#each syncEntries as mailbox (mailbox.id)}
+                <li class="min-w-0">
+                  <SyncProgress {mailbox} showName />
+                </li>
+              {/each}
+            </ul>
+          </div>
+        </div>
       {/if}
     </div>
   {:else if workersPaused}
