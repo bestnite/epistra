@@ -80,6 +80,9 @@
   let smtpTestError = $state('');
   let testFolders = $state<Folder[] | { providerId: string; name: string; role?: string }[]>([]);
   let folderMapping = $state<Record<string, string>>({});
+  let foldersLoaded = $state(false);
+  let folderError = $state('');
+  let probeSeq = 0;
   let showMapping = $state(false);
   let form = $state({
     name: '',
@@ -135,6 +138,7 @@
   const isBlockedOpen = $derived(blockedOpen);
   const folderCandidates = $derived(testFolders.map((f) => ({ id: f.providerId || '', name: f.name || f.providerId || '', role: f.role || '' })).filter((f) => f.id));
   const testBusy = $derived(imapTest === 'busy' || smtpTest === 'busy');
+  const credentialsComplete = $derived(Object.keys({ ...validateSide('imap'), ...validateSide('smtp') }).length === 0);
 
   function clearCopyResetTimer() {
     if (copyResetTimer !== undefined) {
@@ -541,6 +545,7 @@
   // -------- IMAP/SMTP form --------
   function resetAddForm() {
     discoverSeq += 1;
+    probeSeq += 1;
     discoverState = 'idle';
     discoverSource = '';
     discoverError = '';
@@ -562,6 +567,8 @@
     };
     testFolders = [];
     folderMapping = {};
+    foldersLoaded = false;
+    folderError = '';
     imapTest = 'idle';
     smtpTest = 'idle';
     imapTestError = '';
@@ -684,20 +691,26 @@
     return errs;
   }
 
-  async function testConnection() {
+  async function runProbe(showValidation: boolean) {
     if (testBusy || creating) return;
-    createFieldErrors = { ...validateSide('imap'), ...validateSide('smtp') };
-    if (Object.keys(createFieldErrors).length) return;
+    const errs = { ...validateSide('imap'), ...validateSide('smtp') };
+    if (showValidation) createFieldErrors = errs;
+    if (Object.keys(errs).length) return;
     imapTest = 'busy';
     smtpTest = 'busy';
     imapTestError = '';
     smtpTestError = '';
+    folderError = '';
+    const seq = ++probeSeq;
     try {
       const res = await api.mailboxes.test(buildMailboxPayload());
-      imapTest = res.imap?.ok ? 'ok' : 'fail';
+      if (seq !== probeSeq) return;
+      const imapOK = Boolean(res.imap?.ok);
+      imapTest = imapOK ? 'ok' : 'fail';
       smtpTest = res.smtp?.ok ? 'ok' : 'fail';
       imapTestError = res.imap?.error || '';
       smtpTestError = res.smtp?.error || '';
+      foldersLoaded = true;
       const list = res.folders || res.imap?.folders || [];
       if (list.length) {
         testFolders = list;
@@ -709,13 +722,42 @@
           }
           folderMapping = mapped;
         }
+        const ids = new Set(list.map((f) => f.providerId || '').filter(Boolean));
+        if (form.sentFolderId && !ids.has(form.sentFolderId)) form.sentFolderId = '';
+        if (!form.sentFolderId) {
+          const sent = list.find((f) => f.role === 'sent' && f.providerId);
+          if (sent?.providerId) form.sentFolderId = sent.providerId;
+        }
+      } else {
+        testFolders = [];
+        form.sentFolderId = '';
+        if (!imapOK) folderError = imapTestError || t('common.error');
       }
     } catch (err) {
+      if (seq !== probeSeq) return;
       const msg = err instanceof ApiError && err.status === 422 ? localizeApiErrorWithCode(err) : localizeError(err);
       imapTest = 'fail';
       smtpTest = 'fail';
       imapTestError = msg;
       smtpTestError = msg;
+      testFolders = [];
+      form.sentFolderId = '';
+      folderError = msg;
+    }
+  }
+
+  async function testConnection() {
+    await runProbe(true);
+  }
+
+  async function loadFolders() {
+    await runProbe(true);
+  }
+
+  function onSentPolicyChange(v: string) {
+    form.sentPolicy = v;
+    if (v === 'append' && folderCandidates.length === 0 && credentialsComplete) {
+      void runProbe(false);
     }
   }
 
@@ -1126,11 +1168,17 @@
     <div class="grid gap-3 sm:grid-cols-2">
       <label class="flex flex-col gap-1">
         <span class="label-text">{t('settings.connections.sentPolicy')}</span>
-        <Select value={form.sentPolicy} options={sentPolicyOptions} ariaLabel={t('settings.connections.sentPolicy')} onValueChange={(v) => { form.sentPolicy = v; }} />
+        <Select value={form.sentPolicy} options={sentPolicyOptions} ariaLabel={t('settings.connections.sentPolicy')} onValueChange={(v) => { onSentPolicyChange(v); }} />
       </label>
       {#if form.sentPolicy === 'append'}
-        <label class="flex flex-col gap-1">
-          <span class="label-text">{t('settings.connections.sentFolder')}</span>
+        <div class="flex flex-col gap-1">
+          <div class="flex items-center justify-between gap-2">
+            <span class="label-text">{t('settings.connections.sentFolder')}</span>
+            <Button variant="ghost" size="sm" disabled={testBusy || creating} onclick={() => void loadFolders()}>
+              <RefreshCw class="size-3.5 {testBusy ? 'animate-spin' : ''}" aria-hidden="true" />
+              {t('settings.connections.folderRefresh')}
+            </Button>
+          </div>
           <Select
             value={form.sentFolderId}
             options={[{ value: '', label: t('settings.identity.folderNone') }, ...folderCandidates.map((f) => ({ value: f.id, label: f.name }))]}
@@ -1138,7 +1186,14 @@
             ariaLabel={t('settings.connections.sentFolder')}
             onValueChange={(v) => { form.sentFolderId = v; }}
           />
-        </label>
+          {#if testBusy}
+            <p class="text-xs text-muted-foreground" role="status">{t('settings.connections.folderLoading')}</p>
+          {:else if folderError}
+            <p class="field-error" role="alert">{t('settings.connections.folderLoadFailed', { reason: folderError })}</p>
+          {:else if folderCandidates.length === 0}
+            <p class="text-xs text-muted-foreground">{foldersLoaded ? t('settings.connections.folderEmptyHint') : t('settings.connections.folderAutoHint')}</p>
+          {/if}
+        </div>
       {/if}
     </div>
 
