@@ -636,7 +636,7 @@ opaque notification token and redirect to a validated local SPA route
 ### 6.3 Messages, search, reader actions
 
 - `GET /api/messages?mailboxId=&folderId=&folderRole=&filter=all|unread|flagged&q=&beforeTime=&beforeId=&limit=` → `{messages:[MessageRow], nextCursor?:{beforeTime,beforeId}, source:"cache"}`. Default folderRole=inbox (unified inbox across mailboxes); each row includes `mailboxName` and `mailboxEmail`. `beforeTime` RFC3339 + `beforeId`.
-- `GET /api/messages/{id}` (read-only, never marks read or creates arrivals; fetch body on open; works for uncached search results without caching) → `MessageDetail`:
+- `GET /api/messages/{id}` (read-only, never marks read or creates arrivals; fetch body on open; works for uncached search results without writing metadata) → `MessageDetail`. Provider-derived bytes, parsed MIME, sanitized views, attachments and capabilities are held in a bounded process-memory LRU (24 messages, 64 MiB, 10 minutes); flags, settings, exceptions and one-time grants are evaluated fresh on every request. Clear/rebuild/remove invalidates that mailbox's entries, and unsubscribe/receipt action preparation and confirmation bypass the cache.
   ```
   {
     message: MessageMeta + {mailboxName, mailboxEmail, cached},

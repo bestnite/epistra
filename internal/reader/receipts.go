@@ -148,7 +148,7 @@ func (s *Service) SendReceipt(ctx context.Context, sessionID, messageID, decisio
 	if s.cfg.RawSender == nil {
 		return nil, unavailable("raw sender unavailable")
 	}
-	lm, err := s.loadMessage(ctx, messageID)
+	lm, err := s.loadMessageFresh(ctx, messageID)
 	if err != nil {
 		return nil, err
 	}

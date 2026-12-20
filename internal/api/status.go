@@ -302,6 +302,9 @@ func (s *Server) handleClearCache(ctx context.Context, in *maintenanceInput) (*c
 		if err := core.Sync.ClearCache(ctx, id); err != nil {
 			return nil, MapError(err)
 		}
+		if core.Reader != nil {
+			core.Reader.InvalidateMailbox(id)
+		}
 		cleared += count
 	}
 	out := &clearCacheOutput{}
@@ -338,6 +341,9 @@ func (s *Server) handleRebuildCache(ctx context.Context, in *maintenanceInput) (
 	started := 0
 	coalesced := make([]string, 0)
 	for _, id := range targets {
+		if core.Reader != nil {
+			core.Reader.InvalidateMailbox(id)
+		}
 		res, err := core.Sync.StartRebuild(ctx, id)
 		if err != nil {
 			return nil, MapError(err)

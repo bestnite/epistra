@@ -26,6 +26,7 @@ type Service struct {
 	maxRawBytes     int64
 	dispatchTimeout time.Duration
 	inlineLimits    sanitizeLimits
+	contentCache    *contentCache
 
 	mu               sync.Mutex
 	actions          map[string]*confirmAction
@@ -50,6 +51,7 @@ func NewService(cfg Config) *Service {
 		grants:           map[string][]remoteGrant{},
 		keyGates:         map[string]chan struct{}{},
 		rejectedUntilSeq: map[string]uint64{},
+		contentCache:     newContentCache(),
 	}
 	if cfg.Now != nil {
 		s.now = cfg.Now
@@ -121,6 +123,9 @@ type loadedMessage struct {
 	capsOK       bool
 	junk         bool
 	phishing     bool
+	san          *sanitizedMessage
+	plainText    string
+	attachments  []Attachment
 }
 
 func unavailable(msg string) error {
@@ -131,6 +136,17 @@ func unavailable(msg string) error {
 // writing on miss), fetches the raw original from the provider and parses it
 // offline. It never marks the message read or creates an arrival.
 func (s *Service) loadMessage(ctx context.Context, messageID string) (*loadedMessage, error) {
+	return s.loadMessageWithOptions(ctx, messageID, true)
+}
+
+// loadMessageFresh is used before irreversible or externally visible actions
+// so the provider bytes and capabilities are re-read instead of served from
+// the short-lived display cache.
+func (s *Service) loadMessageFresh(ctx context.Context, messageID string) (*loadedMessage, error) {
+	return s.loadMessageWithOptions(ctx, messageID, false)
+}
+
+func (s *Service) loadMessageWithOptions(ctx context.Context, messageID string, useCache bool) (*loadedMessage, error) {
 	if s.cfg.Store == nil || s.cfg.Providers == nil {
 		return nil, unavailable("reader dependencies unavailable")
 	}
@@ -165,49 +181,21 @@ func (s *Service) loadMessage(ctx context.Context, messageID string) (*loadedMes
 		}
 	}
 
-	prov, err := s.cfg.Providers.ForMailbox(ctx, mb)
-	if err != nil || prov == nil {
-		return nil, unavailable("mail provider unavailable")
-	}
-	raw, ferr := prov.FetchRaw(ctx, lm.providerID)
-	caps, cerr := prov.Capabilities(ctx)
-	_ = prov.Close()
-	if ferr != nil {
-		if errors.Is(ferr, domain.ErrNotFound) {
-			return nil, domain.Errorf(domain.ErrNotFound, "message not found")
-		}
-		return nil, unavailable("message fetch failed")
-	}
-	if int64(len(raw)) > s.maxRawBytes {
-		return nil, domain.Errorf(domain.ErrTooLarge, "message exceeds size limit")
-	}
-	lm.capabilities = caps
-	lm.capsOK = cerr == nil
-	if cerr != nil {
-		lm.capabilities = domain.CapabilitySet{}
-		if lm.capabilities.OneClickReason == "" {
-			lm.capabilities.OneClickReason = "capability_unavailable"
-		}
-	}
-	lm.raw = raw
-
 	var fallback time.Time
 	if lm.cached {
 		fallback = lm.meta.ReceivedAt
 	}
-	opts := mimeparse.DefaultOptions()
-	opts.MaxRawBytes = s.maxRawBytes
-	parsed, perr := mimeparse.ParseWithOptions(raw, fallback, opts)
-	if perr != nil {
-		if errors.Is(perr, domain.ErrTooLarge) {
-			return nil, domain.Errorf(domain.ErrTooLarge, "message exceeds parse limits")
-		}
-		if errors.Is(perr, domain.ErrInvalid) {
-			return nil, domain.Errorf(domain.ErrInvalid, "message cannot be parsed")
-		}
-		return nil, unavailable("message parse failed")
+	content, err := s.loadMessageContent(ctx, lm, fallback, useCache)
+	if err != nil {
+		return nil, err
 	}
-	lm.parsed = parsed
+	lm.raw = content.raw
+	lm.parsed = content.parsed
+	lm.capabilities = content.capabilities
+	lm.capsOK = content.capsOK
+	lm.san = content.san
+	lm.plainText = content.plainText
+	lm.attachments = content.attachments
 
 	if !lm.cached {
 		// Derived metadata for search-opened old results is never cached and
@@ -216,18 +204,18 @@ func (s *Service) loadMessage(ctx context.Context, messageID string) (*loadedMes
 			ID:         messageID,
 			MailboxID:  mailboxID,
 			ProviderID: lm.providerID,
-			Subject:    parsed.Subject,
-			ReplyTo:    parsed.ReplyTo,
-			To:         parsed.To,
-			Cc:         parsed.Cc,
-			ListID:     parsed.ListID,
-			DateHeader: parsed.Date,
-			ReceivedAt: parsed.ReceivedAt,
-			Size:       int64(len(raw)),
+			Subject:    lm.parsed.Subject,
+			ReplyTo:    lm.parsed.ReplyTo,
+			To:         lm.parsed.To,
+			Cc:         lm.parsed.Cc,
+			ListID:     lm.parsed.ListID,
+			DateHeader: lm.parsed.Date,
+			ReceivedAt: lm.parsed.ReceivedAt,
+			Size:       int64(len(lm.raw)),
 		}
-		if parsed.From != nil {
-			lm.meta.FromName = parsed.From.Name
-			lm.meta.FromAddress = parsed.From.Email
+		if lm.parsed.From != nil {
+			lm.meta.FromName = lm.parsed.From.Name
+			lm.meta.FromAddress = lm.parsed.From.Email
 		}
 	}
 
@@ -251,10 +239,119 @@ func (s *Service) loadMessage(ctx context.Context, messageID string) (*loadedMes
 	return lm, nil
 }
 
+// loadMessageContent returns the expensive provider-derived message content
+// from the bounded in-memory cache, or fetches and parses it once. Mutable
+// state such as flags, settings and privacy grants is deliberately not cached
+// here; callers still rebuild the per-request reader view.
+func (s *Service) loadMessageContent(ctx context.Context, lm *loadedMessage, fallback time.Time, useCache bool) (*messageContent, error) {
+	key := lm.messageID + "\x00" + lm.providerID
+	if !useCache {
+		content, err := s.fetchMessageContent(ctx, lm.mailbox, lm.providerID, fallback)
+		if err != nil {
+			return nil, err
+		}
+		s.contentCache.put(key, content, s.now())
+		return content, nil
+	}
+	for {
+		if content, ok := s.contentCache.get(key, s.now()); ok {
+			return content, nil
+		}
+		wait, leader := s.contentCache.beginLoad(key)
+		if !leader {
+			select {
+			case <-wait:
+				continue
+			case <-ctx.Done():
+				return nil, unavailable("message fetch canceled")
+			}
+		}
+		defer s.contentCache.endLoad(key)
+		if content, ok := s.contentCache.get(key, s.now()); ok {
+			return content, nil
+		}
+		content, err := s.fetchMessageContent(ctx, lm.mailbox, lm.providerID, fallback)
+		if err != nil {
+			return nil, err
+		}
+		s.contentCache.put(key, content, s.now())
+		return content, nil
+	}
+}
+
+func (s *Service) fetchMessageContent(ctx context.Context, mb *domain.Mailbox, providerID string, fallback time.Time) (*messageContent, error) {
+	prov, err := s.cfg.Providers.ForMailbox(ctx, mb)
+	if err != nil || prov == nil {
+		return nil, unavailable("mail provider unavailable")
+	}
+	raw, ferr := prov.FetchRaw(ctx, providerID)
+	caps, cerr := prov.Capabilities(ctx)
+	_ = prov.Close()
+	if ferr != nil {
+		if errors.Is(ferr, domain.ErrNotFound) {
+			return nil, domain.Errorf(domain.ErrNotFound, "message not found")
+		}
+		return nil, unavailable("message fetch failed")
+	}
+	if int64(len(raw)) > s.maxRawBytes {
+		return nil, domain.Errorf(domain.ErrTooLarge, "message exceeds size limit")
+	}
+	capsOK := cerr == nil
+	if cerr != nil {
+		caps = domain.CapabilitySet{}
+		if caps.OneClickReason == "" {
+			caps.OneClickReason = "capability_unavailable"
+		}
+	}
+	opts := mimeparse.DefaultOptions()
+	opts.MaxRawBytes = s.maxRawBytes
+	parsed, perr := mimeparse.ParseWithOptions(raw, fallback, opts)
+	if perr != nil {
+		if errors.Is(perr, domain.ErrTooLarge) {
+			return nil, domain.Errorf(domain.ErrTooLarge, "message exceeds parse limits")
+		}
+		if errors.Is(perr, domain.ErrInvalid) {
+			return nil, domain.Errorf(domain.ErrInvalid, "message cannot be parsed")
+		}
+		return nil, unavailable("message parse failed")
+	}
+	san := sanitizeHTML(parsed, raw, s.inlineLimits)
+	plainText := parsed.Text
+	if strings.TrimSpace(plainText) == "" {
+		plainText = san.PlainFromHTML
+	}
+	content := &messageContent{
+		mailboxID:    mb.ID,
+		providerID:   providerID,
+		raw:          raw,
+		parsed:       parsed,
+		capabilities: caps,
+		capsOK:       capsOK,
+		san:          san,
+		plainText:    plainText,
+		attachments:  buildAttachments(parsed),
+	}
+	// Capability discovery is cheap and can recover independently; do not
+	// freeze a transient capability failure for the cache lifetime.
+	if capsOK {
+		content.size = contentMemorySize(content)
+	}
+	return content, nil
+}
+
+// InvalidateMailbox drops cached message contents for a mailbox after its
+// local cache is cleared, rebuilt or removed.
+func (s *Service) InvalidateMailbox(mailboxID string) {
+	if s == nil || s.contentCache == nil {
+		return
+	}
+	s.contentCache.removeMailbox(mailboxID)
+}
+
 // Detail returns the read-only message view. mode selects the initial viewer
 // mode ("html", "simplified" or "text"); empty uses reading.mode. Detail never
-// marks the message read, never creates an arrival, never caches old search
-// results and never submits anything.
+// marks the message read, never creates an arrival, never persists or writes
+// old search-result metadata and never submits anything.
 func (s *Service) Detail(ctx context.Context, sessionID, messageID, mode string) (*Detail, error) {
 	lm, err := s.loadMessage(ctx, messageID)
 	if err != nil {
@@ -308,11 +405,13 @@ func (s *Service) buildDetail(ctx context.Context, sessionID string, lm *loadedM
 		return nil, unavailable("settings read failed")
 	}
 
-	san := sanitizeHTML(lm.parsed, lm.raw, s.inlineLimits)
-
-	plainText := lm.parsed.Text
-	if strings.TrimSpace(plainText) == "" {
-		plainText = san.PlainFromHTML
+	san := lm.san
+	if san == nil {
+		san = sanitizeHTML(lm.parsed, lm.raw, s.inlineLimits)
+	}
+	plainText := lm.plainText
+	if plainText == "" && strings.TrimSpace(lm.parsed.Text) != "" {
+		plainText = lm.parsed.Text
 	}
 
 	remoteView, disabledReason := s.evaluateRemote(ctx, lm, san.Images, sessionID, remoteDefault)
@@ -339,7 +438,10 @@ func (s *Service) buildDetail(ctx context.Context, sessionID string, lm *loadedM
 		}
 	}
 
-	attachments := buildAttachments(lm.parsed)
+	attachments := lm.attachments
+	if attachments == nil {
+		attachments = buildAttachments(lm.parsed)
+	}
 
 	caps := lm.capabilities
 	if !lm.capsOK {

@@ -37,7 +37,7 @@ Everything below is a proposed way to deliver that scope. Defaults other than th
 - Show one row per message, not a guessed conversation. Support read/unread, flag/unflag, archive, move or label, and move to Trash. Batch actions report per-message failures. Do not silently replace an unsupported action with a destructive operation.
 - The unified Inbox contains recent cached rows. At its boundary offer **Search older mail**. Individual folders can load older pages directly. Display provider counts when available; otherwise explicitly label counts as recent.
 - Search recent metadata immediately by mailbox, folder, sender, recipient, subject, date and flags. **Search providers** runs the query against selected mailboxes, including older mail. Show results and continuation controls per mailbox, with explicit timeout, unsupported-filter and partial-result states. Never silently drop a filter or present a failed search as zero results. Body search is provider-dependent.
-- Fetch the body on open and stream attachments on request. Opening an old search result does not expand the retention window. A list refresh, notification or preview must never mark mail read. Apply automatic read marking only after successful display and the configured delay.
+- Fetch the body on open and stream attachments on request. A short-lived bounded process-memory cache may reuse the provider-derived content of a recently opened message; message bodies are never persisted to disk or browser storage. Opening an old search result does not expand the retention window. A list refresh, notification or preview must never mark mail read. Apply automatic read marking only after successful display and the configured delay.
 
 ### Reader controls
 

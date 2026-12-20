@@ -444,7 +444,7 @@ func (s *Service) PrepareUnsubscribe(ctx context.Context, sessionID, messageID, 
 	if s.cfg.Settings == nil {
 		return nil, unavailable("settings unavailable")
 	}
-	lm, err := s.loadMessage(ctx, messageID)
+	lm, err := s.loadMessageFresh(ctx, messageID)
 	if err != nil {
 		return nil, err
 	}
@@ -799,7 +799,7 @@ func (s *Service) doConfirm(ctx context.Context, a *confirmAction) (*ConfirmResu
 	if s.cfg.OneClickPoster == nil {
 		return nil, unavailable("one-click dispatcher unavailable")
 	}
-	lm, err := s.loadMessage(ctx, a.MessageID)
+	lm, err := s.loadMessageFresh(ctx, a.MessageID)
 	if err != nil {
 		return nil, err
 	}
