@@ -9,16 +9,52 @@ export interface RouteState {
 
 export type PopStateGuard = (from: RouteState, to: RouteState) => boolean;
 
+const LAST_MAIL_HREF_KEY = 'mail.lastMainHref';
+
 function parseLocation(): RouteState {
   const path = window.location.pathname || '/';
   const query = new URLSearchParams(window.location.search);
   return { path, query, href: window.location.pathname + window.location.search };
 }
 
+function isMainHref(href: string): boolean {
+  return href === '/' || href.startsWith('/?');
+}
+
+function readStoredMainHref(): string {
+  try {
+    const stored = sessionStorage.getItem(LAST_MAIL_HREF_KEY) || '';
+    return isMainHref(stored) ? stored : '/';
+  } catch {
+    return '/';
+  }
+}
+
 class Router {
   route = $state<RouteState>(parseLocation());
+  private lastMainHref = readStoredMainHref();
   private started = false;
   private popStateGuard: PopStateGuard | null = null;
+
+  constructor() {
+    if (this.route.path === '/') this.rememberMainHref(this.route.href);
+  }
+
+  // Remember the last three-pane mail view so pages outside the mail route can
+  // return to the same mailbox, folder, filter and open message.
+  private rememberMainHref(href: string): void {
+    if (!isMainHref(href)) return;
+    this.lastMainHref = href;
+    try {
+      sessionStorage.setItem(LAST_MAIL_HREF_KEY, href);
+    } catch {
+      // Storage unavailable — keep the in-memory copy.
+    }
+  }
+
+  mainHref(): string {
+    return this.lastMainHref;
+  }
 
   start(): void {
     if (this.started) return;
@@ -45,18 +81,22 @@ class Router {
       window.history.pushState({}, '', this.route.href);
       return;
     }
+    if (from.path === '/') this.rememberMainHref(from.href);
     this.route = to;
+    if (to.path === '/') this.rememberMainHref(to.href);
   };
 
   navigate(to: string, opts: { replace?: boolean } = {}): void {
     let target = to;
     if (!target.startsWith('/')) target = '/' + target;
+    if (this.route.path === '/') this.rememberMainHref(this.route.href);
     if (opts.replace) {
       window.history.replaceState({}, '', target);
     } else {
       window.history.pushState({}, '', target);
     }
     this.route = parseLocation();
+    if (this.route.path === '/') this.rememberMainHref(this.route.href);
   }
 
   replaceQuery(params: Record<string, string | number | boolean | null | undefined>, path?: string): void {

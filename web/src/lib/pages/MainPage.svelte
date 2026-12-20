@@ -242,6 +242,7 @@
       }
     }
     if (filter !== 'all') base.filter = filter;
+    if (selectedId) base.message = selectedId;
     for (const [k, v] of Object.entries(overrides)) {
       if (v === null || v === undefined || v === '') delete base[k];
       else base[k] = v;
@@ -677,7 +678,10 @@
   function selectUnified() {
     saveListScroll();
     mobileSidebarOpen = false;
-    router.navigate('/' + (filter !== 'all' ? `?filter=${filter}` : ''));
+    const qs = new URLSearchParams();
+    if (filter !== 'all') qs.set('filter', filter);
+    if (selectedId) qs.set('message', selectedId);
+    router.navigate(qs.toString() ? `/?${qs.toString()}` : '/');
   }
 
   function selectMailbox(m: MailboxView, f: string = 'all') {
@@ -686,6 +690,9 @@
     const qs = new URLSearchParams();
     qs.set('mailboxId', m.id);
     qs.set('folderRole', 'inbox');
+    // Expanding a mailbox only changes the list context; keep the open message
+    // visible in the reader until the user explicitly picks another one.
+    if (selectedId) qs.set('message', selectedId);
     const nf = f === 'unread' || f === 'flagged' ? f : 'all';
     if (nf !== 'all') qs.set('filter', nf);
     router.navigate(`/?${qs.toString()}`);
@@ -699,12 +706,13 @@
     qs.set('folderId', f.id);
     qs.set('folderRole', f.role || 'other');
     if (filter !== 'all') qs.set('filter', filter);
+    if (selectedId) qs.set('message', selectedId);
     router.navigate(`/?${qs.toString()}`);
   }
 
   function setFilter(next: Filter) {
     saveListScroll();
-    router.navigate(buildHref({ filter: next === 'all' ? null : next, message: null }));
+    router.navigate(buildHref({ filter: next === 'all' ? null : next }));
   }
 
   function toggleCollapse() {

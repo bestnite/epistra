@@ -600,7 +600,7 @@
     <section class={cn('flex h-full min-h-0 min-w-0 flex-col bg-background', singlePane ? 'w-full' : 'flex-1 border-r border-border')}>
       <div class="shrink-0 border-b border-border bg-background px-3 py-2.5">
         <div class="flex items-center gap-2">
-          <Button variant="ghost" size="sm" className="-ml-1" onclick={() => router.navigate('/')} aria-label={t('search.backToInbox')}>
+          <Button variant="ghost" size="sm" className="-ml-1" onclick={() => router.navigate(router.mainHref())} aria-label={t('search.backToInbox')}>
             <ArrowLeft class="size-4" aria-hidden="true" /> <span class="hidden sm:inline">{t('nav.backToMail')}</span>
           </Button>
           <div class="min-w-0 flex-1">

@@ -214,7 +214,7 @@
       unsavedOpen = true;
       return;
     }
-    router.navigate('/');
+    router.navigate(router.mainHref());
   }
 
   function discardAndContinue() {
@@ -225,7 +225,7 @@
     if (!action) return;
     if (action.kind === 'section') goSection(action.value);
     else if (action.kind === 'scope') applyScope(action.value);
-    else router.navigate('/');
+    else router.navigate(router.mainHref());
   }
 
   function stayEditing() {
@@ -365,7 +365,7 @@
           {:else if section === 'identity'}
             <IdentitySection {mailboxes} mailboxId={selectedMailboxId} onChanged={onRootChanged} bind:dirty={sectionDirty} />
           {:else if section === 'routing'}
-            <RoutingSection {mailboxes} onOpenInbox={() => router.navigate('/')} />
+            <RoutingSection {mailboxes} onOpenInbox={() => router.navigate(router.mainHref())} />
           {:else if section === 'server'}
             <ServerSection />
           {:else if section === 'database'}

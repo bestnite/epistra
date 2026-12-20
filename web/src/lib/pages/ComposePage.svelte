@@ -1638,8 +1638,14 @@
     pendingPopHref = '';
     leaveOpen = false;
     clearAutosave();
-    if (mailboxId) router.navigate(`/?mailboxId=${encodeURIComponent(mailboxId)}&folderRole=inbox`);
-    else router.navigate('/');
+    const mainHref = router.mainHref();
+    if (mainHref !== '/') {
+      router.navigate(mainHref);
+    } else if (mailboxId) {
+      router.navigate(`/?mailboxId=${encodeURIComponent(mailboxId)}&folderRole=inbox`);
+    } else {
+      router.navigate('/');
+    }
   }
 
   async function handleBack() {
