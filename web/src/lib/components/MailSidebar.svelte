@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import type { Component } from 'svelte';
   import type { Folder, MailboxView, StatusResponse } from '$lib/api';
   import { t, errorCategory, folderRoleLabel, mailboxStateLabel } from '$lib/i18n/index.svelte';
@@ -58,6 +59,11 @@
   } = $props();
 
   let resuming = $state(false);
+  let expandedId = $state<string | null>(untrack(() => mailboxId));
+
+  $effect(() => {
+    expandedId = mailboxId || null;
+  });
 
   const unifiedSelected = $derived(!mailboxId && !folderId);
   const unifiedUnread = $derived.by(() => {
@@ -110,6 +116,16 @@
     if (mailboxId !== m.id) return false;
     if (folderId) return folderId === f.id;
     return folderRole === 'inbox' && f.role === 'inbox';
+  }
+
+  function toggleMailbox(m: MailboxView) {
+    if (expandedId === m.id) {
+      expandedId = null;
+      return;
+    }
+    const alreadySelected = mailboxId === m.id;
+    expandedId = m.id;
+    if (!alreadySelected) onmailbox(m);
   }
 
   async function resumeWorkers() {
@@ -254,8 +270,10 @@
           <button
             type="button"
             class={cn('account-btn', mailboxId === m.id && 'active')}
-            onclick={() => onmailbox(m)}
+            onclick={() => toggleMailbox(m)}
             aria-label={t('sidebar.selectMailbox', { name: m.name })}
+            aria-expanded={expandedId === m.id}
+            aria-controls={`mailbox-folders-${m.id}`}
             aria-current={mailboxId === m.id && !folderId ? 'page' : undefined}
           >
             <span class="avatar avatar-sm" aria-hidden="true">{m.name.slice(0, 1).toUpperCase()}</span>
@@ -275,8 +293,8 @@
               {mailboxStateLabel(m.state)}{#if m.lastError} · {errorCategory(m.lastError)}{/if}
             </p>
           {/if}
-          {#if mailboxId === m.id}
-            <div class="folder-list">
+          {#if expandedId === m.id}
+            <div class="folder-list" id={`mailbox-folders-${m.id}`}>
               {#each sortedFolders(m) as f (f.id)}
                 {@const FIcon = folderIcon(f.role)}
                 {@const countText = folderCountText(f)}
