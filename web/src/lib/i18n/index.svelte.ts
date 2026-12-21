@@ -156,7 +156,9 @@ export function localizeApiError(err: ApiError, fallbackKey = 'error.generic'): 
   if (err.status === 404) return t('error.notFound');
   if (err.status === 409) return t('error.conflict');
   if (err.status === 413) return t('error.tooLarge');
-  if (err.status === 422) return t('error.validation');
+  if (err.status === 422) {
+    return title.includes('unsupported') ? t('error.unsupported') : t('error.validation');
+  }
   if (err.status === 429) return t('error.rateLimited');
   if (err.status === 502 || err.status === 504) return t('error.upstream');
   if (err.status >= 500) return t('error.unavailable');

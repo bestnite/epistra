@@ -350,11 +350,11 @@ func TestUnsubscribePrepareOneClickDKIMCases(t *testing.T) {
 			want: "dkim_invalid",
 		},
 		{
-			name: "two valid signatures",
+			name: "two valid aligned signatures",
 			mod: func(e *testEnv) {
 				e.setDKIM(
 					DKIMSignature{Domain: "example.com", HeaderKeys: []string{"from", "list-unsubscribe", "list-unsubscribe-post"}},
-					DKIMSignature{Domain: "example.com", HeaderKeys: []string{"from", "list-unsubscribe", "list-unsubscribe-post"}},
+					DKIMSignature{Domain: "mail.example.com", HeaderKeys: []string{"from", "list-unsubscribe", "list-unsubscribe-post"}},
 				)
 			},
 			want: "dkim_multiple",
@@ -399,6 +399,17 @@ func TestUnsubscribePrepareOneClickDKIMCases(t *testing.T) {
 				t.Errorf("failed prepare dispatched or recorded something")
 			}
 		})
+	}
+
+	// A valid signature from an unaligned relay domain (for example Amazon SES)
+	// must not block the single aligned signature that covers both list headers.
+	relay := newTestEnv(t, oneClickRaw(""), baseCaps())
+	relay.setDKIM(
+		DKIMSignature{Domain: "example.com", HeaderKeys: []string{"from", "list-unsubscribe", "list-unsubscribe-post"}},
+		DKIMSignature{Domain: "amazonses.com", HeaderKeys: []string{"from", "list-unsubscribe", "list-unsubscribe-post"}},
+	)
+	if _, err := relay.prepare("one_click", 0); err != nil {
+		t.Errorf("unaligned relay signature should be ignored: %v", err)
 	}
 
 	// Case-insensitive header names in h= are accepted, with a valid aligned
