@@ -51,14 +51,16 @@
           </button>
         {/if}
       </div>
-      <button
-        type="button"
-        class="icon-btn icon-btn-sm -mr-1 -mt-1.5 shrink-0"
-        aria-label={t('toast.close')}
-        onclick={() => app.dismissToast(toast.id)}
-      >
-        <X class="size-3.5" aria-hidden="true" />
-      </button>
+      <div class="flex h-5 shrink-0 items-center">
+        <button
+          type="button"
+          class="icon-btn icon-btn-sm -mr-1 shrink-0"
+          aria-label={t('toast.close')}
+          onclick={() => app.dismissToast(toast.id)}
+        >
+          <X class="size-3.5" aria-hidden="true" />
+        </button>
+      </div>
     </div>
   {/each}
 </div>
