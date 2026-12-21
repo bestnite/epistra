@@ -1,6 +1,7 @@
 package graph
 
 import (
+	"bytes"
 	"strings"
 	"time"
 
@@ -25,6 +26,10 @@ type graphInternetHeader struct {
 	Value string `json:"value"`
 }
 
+type graphRemoved struct {
+	Reason string `json:"reason,omitempty"`
+}
+
 type graphMessage struct {
 	ID                     string                `json:"id"`
 	ConversationID         string                `json:"conversationId"`
@@ -43,6 +48,7 @@ type graphMessage struct {
 	Size                   int64                 `json:"size"`
 	ParentFolderID         string                `json:"parentFolderId"`
 	InternetMessageHeaders []graphInternetHeader `json:"internetMessageHeaders"`
+	Removed                *graphRemoved         `json:"@removed,omitempty"`
 }
 
 type graphListResponse struct {
@@ -89,6 +95,28 @@ func graphHeader(headers []graphInternetHeader, name string) string {
 		}
 	}
 	return ""
+}
+
+// rawHeaderBlock reconstructs the RFC 5322 header block from Graph's
+// internetMessageHeaders list for durable local storage.
+func rawHeaderBlock(headers []graphInternetHeader) []byte {
+	var buf bytes.Buffer
+	for i := range headers {
+		name := strings.TrimSpace(headers[i].Name)
+		if name == "" {
+			continue
+		}
+		value := strings.ReplaceAll(headers[i].Value, "\r\n", "\n")
+		value = strings.TrimRight(value, "\r\n")
+		buf.WriteString(name)
+		buf.WriteString(": ")
+		buf.WriteString(value)
+		buf.WriteString("\r\n")
+	}
+	if buf.Len() > 0 {
+		buf.WriteString("\r\n")
+	}
+	return buf.Bytes()
 }
 
 func convertRecipient(r graphRecipient) (domain.Address, bool) {
@@ -182,6 +210,7 @@ func (p *Provider) toMessageMeta(m *graphMessage, folderID string) (*domain.Mess
 		Phishing:         false,
 		HasAttachments:   m.HasAttachments,
 		Size:             m.Size,
+		RawHeaders:       rawHeaderBlock(m.InternetMessageHeaders),
 	}
 	return meta, true
 }

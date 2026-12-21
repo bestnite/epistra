@@ -297,7 +297,7 @@ func asValidation(t *testing.T, err error) *domain.ValidationError {
 func TestRegistryCompletenessAndDefaults(t *testing.T) {
 	expected := []string{
 		KeyLanguage, KeyTheme, KeyDensity, KeyLayout, KeyPageSize, KeyDateFormat, KeyRelativeDates, KeyTimeZone,
-		KeySyncInterval, KeyScanOverlap, KeyReconcileEvery, KeyPrefetchNewBodies, KeyRetentionDays,
+		KeySyncInterval, KeyHeaderIndex, KeyScanOverlap, KeyReconcileEvery, KeyPrefetchNewBodies,
 		KeyReadingMode, KeyMarkReadDelay, KeyMarkReadPolicy,
 		KeyRemoteDefault, KeyWarnLinks, KeyAskExternal, KeyReceiptPolicy, KeyPrivacyExceptions,
 		KeyShowUnsubscribe, KeyShowCodeCopy, KeyShowSenderActions, KeyOneClickEnabled, KeyCodeDetection,

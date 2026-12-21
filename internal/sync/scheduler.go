@@ -74,24 +74,22 @@ type Options struct {
 	Paused func() bool
 	// Throttle lets the runtime share the app-wide provider limiter with other
 	// workers. Nil creates a default limiter.
-	Throttle          *Throttle
-	PollInterval      time.Duration
-	RetentionInterval time.Duration
-	Stagger           time.Duration
+	Throttle     *Throttle
+	PollInterval time.Duration
+	Stagger      time.Duration
 }
 
 // Scheduler owns background polling and exposes synchronously testable entry
 // points. It enforces one run per mailbox and the shared global/per-host caps.
 type Scheduler struct {
-	opts              Options
-	store             Store
-	clock             func() time.Time
-	jitter            func(time.Duration) time.Duration
-	pollInterval      time.Duration
-	retentionInterval time.Duration
-	stagger           time.Duration
-	throttle          *Throttle
-	started           atomic.Bool
+	opts         Options
+	store        Store
+	clock        func() time.Time
+	jitter       func(time.Duration) time.Duration
+	pollInterval time.Duration
+	stagger      time.Duration
+	throttle     *Throttle
+	started      atomic.Bool
 
 	runsMu sync.Mutex
 	runs   map[string]*runState
@@ -132,16 +130,15 @@ func New(opts Options) (*Scheduler, error) {
 		return nil, errors.New("sync: notifications processor is required")
 	}
 	s := &Scheduler{
-		opts:              opts,
-		store:             opts.Store,
-		clock:             opts.Clock,
-		jitter:            opts.Jitter,
-		pollInterval:      opts.PollInterval,
-		retentionInterval: opts.RetentionInterval,
-		stagger:           opts.Stagger,
-		throttle:          opts.Throttle,
-		runs:              map[string]*runState{},
-		rebuilds:          map[string]struct{}{},
+		opts:         opts,
+		store:        opts.Store,
+		clock:        opts.Clock,
+		jitter:       opts.Jitter,
+		pollInterval: opts.PollInterval,
+		stagger:      opts.Stagger,
+		throttle:     opts.Throttle,
+		runs:         map[string]*runState{},
+		rebuilds:     map[string]struct{}{},
 	}
 	if s.throttle == nil {
 		s.throttle = NewThrottle(4, 2)
@@ -154,9 +151,6 @@ func New(opts Options) (*Scheduler, error) {
 	}
 	if s.pollInterval <= 0 {
 		s.pollInterval = time.Second
-	}
-	if s.retentionInterval <= 0 {
-		s.retentionInterval = time.Hour
 	}
 	if s.stagger <= 0 {
 		s.stagger = 2 * time.Second
@@ -194,8 +188,7 @@ func (s *Scheduler) Start(ctx context.Context) {
 // immediate tick, then one per PollInterval.
 func (s *Scheduler) Run(ctx context.Context) {
 	s.resumeInterrupted(ctx)
-	lastRetention := time.Time{}
-	s.backgroundTick(ctx, &lastRetention)
+	s.backgroundTick(ctx)
 	timer := time.NewTimer(s.pollInterval)
 	defer timer.Stop()
 	for {
@@ -203,7 +196,7 @@ func (s *Scheduler) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-timer.C:
-			s.backgroundTick(ctx, &lastRetention)
+			s.backgroundTick(ctx)
 			timer.Reset(s.pollInterval)
 		}
 	}
@@ -247,18 +240,11 @@ func (s *Scheduler) resumeInterrupted(ctx context.Context) {
 	}
 }
 
-func (s *Scheduler) backgroundTick(ctx context.Context, lastRetention *time.Time) {
+func (s *Scheduler) backgroundTick(ctx context.Context) {
 	if ctx.Err() != nil || s.isPaused() {
 		return
 	}
-	now := s.clock()
 	_, _ = s.RunDue(ctx)
-	if lastRetention.IsZero() || now.Sub(*lastRetention) >= s.retentionInterval {
-		if !s.isPaused() {
-			_, _ = s.RunRetention(ctx, now)
-		}
-		*lastRetention = now
-	}
 }
 
 // RunReport summarizes one due-mailbox pass.
@@ -854,8 +840,6 @@ func (s *Scheduler) AcknowledgeGap(ctx context.Context, mailboxID string) error 
 func (s *Scheduler) OnMailboxRemoved(ctx context.Context, mailboxID string) error {
 	keys := []string{
 		gapKey(mailboxID),
-		retentionKey(mailboxID),
-		backfillKey(mailboxID),
 		reconcileKey(mailboxID),
 		foldersKey(mailboxID),
 		initDueKey(mailboxID),
@@ -928,8 +912,6 @@ func (s *Scheduler) inboxState(ctx context.Context, mailboxID string) (*domain.S
 }
 
 func gapKey(mailboxID string) string       { return "sync.gap." + mailboxID }
-func retentionKey(mailboxID string) string { return "sync.retention." + mailboxID }
-func backfillKey(mailboxID string) string  { return "sync.backfill." + mailboxID }
 func reconcileKey(mailboxID string) string { return "sync.reconcile." + mailboxID }
 func foldersKey(mailboxID string) string   { return "sync.folders." + mailboxID }
 func initDueKey(mailboxID string) string   { return "sync.initdue." + mailboxID }

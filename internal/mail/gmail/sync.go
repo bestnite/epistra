@@ -123,6 +123,12 @@ func (p *Provider) CaptureBoundary(ctx context.Context, folderID string) (json.R
 
 // SyncPage implements the baseline snapshot and Gmail history replay streams.
 func (p *Provider) SyncPage(ctx context.Context, req domain.SyncPageRequest) (domain.SyncPageResult, error) {
+	if req.Scope == domain.SyncScopeHeaders {
+		if req.Baseline {
+			return p.syncHeaderBaseline(ctx, req)
+		}
+		return p.syncHeaderIncremental(ctx, req)
+	}
 	folderID := folderOrInbox(req.FolderID)
 	if req.Baseline {
 		return p.syncBaseline(ctx, req, folderID)

@@ -286,13 +286,7 @@ func (e *Engine) createLink(ctx context.Context, job *domain.NotificationJob, no
 	if base == "" {
 		return "", nil
 	}
-	days, err := e.settings.Int(ctx, job.MailboxID, settings.KeyRetentionDays)
-	if err != nil {
-		return "", err
-	}
-	if days <= 0 {
-		days = 30
-	}
+	const linkExpiryDays = 30
 	token := domain.RandomToken(24)
 	_, providerID, _ := domain.ParseMessageID(job.MessageID)
 	link := &domain.NotifyLink{
@@ -301,7 +295,7 @@ func (e *Engine) createLink(ctx context.Context, job *domain.NotificationJob, no
 		MessageID:  job.MessageID,
 		ProviderID: providerID,
 		CreatedAt:  now,
-		ExpiresAt:  now.Add(time.Duration(days) * 24 * time.Hour),
+		ExpiresAt:  now.Add(linkExpiryDays * 24 * time.Hour),
 	}
 	if err := e.store.Links().CreateLink(ctx, link); err != nil {
 		return "", err

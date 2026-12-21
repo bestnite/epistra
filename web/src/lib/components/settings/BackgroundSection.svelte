@@ -34,8 +34,9 @@
   let status = $state<StatusResponse | null>(null);
   let statusLoading = $state(true);
   let statusError = $state('');
-  let working = $state<'clear' | 'rebuild' | 'body' | 'archive' | ''>('');
+  let working = $state<'clear' | 'rebuild' | 'body' | 'archive' | 'header' | ''>('');
   let archiveBusyId = $state<string | null>(null);
+  let headerBusyId = $state<string | null>(null);
   let historyOpen = $state(false);
   let historyTarget = $state<{ id: string; name: string; since: string } | null>(null);
   let confirmClear = $state(false);
@@ -53,6 +54,10 @@
 
   function mailboxActive(m: StatusResponse['mailboxes'][number]): boolean {
     if (m.running || m.progress) return true;
+    if (!status?.workersPaused && m.state === 'active') {
+      if (m.headerIndex?.status === 'indexing' || m.headerIndex?.status === 'not_started') return true;
+      if (!m.headerIndex) return true;
+    }
     return Boolean(!status?.workersPaused && m.state === 'active' && !m.lastError && (m.initialSync || !m.lastSuccessAt));
   }
 
@@ -185,6 +190,34 @@
     }
   }
 
+  async function doHeaderIndex(mailbox: string, action: 'start' | 'retry' | 'full' | 'pause' | 'resume') {
+    if (working) return;
+    working = 'header';
+    headerBusyId = mailbox;
+    try {
+      if (action === 'pause') await api.mailboxes.headerIndexPause(mailbox);
+      else if (action === 'resume') await api.mailboxes.headerIndexResume(mailbox);
+      else await api.mailboxes.headerIndexStart(mailbox, action === 'full' ? { mode: 'full' } : { mode: 'missing' });
+      app.toast({
+        title: t(
+          action === 'pause'
+            ? 'settings.headerIndex.paused'
+            : action === 'resume'
+              ? 'settings.headerIndex.resumed'
+              : 'settings.headerIndex.started'
+        ),
+        variant: 'success'
+      });
+      announceSyncStarted();
+      await loadStatus();
+    } catch (err) {
+      app.toast({ title: localizeError(err), variant: 'destructive' });
+    } finally {
+      working = '';
+      headerBusyId = null;
+    }
+  }
+
   const targetLabel = $derived(mailboxId ? mailboxes.find((m) => m.id === mailboxId)?.name || mailboxId : t('settings.cache.allMailboxes'));
   const cache = $derived(status?.cache || null);
 </script>
@@ -213,7 +246,7 @@
   <section>
     <h2 class="mb-2 text-sm font-semibold">{t('settings.background.title')}</h2>
     <RegistryFields
-      keys={['sync.intervalMinutes', 'sync.scanOverlapMinutes', 'sync.reconcileIntervalMinutes', 'sync.prefetchNewBodies', 'cache.retentionDays']}
+      keys={['sync.intervalMinutes', 'sync.headerIndexMinutes', 'sync.scanOverlapMinutes', 'sync.reconcileIntervalMinutes', 'sync.prefetchNewBodies']}
       {response}
       {mailboxId}
       {mailboxes}
@@ -280,6 +313,80 @@
   </section>
 
   {#if scopedMailboxes.length > 0}
+    <section class="panel">
+      <h2 class="text-sm font-semibold">{t('settings.headerIndex.title')}</h2>
+      <p class="mt-1 text-xs text-muted-foreground">{t('settings.headerIndex.description')}</p>
+      <ul class="mt-3 space-y-2">
+        {#each scopedMailboxes as m (m.id)}
+          {@const idx = m.headerIndex}
+          {@const status = idx?.status || 'not_started'}
+          {@const indexing = status === 'indexing'}
+          {@const foldersTotal = idx?.foldersTotal || 0}
+          {@const foldersDone = idx?.foldersDone || 0}
+          <li class="rounded-md border border-border bg-muted/20 px-3 py-2 text-xs">
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="min-w-0 flex-1 truncate font-medium">{m.name || m.email}</span>
+              {#if status === 'complete' && idx}
+                <span class="tabular-nums text-muted-foreground">
+                  {t('settings.headerIndex.counts', { count: idx.messagesIndexed })}
+                  {#if idx.messagesTotal}
+                    · {t('settings.headerIndex.folders', { done: foldersDone, total: foldersTotal })}
+                  {/if}
+                </span>
+              {:else if status === 'indexing' && idx}
+                <span class="tabular-nums text-muted-foreground">
+                  {t('settings.headerIndex.indexed', { count: idx.messagesIndexed })}
+                  {#if foldersTotal > 0}
+                    · {t('settings.headerIndex.folders', { done: foldersDone, total: foldersTotal })}
+                  {/if}
+                </span>
+              {:else if status === 'paused'}
+                <span class="text-muted-foreground">{t('settings.headerIndex.statusPaused')}</span>
+              {:else if status === 'failed'}
+                <span class="text-destructive">{t('settings.headerIndex.statusFailed')}</span>
+              {:else}
+                <span class="text-muted-foreground">{t('settings.headerIndex.notStarted')}</span>
+              {/if}
+              {#if status === 'indexing'}
+                <Button variant="outline" size="sm" loading={headerBusyId === m.id} disabled={Boolean(working)} onclick={() => doHeaderIndex(m.id, 'pause')}>
+                  {t('statusDock.pause')}
+                </Button>
+              {:else if status === 'paused'}
+                <Button variant="outline" size="sm" loading={headerBusyId === m.id} disabled={Boolean(working)} onclick={() => doHeaderIndex(m.id, 'resume')}>
+                  {t('statusDock.resume')}
+                </Button>
+              {:else if status === 'complete'}
+                <Button variant="outline" size="sm" loading={headerBusyId === m.id} disabled={Boolean(working) || m.state !== 'active'} onclick={() => doHeaderIndex(m.id, 'full')}>
+                  {t('settings.headerIndex.rebuild')}
+                </Button>
+              {:else}
+                <Button variant="outline" size="sm" loading={headerBusyId === m.id} disabled={Boolean(working) || m.state !== 'active'} onclick={() => doHeaderIndex(m.id, status === 'failed' ? 'retry' : 'start')}>
+                  {t(status === 'failed' ? 'statusDock.retry' : 'settings.headerIndex.start')}
+                </Button>
+              {/if}
+            </div>
+            {#if idx && status !== 'not_started' && status !== 'complete'}
+              <div class="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-muted" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow={foldersTotal > 0 ? Math.round((foldersDone / foldersTotal) * 100) : undefined}>
+                {#if foldersTotal > 0}
+                  <div class="h-full rounded-full bg-primary" style={`width:${Math.min(100, Math.round((foldersDone / foldersTotal) * 100))}%`}></div>
+                {:else}
+                  <div class="h-full w-1/3 animate-pulse rounded-full bg-primary/60"></div>
+                {/if}
+              </div>
+            {/if}
+            {#if status === 'indexing' && idx?.currentFolder}
+              <p class="mt-1 text-xs text-muted-foreground">{t('settings.headerIndex.currentFolder', { folder: idx.currentFolder })}</p>
+            {/if}
+            {#if status === 'failed' && idx?.lastError}
+              <p class="mt-1 text-xs text-destructive">
+                {t('settings.headerIndex.failedDetail', { reason: archiveErrorText(idx.lastError) || idx.lastError })}
+              </p>
+            {/if}
+          </li>
+        {/each}
+      </ul>
+    </section>
+
     <section class="panel">
       <h2 class="text-sm font-semibold">{t('settings.archive.title')}</h2>
       <p class="mt-1 text-xs text-muted-foreground">{t('settings.archive.description')}</p>

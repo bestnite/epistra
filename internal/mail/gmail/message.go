@@ -1,6 +1,7 @@
 package gmail
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/mail"
@@ -61,10 +62,30 @@ type profileResponse struct {
 func metadataQuery() url.Values {
 	q := url.Values{}
 	q.Set("format", "metadata")
-	for _, h := range []string{"From", "To", "Cc", "Reply-To", "Subject", "List-ID", "Message-ID", "In-Reply-To", "References", "Date"} {
-		q.Add("metadataHeaders", h)
-	}
 	return q
+}
+
+// rawHeaderBlock reconstructs an RFC 5322 header block from Gmail's header
+// pairs. Keeping the complete header list enables durable local threading,
+// search and inspection without another provider request.
+func rawHeaderBlock(headers []gmailHeader) []byte {
+	var buf bytes.Buffer
+	for i := range headers {
+		name := strings.TrimSpace(headers[i].Name)
+		if name == "" {
+			continue
+		}
+		value := strings.ReplaceAll(headers[i].Value, "\r\n", "\n")
+		value = strings.TrimRight(value, "\r\n")
+		buf.WriteString(name)
+		buf.WriteString(": ")
+		buf.WriteString(value)
+		buf.WriteString("\r\n")
+	}
+	if buf.Len() > 0 {
+		buf.WriteString("\r\n")
+	}
+	return buf.Bytes()
 }
 
 func (p *Provider) fetchMetadata(ctx context.Context, id string) (*gmailMessage, error) {
@@ -255,6 +276,7 @@ func (p *Provider) toMessageMeta(m *gmailMessage) (*domain.MessageMeta, bool) {
 		Phishing:         false,
 		HasAttachments:   partHasAttachment(m.Payload),
 		Size:             m.SizeEstimate,
+		RawHeaders:       rawHeaderBlock(headers),
 	}
 	return meta, true
 }

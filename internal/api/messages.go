@@ -179,6 +179,8 @@ func (s *Server) listMessages(ctx context.Context, core *app.Core, in *messagesL
 			switch {
 			case !fallbackScope:
 				exhausted = !hasMore
+			case !hasMore && s.headerScopeComplete(ctx, core, mailboxList, mailboxID, folderID, roleFilter):
+				exhausted = true
 			case !hasMore:
 				boundary := time.Time{}
 				if len(threads) > 0 {
@@ -201,6 +203,9 @@ func (s *Server) listMessages(ctx context.Context, core *app.Core, in *messagesL
 				exhausted = fetch.exhausted && !hasMore
 				providerErrors = fetch.errors
 			}
+		} else if !hasMore {
+			exhausted = search == "" && (folderID != "" || roleFilter == domain.FolderInbox) &&
+				s.headerScopeComplete(ctx, core, mailboxList, mailboxID, folderID, roleFilter)
 		}
 		out.Body.Threads = make([]messageThreadRow, 0, len(threads))
 		for _, thread := range threads {
@@ -250,6 +255,8 @@ func (s *Server) listMessages(ctx context.Context, core *app.Core, in *messagesL
 			// Local-only scopes (search or all-role views) cannot be extended
 			// from a provider; report end-of-list once the cache is exhausted.
 			exhausted = !hasMore
+		case !hasMore && s.headerScopeComplete(ctx, core, mailboxList, mailboxID, folderID, roleFilter):
+			exhausted = true
 		case !hasMore:
 			boundary := time.Time{}
 			if len(rows) > 0 {
@@ -272,6 +279,9 @@ func (s *Server) listMessages(ctx context.Context, core *app.Core, in *messagesL
 			exhausted = fetch.exhausted && !hasMore
 			providerErrors = fetch.errors
 		}
+	} else if !hasMore {
+		exhausted = search == "" && (folderID != "" || roleFilter == domain.FolderInbox) &&
+			s.headerScopeComplete(ctx, core, mailboxList, mailboxID, folderID, roleFilter)
 	}
 	outRows := make([]messageRow, 0, len(rows))
 	for _, m := range rows {
@@ -383,6 +393,25 @@ func (s *Server) olderTargets(ctx context.Context, core *app.Core, mailboxList [
 	return targets, nil
 }
 
+// headerScopeComplete reports whether every provider folder backing the list
+// scope has a completed durable header index. Complete scopes can be served
+// entirely from local metadata and never need an on-demand provider listing.
+func (s *Server) headerScopeComplete(ctx context.Context, core *app.Core, mailboxList []domain.Mailbox, mailboxID, folderID string, roleFilter domain.FolderRole) bool {
+	if core.HeaderIndex == nil {
+		return false
+	}
+	targets, err := s.olderTargets(ctx, core, mailboxList, mailboxID, folderID, roleFilter)
+	if err != nil || len(targets) == 0 {
+		return false
+	}
+	for i := range targets {
+		if !core.HeaderIndex.FolderComplete(ctx, targets[i].mailbox.ID, targets[i].providerFolderID) {
+			return false
+		}
+	}
+	return true
+}
+
 // fetchOlderMessages pulls one older page per target directly from providers
 // and merges the results into the local cache. Errors are reported per
 // mailbox so a partially successful page is still returned.
@@ -393,6 +422,19 @@ func (s *Server) fetchOlderMessages(ctx context.Context, core *app.Core, mailbox
 	}
 	if len(targets) == 0 {
 		return messageOlderFetch{exhausted: true}, nil
+	}
+	if core.HeaderIndex != nil {
+		pending := make([]messageOlderTarget, 0, len(targets))
+		for i := range targets {
+			if core.HeaderIndex.FolderComplete(ctx, targets[i].mailbox.ID, targets[i].providerFolderID) {
+				continue
+			}
+			pending = append(pending, targets[i])
+		}
+		targets = pending
+	}
+	if len(targets) == 0 {
+		return messageOlderFetch{queried: false, exhausted: true}, nil
 	}
 	// Pull one extra row so the boundary row repeated from the previous page
 	// cannot stall progress and flag exhaustion when an older row exists.

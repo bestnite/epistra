@@ -593,6 +593,10 @@ func TestMessageMetadataFromEnvelopeFlagsHeadersAndStructure(t *testing.T) {
 	if meta1.ListID != "news.example.org" {
 		t.Fatalf("list-id = %q", meta1.ListID)
 	}
+	rawHeader := string(meta1.RawHeaders)
+	if !strings.Contains(rawHeader, "MIME-Version: 1.0") || !strings.Contains(rawHeader, "Message-ID: <test-") {
+		t.Fatalf("raw full headers missing: %q", rawHeader)
+	}
 	if !meta1.ReceivedAt.Equal(internal1) {
 		t.Fatalf("receivedAt = %v want internaldate %v", meta1.ReceivedAt, internal1)
 	}

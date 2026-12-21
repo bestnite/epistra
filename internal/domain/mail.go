@@ -151,18 +151,19 @@ type OlderPage struct {
 // before the snapshot so changes arriving during the snapshot are replayed on
 // the next incremental run.
 type SyncPageRequest struct {
-	Scope       string          `json:"scope"`    // "inbox" or "folder"
-	FolderID    string          `json:"folderId"` // provider folder id; empty means the inbox
-	Baseline    bool            `json:"baseline"`
-	Reconcile   bool            `json:"reconcile,omitempty"`
-	State       json.RawMessage `json:"state,omitempty"`
-	PageToken   string          `json:"pageToken,omitempty"`
-	Limit       int             `json:"limit,omitempty"`
-	Now         time.Time       `json:"now"`
-	Overlap     time.Duration   `json:"overlap,omitempty"`
-	RecentDays  int             `json:"recentDays,omitempty"`
-	RetainLimit int             `json:"retainLimit,omitempty"`
+	Scope     string          `json:"scope"`    // "inbox", "folder" or "headers"
+	FolderID  string          `json:"folderId"` // provider folder id; empty means the inbox
+	Baseline  bool            `json:"baseline"`
+	Reconcile bool            `json:"reconcile,omitempty"`
+	State     json.RawMessage `json:"state,omitempty"`
+	PageToken string          `json:"pageToken,omitempty"`
+	Limit     int             `json:"limit,omitempty"`
+	Now       time.Time       `json:"now"`
+	Overlap   time.Duration   `json:"overlap,omitempty"`
 }
+
+// SyncScopeHeaders selects the durable all-folder header index stream.
+const SyncScopeHeaders = "headers"
 
 type SyncEventKind string
 
@@ -194,6 +195,33 @@ type SyncPageResult struct {
 	NeedRebuild     bool            `json:"needRebuild,omitempty"`
 	RebuildReason   string          `json:"rebuildReason,omitempty"`
 	PossibleGap     bool            `json:"possibleGap,omitempty"`
+}
+
+// HeaderReconcileResult reports provider-side differences for a folder's
+// cached header index. Events reuse the sync event shapes without arrival
+// semantics: Update carries full metadata, Remove removes folder membership.
+type HeaderReconcileResult struct {
+	Events        []SyncEvent
+	NeedRebuild   bool
+	RebuildReason string
+}
+
+// HeaderReconciler is implemented by providers that can cheaply reconcile
+// cached folder flags and deletions against the server (IMAP UID/FLAGS scan).
+type HeaderReconciler interface {
+	ReconcileHeaderIndex(ctx context.Context, folderID string, known []MessageMeta) (HeaderReconcileResult, error)
+}
+
+// MessageHeaderReader exposes the persisted raw header block for a message.
+// It is optional on stores because only maintenance and tests need it.
+type MessageHeaderReader interface {
+	GetMessageHeaders(ctx context.Context, messageID string) (raw []byte, truncated bool, err error)
+}
+
+// MessageHeaderUpdater fills missing or truncated raw headers from a complete
+// message fetch without touching list metadata.
+type MessageHeaderUpdater interface {
+	UpdateMessageHeaders(ctx context.Context, messageID string, raw []byte) error
 }
 
 // Mutation is a single provider-side message operation. Supported Op values:

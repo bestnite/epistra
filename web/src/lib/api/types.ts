@@ -762,6 +762,7 @@ export interface StatusMailbox {
   running?: boolean;
   progress?: SyncProgress;
   archive?: ArchiveProgress;
+  headerIndex?: HeaderIndexProgress;
   realtime?: { state?: string; lastError?: string };
 }
 
@@ -788,6 +789,20 @@ export interface ArchiveProgress {
     bytes: number;
   }>;
   failures?: Array<{ messageId: string; folderId?: string; error: string }>;
+}
+
+export interface HeaderIndexProgress {
+  status: 'not_started' | 'indexing' | 'paused' | 'complete' | 'failed' | string;
+  foldersTotal: number;
+  foldersDone: number;
+  failedFolders?: number;
+  messagesIndexed: number;
+  messagesTotal?: number;
+  currentFolder?: string;
+  lastError?: string;
+  startedAt?: string;
+  updatedAt?: string;
+  finishedAt?: string;
 }
 
 export interface StatusResponse {
