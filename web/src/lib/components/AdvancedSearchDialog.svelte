@@ -184,7 +184,6 @@
           <span class="font-medium">{t('search.upstreamToggle')}</span>
         </label>
       </div>
-      <p class="text-xs text-muted-foreground">{t('search.upstreamHint')}</p>
       <div class="grid gap-3 sm:grid-cols-2">
         <label class="flex flex-col gap-1">
           <span class="label-text">{t('search.mailbox')}</span>

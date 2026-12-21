@@ -5,7 +5,7 @@
     settingUnit
   } from '$lib/i18n/index.svelte';
   import { app } from '$lib/state.svelte';
-  import { cn } from '$lib/utils';
+  import { cn, formatMailboxLabel } from '$lib/utils';
   import Button from '$lib/components/ui/Button.svelte';
   import Input from '$lib/components/ui/Input.svelte';
   import Select from '$lib/components/ui/Select.svelte';
@@ -130,7 +130,7 @@
   function selectOptions(def: SettingDefinition): { value: string; label: string }[] {
     const values = def.enum && def.enum.length ? def.enum : [];
     if (def.key === 'compose.defaultMailboxId') {
-      return [{ value: '', label: t('settings.composition.defaultMailboxNone') }, ...mailboxes.map((m) => ({ value: m.id, label: `${m.name} · ${m.email}` }))];
+      return [{ value: '', label: t('settings.composition.defaultMailboxNone') }, ...mailboxes.map((m) => ({ value: m.id, label: formatMailboxLabel(m.name, m.email) }))];
     }
     return values.map((v) => ({ value: v, label: optionLabel(def.key, v) }));
   }

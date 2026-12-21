@@ -1013,6 +1013,9 @@ This is getting long; let's continue but avoid overanalyzing inside doc. Worker 
   embeds `dist` via `//go:embed all:dist` and exports `func Dist() fs.FS`.
 - i18n: `zh-CN` and `en` language packs; every visible string from packs; default
   `zh-CN`. No hardcoded user-facing strings.
+- UI copy: concise and restrained; one label per value, no implementation
+  explanations, duplicated defaults or stacked summaries. Keep optional
+  overrides behind one disclosure control and move secondary help into tooltips.
 - Theme: system/light/dark via Mira neutral tokens; compact density; reading pane
   setting; accessible focus ring (thin visible indicator) on all controls; icon
   buttons have accessible names and tooltips; 28–32px desktop controls, larger touch
@@ -1053,9 +1056,10 @@ This is getting long; let's continue but avoid overanalyzing inside doc. Worker 
     Ask mode dialog shows target + sending mailbox, defaults decline, never twice;
     Never by default. Mark-read only after successful display + configured delay;
     never on list/preview/notification fetch.
-  - Compose: mailbox sender selector (prominent actual From; default current or
-    configured default; ambiguous requires selection) kept separate from the
-    editable From display name/address (blank inherits the mailbox identity),
+  - Compose: compact From row with the sending mailbox selector (default current
+    or configured default; ambiguous requires selection) and a collapsed
+    Custom sender disclosure for the optional display name/address override
+    (blank inherits the mailbox identity; overridden values are summarized once),
     To/Cc/Bcc (Bcc toggle), Reply-To, priority (normal/high/low), request read
     receipt (Disposition-Notification-To), subject, rich editor with Mira compact toolbar (bold, italic,
     underline, strikethrough, text color, font size, ordered/bulleted lists, block

@@ -10,7 +10,7 @@
   import { app } from '$lib/state.svelte';
   import { router } from '$lib/router.svelte';
   import { senderSearchHref } from '$lib/mail-search';
-  import { cn, copyText, downloadBlob, extractDomain, safeOpenExternal, isHttpUrl, formatBytes, formatDate, formatMessageDate } from '$lib/utils';
+  import { cn, copyText, downloadBlob, extractDomain, safeOpenExternal, isHttpUrl, formatBytes, formatDate, formatMessageDate, formatSenderLine } from '$lib/utils';
   import { clock } from '$lib/clock.svelte';
   import Button from '$lib/components/ui/Button.svelte';
   import IconButton from '$lib/components/ui/IconButton.svelte';
@@ -202,12 +202,12 @@
   const displayDateTitle = $derived(detail ? formatDate(detail.message.receivedAt, eff.dateFormat, eff.timeZone) : '');
   const displayFrom = $derived.by(() => {
     if (!detail) return '';
-    return detail.message.fromName ? `${detail.message.fromName} <${detail.message.fromAddress}>` : detail.message.fromAddress;
+    return formatSenderLine(detail.message.fromName, detail.message.fromAddress);
   });
   const mailboxLabel = $derived.by(() => {
     if (!detail) return '';
     const m = detail.message;
-    return m.mailboxName && m.mailboxEmail ? `${m.mailboxName} (${m.mailboxEmail})` : (m.mailboxName || m.mailboxEmail || '');
+    return m.mailboxName || m.mailboxEmail || '';
   });
   const searchScopeId = $derived(searchScopeMailboxId === undefined ? (detail?.message.mailboxId || '') : searchScopeMailboxId);
   const senderSearchUrl = $derived(fromAddress ? senderSearchHref(fromAddress, { mailboxId: searchScopeId || undefined }) : null);
@@ -1676,7 +1676,6 @@ hr{border:0;border-top:1px solid ${border};margin:1em 0;}
     <div class="empty-state flex-1">
       <span class="empty-icon"><MailOpen class="size-5" aria-hidden="true" /></span>
       <p class="empty-title">{t('reader.noSelectionTitle')}</p>
-      <p class="empty-sub">{t('reader.noSelectionBody')}</p>
     </div>
   {:else}
     <!-- Toolbar -->
@@ -1852,6 +1851,7 @@ hr{border:0;border-top:1px solid ${border};margin:1em 0;}
             {#if remoteBlockedSites.length > 0}
               <ul class="mt-2 flex flex-col gap-1.5">
                 {#each remoteBlockedSites as site (site.origin)}
+                  {@const siteReasons = (site.reasons || []).filter((r) => r.toLowerCase() !== 'policy_block')}
                   <li class="rounded-[var(--radius-sm)] border border-border bg-background/80 px-2.5 py-2">
                     <div class="flex flex-col gap-2 sm:flex-row sm:items-start">
                       <div class="min-w-0 flex-1">
@@ -1861,11 +1861,11 @@ hr{border:0;border-top:1px solid ${border};margin:1em 0;}
                           <Badge variant={site.oneTimeGranted || site.decision === 'allow' ? 'success' : 'muted'}>
                             {siteDecisionText(site)}
                           </Badge>
-                          <Badge variant={site.eligible ? 'outline' : 'warning'}>{site.eligible ? t('remote.siteEligible') : t('remote.siteIneligible')}</Badge>
+                          {#if !site.eligible}<Badge variant="warning">{t('remote.siteIneligible')}</Badge>{/if}
                         </div>
-                        {#if site.reasons?.length}
+                        {#if siteReasons.length}
                           <p class="mt-1 break-words text-xs leading-snug text-muted-foreground">
-                            {t('remote.siteReason', { reason: site.reasons.map(reasonText).join(' · ') })}
+                            {t('remote.siteReason', { reason: siteReasons.map(reasonText).join(' · ') })}
                           </p>
                         {/if}
                       </div>
@@ -1888,9 +1888,6 @@ hr{border:0;border-top:1px solid ${border};margin:1em 0;}
                   </li>
                 {/each}
               </ul>
-            {/if}
-            {#if detail.viewer.remote.authEvidence}
-              <p class="mt-1.5 text-xs text-muted-foreground">{t('remote.siteReason', { reason: reasonText(detail.viewer.remote.authEvidence) })}</p>
             {/if}
           </div>
         {/if}

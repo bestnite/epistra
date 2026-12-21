@@ -146,6 +146,22 @@ export function initials(name: string, email = ''): string {
   return (parts[0]?.[0] ?? '?').toUpperCase() + (parts.length > 1 ? (parts[parts.length - 1]?.[0] ?? '').toUpperCase() : '');
 }
 
+export function formatMailboxLabel(name?: string | null, email?: string | null): string {
+  const n = (name || '').trim();
+  const e = (email || '').trim();
+  if (!n) return e;
+  if (!e || n.toLowerCase() === e.toLowerCase()) return n;
+  return `${n} · ${e}`;
+}
+
+export function formatSenderLine(name?: string | null, email?: string | null): string {
+  const n = (name || '').trim();
+  const e = (email || '').trim();
+  if (!e) return n;
+  if (!n || n.toLowerCase() === e.toLowerCase()) return e;
+  return `${n} <${e}>`;
+}
+
 export function normalizeHost(host: string): string {
   return host.trim().toLowerCase().replace(/\.$/, '');
 }

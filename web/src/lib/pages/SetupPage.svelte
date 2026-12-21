@@ -380,7 +380,6 @@
         </div>
         <div>
           <h1 class="text-lg font-semibold leading-tight tracking-tight">{t('setup.title')}</h1>
-          <p class="text-xs text-muted-foreground">{t('setup.subtitle')}</p>
         </div>
       </div>
       <Badge variant="outline">{t('common.appName')} · v1</Badge>
@@ -452,7 +451,7 @@
         {:else if step === 1}
           <div>
             <h2 class="text-base font-semibold">{t('setup.passwordTitle')}</h2>
-            <p class="mt-1 text-xs text-muted-foreground">{t('setup.passwordHint')} {t('auth.passwordHint')}</p>
+            <p class="mt-1 text-xs text-muted-foreground">{t('setup.passwordHint')}</p>
           </div>
           {#if passwordError}<Banner variant="destructive">{passwordError}</Banner>{/if}
           <form class="flex max-w-md flex-col gap-3" onsubmit={(e) => { e.preventDefault(); submitPassword(); }}>

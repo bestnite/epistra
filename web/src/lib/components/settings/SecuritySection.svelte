@@ -3,7 +3,7 @@
   import { ApiError, api, type Destination, type ImportPreview, type MailboxView, type SettingsResponse, type SetupStatus } from '$lib/api';
   import { t, localizeError, localizeApiErrorWithCode } from '$lib/i18n/index.svelte';
   import { app } from '$lib/state.svelte';
-  import { copyText, downloadBlob, formatDate as fmtDate } from '$lib/utils';
+  import { copyText, downloadBlob, formatDate as fmtDate, formatMailboxLabel } from '$lib/utils';
   import RegistryFields from '$lib/components/settings/RegistryFields.svelte';
   import AuthMethodsSection from '$lib/components/settings/AuthMethodsSection.svelte';
   import Button from '$lib/components/ui/Button.svelte';
@@ -417,7 +417,7 @@
   }
 
   function mailboxTargetOptions(): { value: string; label: string }[] {
-    return [{ value: '', label: t('settings.security.importMapKeep') }, ...mailboxes.map((m) => ({ value: m.id, label: `${m.name} · ${m.email}` }))];
+    return [{ value: '', label: t('settings.security.importMapKeep') }, ...mailboxes.map((m) => ({ value: m.id, label: formatMailboxLabel(m.name, m.email) }))];
   }
 
   async function applyImport() {

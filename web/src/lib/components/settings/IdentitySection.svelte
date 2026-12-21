@@ -180,8 +180,9 @@
     const opts = [{ value: '', label: t('settings.identity.folderNone') }];
     for (const f of folders) {
       const id = f.providerId || f.id;
-      const role = f.role && f.role !== 'other' ? ` · ${folderRoleLabel(f.role)}` : '';
-      opts.push({ value: id, label: `${f.name || id}${role}` });
+      const name = f.name || id;
+      const roleLabel = f.role && f.role !== 'other' ? folderRoleLabel(f.role) : '';
+      opts.push({ value: id, label: roleLabel && roleLabel !== name ? `${name} · ${roleLabel}` : name });
     }
     return opts;
   });
@@ -261,22 +262,21 @@
   <div class="flex flex-col gap-4">
     <section class="panel" id="identity-profile">
       <div class="flex flex-wrap items-start justify-between gap-2">
-        <h2 class="flex items-center gap-1.5 text-sm font-semibold">
-          {t('settings.identity.title')}
-          <HintTip text={`${t('settings.identity.mailboxNameHint')} · ${t('settings.identity.sortHint')}`} ariaLabel={t('common.helpLabel', { label: t('settings.identity.title') })} />
-        </h2>
+        <h2 class="text-sm font-semibold">{t('settings.identity.title')}</h2>
         <div class="flex flex-wrap items-center gap-1.5">
           <Badge variant="outline">{providerName(mailbox.provider)}</Badge>
-          <Badge variant="outline">{mailbox.email}</Badge>
         </div>
       </div>
       {#if saveError}<Banner variant="destructive" className="mt-3">{saveError}</Banner>{/if}
       <div class="mt-3 grid gap-3 sm:grid-cols-2">
-        <label class="flex flex-col gap-1">
-          <span class="label-text">{t('settings.identity.name')}</span>
+        <div class="flex flex-col gap-1">
+          <div class="flex items-center gap-1.5">
+            <label class="label-text" for="identity-name">{t('settings.identity.name')}</label>
+            <HintTip text={t('settings.identity.mailboxNameHint')} ariaLabel={t('common.helpLabel', { label: t('settings.identity.name') })} />
+          </div>
           <Input id="identity-name" bind:value={name} invalid={Boolean(fieldErrors.name)} aria-label={t('settings.identity.name')} />
           {#if fieldErrors.name}<p class="field-error">{fieldErrors.name}</p>{/if}
-        </label>
+        </div>
         <label class="flex flex-col gap-1">
           <span class="label-text">{t('settings.identity.email')}</span>
           <Input value={mailbox.email} disabled aria-label={t('settings.identity.email')} />
@@ -288,11 +288,14 @@
           </div>
           <Input id="identity-display-name" bind:value={displayName} aria-label={t('settings.identity.displayName')} />
         </div>
-        <label class="flex flex-col gap-1">
-          <span class="label-text">{t('settings.identity.sortOrder')}</span>
-          <Input type="number" step={1} bind:value={sortOrder} invalid={Boolean(fieldErrors.sortOrder)} aria-label={t('settings.identity.sortOrder')} />
+        <div class="flex flex-col gap-1">
+          <div class="flex items-center gap-1.5">
+            <label class="label-text" for="identity-sort-order">{t('settings.identity.sortOrder')}</label>
+            <HintTip text={t('settings.identity.sortHint')} ariaLabel={t('common.helpLabel', { label: t('settings.identity.sortOrder') })} />
+          </div>
+          <Input id="identity-sort-order" type="number" step={1} bind:value={sortOrder} invalid={Boolean(fieldErrors.sortOrder)} aria-label={t('settings.identity.sortOrder')} />
           {#if fieldErrors.sortOrder}<p class="field-error">{fieldErrors.sortOrder}</p>{/if}
-        </label>
+        </div>
       </div>
     </section>
 
@@ -332,7 +335,7 @@
                 <p class="text-xs font-medium">{folderRoleLabel(role)}</p>
                 <p class="text-xs text-muted-foreground">{current && valid ? t('settings.identity.mappedBadge') : t('settings.identity.folderUnmapped')}</p>
               </div>
-              <div class="flex items-center gap-2">
+              <div>
                 <Select
                   className="w-full"
                   value={valid ? current : ''}
@@ -340,7 +343,6 @@
                   ariaLabel={`${folderRoleLabel(role)} · ${t('settings.identity.folderTarget')}`}
                   onValueChange={(v) => { folderMapping = { ...folderMapping, [role]: v }; }}
                 />
-                {#if current && valid}<Badge variant="success" className="shrink-0">{t('settings.identity.mappedBadge')}</Badge>{/if}
               </div>
             </div>
           {/each}
@@ -350,7 +352,7 @@
 
     {#if isImap}
       <section class="panel">
-        <h2 class="text-sm font-semibold">{t('settings.identity.sentPolicy')}</h2>
+        <h2 class="text-sm font-semibold">{t('settings.identity.sentTitle')}</h2>
         <div class="mt-3 grid gap-3 sm:grid-cols-2">
           <div class="flex flex-col gap-1">
             <div class="flex items-center gap-1.5">

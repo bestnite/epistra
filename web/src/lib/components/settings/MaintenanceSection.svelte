@@ -5,7 +5,7 @@
     t, localizeError, errorCategory, jobStatusLabel, mailboxStateLabel
   } from '$lib/i18n/index.svelte';
   import { app } from '$lib/state.svelte';
-  import { cn, formatBytes, formatDate as fmtDate } from '$lib/utils';
+  import { cn, formatBytes, formatDate as fmtDate, formatMailboxLabel } from '$lib/utils';
   import { announceSyncStarted, onSyncStarted } from '$lib/sync-bus';
   import Button from '$lib/components/ui/Button.svelte';
   import Select from '$lib/components/ui/Select.svelte';
@@ -66,7 +66,7 @@
   }
   const cacheTargetOptions = $derived([
     { value: '', label: t('settings.cache.allMailboxes') },
-    ...(mailboxes.length ? mailboxes : (status?.mailboxes || []).map((m) => ({ id: m.id, name: m.name, email: m.email }))).map((m) => ({ value: m.id, label: `${m.name} · ${m.email}` }))
+    ...(mailboxes.length ? mailboxes : (status?.mailboxes || []).map((m) => ({ id: m.id, name: m.name, email: m.email }))).map((m) => ({ value: m.id, label: formatMailboxLabel(m.name, m.email) }))
   ]);
 
   onMount(() => {

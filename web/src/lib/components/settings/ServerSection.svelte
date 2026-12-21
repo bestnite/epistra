@@ -446,8 +446,8 @@
     <!-- Public URL and callbacks -->
     <section class="panel">
       <h2 class="flex items-center gap-1.5 text-sm font-semibold">
-        <Globe class="size-4" aria-hidden="true" /> {t('settings.server.publicUrl')}
-        <HintTip text={t('settings.server.publicUrlHint')} ariaLabel={t('common.helpLabel', { label: t('settings.server.publicUrl') })} />
+        <Globe class="size-4" aria-hidden="true" /> {t('settings.server.publicUrlTitle')}
+        <HintTip text={t('settings.server.publicUrlHint')} ariaLabel={t('common.helpLabel', { label: t('settings.server.publicUrlTitle') })} />
       </h2>
       {#if publicError}<Banner variant="destructive" className="mt-2">{publicError}</Banner>{/if}
       <div class="mt-3 flex flex-wrap items-end gap-2">

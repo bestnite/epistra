@@ -492,7 +492,6 @@
       <h2 class="card-title">{t('settings.notifications.browserTitle')}</h2>
     </div>
     <div class="flex flex-col gap-4 p-4">
-      <p class="text-xs text-muted-foreground">{t('settings.notifications.browserIntro')}</p>
       {#if browserError}<Banner variant="destructive">{browserError}</Banner>{/if}
       {#if browserNotice}<Banner variant="success">{browserNotice}</Banner>{/if}
 
@@ -700,7 +699,6 @@
         <span class="label-text">{t('settings.notifications.enabled')}</span>
         <div class="flex h-[var(--control-h)] items-center gap-2">
           <Switch checked={form.enabled} ariaLabel={t('settings.notifications.enabled')} onCheckedChange={(v) => { form.enabled = v; }} />
-          <span class="text-xs text-muted-foreground">{form.enabled ? t('common.enabled') : t('common.disabled')}</span>
         </div>
       </div>
     </div>

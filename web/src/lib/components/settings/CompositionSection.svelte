@@ -45,7 +45,6 @@
   let resetting = $state(false);
   let uploading = $state(false);
   let dragActive = $state(false);
-  let showPreview = $state(true);
 
   let baseline = '';
   let lastLoadedKey = '';
@@ -343,27 +342,20 @@
       </div>
 
       <div class="flex min-w-0 flex-col gap-2">
-        <div class="flex items-center justify-between">
-          <span class="label-text">{t('settings.composition.signaturePreview')}</span>
-          <Button variant="ghost" size="sm" aria-pressed={showPreview} onclick={() => { showPreview = !showPreview; }}><Eye class="size-3.5" aria-hidden="true" /> {t('settings.composition.signaturePreview')}</Button>
-        </div>
-        {#if showPreview}
-          {#if previewHtml || sigText.trim()}
-            <div class="scroll-area min-h-[10rem] rounded-lg border border-border bg-background p-3">
-              {#if previewHtml}
-                <div class="mail-prose" data-signature-preview>{@html previewHtml}</div>
-              {:else}
-                <pre class="whitespace-pre-wrap break-words font-sans text-base leading-relaxed">{sigText}</pre>
-              {/if}
-            </div>
-          {:else}
-            <div class="flex min-h-[10rem] flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-border p-4 text-center">
-              <Eye class="size-5 text-muted-foreground" aria-hidden="true" />
-              <p class="text-xs text-muted-foreground">{t('settings.composition.signaturePreviewEmpty')}</p>
-            </div>
-          {/if}
+        <span class="label-text">{t('settings.composition.signaturePreview')}</span>
+        {#if previewHtml || sigText.trim()}
+          <div class="scroll-area min-h-[10rem] rounded-lg border border-border bg-background p-3">
+            {#if previewHtml}
+              <div class="mail-prose" data-signature-preview>{@html previewHtml}</div>
+            {:else}
+              <pre class="whitespace-pre-wrap break-words font-sans text-base leading-relaxed">{sigText}</pre>
+            {/if}
+          </div>
         {:else}
-          <div class="flex min-h-[10rem] items-center justify-center rounded-lg border border-dashed border-border p-4 text-center text-xs text-muted-foreground">{t('settings.composition.signaturePreview')}</div>
+          <div class="flex min-h-[10rem] flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-border p-4 text-center">
+            <Eye class="size-5 text-muted-foreground" aria-hidden="true" />
+            <p class="text-xs text-muted-foreground">{t('settings.composition.signaturePreviewEmpty')}</p>
+          </div>
         {/if}
       </div>
     </div>

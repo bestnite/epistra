@@ -626,7 +626,6 @@
           </Button>
           <div class="min-w-0 flex-1">
             <h1 class="truncate text-base font-semibold leading-tight tracking-tight">{t('search.title')}</h1>
-            <p class="truncate text-xs text-muted-foreground">{t('search.subtitle')}</p>
           </div>
         </div>
       </div>
@@ -657,7 +656,6 @@
                 <Switch checked={upstream} onCheckedChange={setUpstream} ariaLabel={t('search.upstreamToggle')} />
                 <span class="font-medium">{t('search.upstreamToggle')}</span>
               </label>
-              <span class="text-xs text-muted-foreground">{t('search.upstreamHint')}</span>
             </div>
             {#if q.trim() || appliedConditions.length}
               <div class="flex flex-wrap items-center gap-1.5">
@@ -669,8 +667,6 @@
                   {matchAny ? t('search.advanced.matchAny') : t('search.advanced.matchAll')}
                 </span>
               </div>
-            {:else}
-              <p class="text-xs text-muted-foreground">{t('search.criteria.empty')}</p>
             {/if}
             {#if localBodyBlocked}
               <Banner variant="warning">{t('search.criteria.localBodyWarning')}</Banner>
@@ -829,8 +825,7 @@
             {:else if !localLoaded && !(upstream && providerLoaded)}
               <div class="panel flex flex-col items-center gap-2 py-8 text-center">
                 <Search class="size-6 text-muted-foreground" aria-hidden="true" />
-                <p class="text-sm font-medium">{t('search.localHint')}</p>
-                <p class="text-xs text-muted-foreground">{t('search.noQuery')}</p>
+                <p class="text-sm font-medium">{t('search.noQuery')}</p>
               </div>
             {:else}
               <div class="panel flex flex-col items-center gap-2 py-8 text-center">
@@ -841,7 +836,6 @@
                   <p class="text-sm font-medium">{t('search.emptyUpstream')}</p>
                 {:else}
                   <p class="text-sm font-medium">{localNextCursor ? t('search.localEmptyScanned') : t('search.localEmpty')}</p>
-                  <p class="text-xs text-muted-foreground">{t('search.localHint')}</p>
                 {/if}
               </div>
             {/if}

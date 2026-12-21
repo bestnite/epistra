@@ -8,7 +8,7 @@
   import { t, localizeError, localizeApiErrorWithCode, lostFeatureLabel } from '$lib/i18n/index.svelte';
   import { app } from '$lib/state.svelte';
   import { router, type RouteState } from '$lib/router.svelte';
-  import { cn, formatBytes, isEmail, uuid } from '$lib/utils';
+  import { cn, formatBytes, formatMailboxLabel, formatSenderLine, isEmail, uuid } from '$lib/utils';
   import RichEditor from '$lib/components/RichEditor.svelte';
   import EmailChips from '$lib/components/EmailChips.svelte';
   import Button from '$lib/components/ui/Button.svelte';
@@ -20,7 +20,6 @@
   import Dialog from '$lib/components/ui/Dialog.svelte';
   import AlertDialog from '$lib/components/ui/AlertDialog.svelte';
   import DropdownMenu, { type MenuItem } from '$lib/components/ui/DropdownMenu.svelte';
-  import Badge from '$lib/components/ui/Badge.svelte';
   import Skeleton from '$lib/components/ui/Skeleton.svelte';
   import ScrollArea from '$lib/components/ui/ScrollArea.svelte';
   import Banner from '$lib/components/ui/Banner.svelte';
@@ -131,6 +130,7 @@
 
   let senderSwitching = $state(false);
   let senderError = $state('');
+  let senderCustomOpen = $state(false);
 
   let discardOpen = $state(false);
   let discardBusy = $state(false);
@@ -155,15 +155,11 @@
   const selectedMailbox = $derived(mailboxes.find((m) => m.id === mailboxId) || null);
   const defaultSenderName = $derived(selectedMailbox ? selectedMailbox.displayName || selectedMailbox.name : '');
   const defaultSenderEmail = $derived(selectedMailbox?.email || '');
-  const defaultFromLine = $derived.by(() => {
-    if (!selectedMailbox) return '';
-    return defaultSenderName ? `${defaultSenderName} <${defaultSenderEmail}>` : defaultSenderEmail;
-  });
   const effectiveSenderName = $derived(fromName.trim() || defaultSenderName);
   const effectiveSenderEmail = $derived(fromEmail.trim() || defaultSenderEmail);
   const fromLine = $derived.by(() => {
     if (!effectiveSenderName && !effectiveSenderEmail) return '';
-    return effectiveSenderName ? `${effectiveSenderName} <${effectiveSenderEmail}>` : effectiveSenderEmail;
+    return formatSenderLine(effectiveSenderName, effectiveSenderEmail);
   });
   const fromNameError = $derived(/[\r\n]/.test(fromName) ? t('compose.fromNameNewline') : '');
   const fromEmailError = $derived.by(() => {
@@ -188,7 +184,7 @@
         ? t('compose.sendBlockedUploads')
         : ''
   );
-  const mailboxOptions = $derived(mailboxes.map((m) => ({ value: m.id, label: `${m.name} · ${m.email}` })));
+  const mailboxOptions = $derived(mailboxes.map((m) => ({ value: m.id, label: formatMailboxLabel(m.name, m.email) })));
   const sendBlockReason = $derived.by(() => {
     if (sending) return t('compose.sending');
     if (!ready && draft) return t('compose.loadingDraft');
@@ -467,6 +463,7 @@
       mode = d.mode;
       fromName = d.fromName || '';
       fromEmail = d.fromEmail || '';
+      senderCustomOpen = false;
       priority = d.priority === 'high' || d.priority === 'low' ? d.priority : 'normal';
       requestReceipt = Boolean(d.requestReceipt);
       to = (d.to || []).map((a) => a.email);
@@ -665,6 +662,7 @@
       mode = d.mode;
       fromName = d.fromName || '';
       fromEmail = d.fromEmail || '';
+      senderCustomOpen = false;
       priority = d.priority === 'high' || d.priority === 'low' ? d.priority : 'normal';
       requestReceipt = Boolean(d.requestReceipt);
       to = (d.to || []).map((a) => a.email);
@@ -800,6 +798,7 @@
     // sending mailbox resets it so the new account's default identity applies.
     fromName = '';
     fromEmail = '';
+    senderCustomOpen = false;
     draft = normalizedDraft({ ...base, ...moved, mailboxId: nextId, fromName: '', fromEmail: '', priority, requestReceipt });
     version = typeof moved.version === 'number' ? moved.version : version + 1;
     mailboxId = nextId;
@@ -876,6 +875,24 @@
     if (senderSwitching) return;
     fromName = '';
     fromEmail = '';
+  }
+
+  function fieldErrorLabel(field: string): string {
+    const labels: Record<string, string> = {
+      to: t('compose.to'),
+      cc: t('compose.cc'),
+      bcc: t('compose.bcc'),
+      replyTo: t('compose.replyTo'),
+      fromName: t('compose.senderName'),
+      fromEmail: t('compose.senderAddress'),
+      subject: t('compose.subject'),
+      priority: t('compose.priority'),
+      mailboxId: t('compose.from'),
+      mode: t('compose.modeSwitchAria'),
+      bodyHtml: t('compose.richAria'),
+      bodyText: t('compose.plainLabel')
+    };
+    return labels[field] || field;
   }
 
   async function applyNewSignature(sig: SignatureValue) {
@@ -1715,9 +1732,6 @@
         <h1 class="truncate text-sm font-semibold leading-tight tracking-tight">
           {draft?.inReplyTo ? t('compose.titleReply') : draft ? t('compose.titleDraft') : t('compose.titleNew')}
         </h1>
-        {#if fromLine}
-          <p class="truncate text-xs text-muted-foreground">{t('compose.fromAddress', { address: fromLine })}</p>
-        {/if}
       </div>
 
       <div class="ml-auto flex flex-wrap items-center gap-1.5">
@@ -1818,7 +1832,7 @@
           <div class="panel flex flex-col gap-2.5 p-3 md:p-4">
             <div class="grid gap-2.5 md:grid-cols-[5.5rem_1fr] md:items-start">
               <label class="label-text pt-1.5" for="compose-from">{t('compose.from')}</label>
-              <div class="flex min-w-0 flex-col gap-1">
+              <div class="flex min-w-0 flex-col gap-2">
                 <div class="flex flex-wrap items-center gap-2">
                   <div class="min-w-[12rem] flex-1">
                     <Select
@@ -1831,57 +1845,50 @@
                       onValueChange={handleSenderChange}
                     />
                   </div>
-                  {#if selectedMailbox}
-                    <Badge variant="outline" className="max-w-full shrink-0 whitespace-normal py-1 text-left font-mono text-xs">{t('compose.fromAddress', { address: fromLine })}</Badge>
-                  {/if}
-                </div>
-                {#if effectiveSenderName}
-                  <p class="text-xs text-muted-foreground">{t('compose.fromName', { name: effectiveSenderName })}</p>
-                {/if}
-              </div>
-            </div>
-
-            <div class="grid gap-2.5 md:grid-cols-[5.5rem_1fr] md:items-start">
-              <span class="label-text pt-1.5">{t('compose.sender')}</span>
-              <div class="flex min-w-0 flex-col gap-1.5">
-                <p class="text-xs text-muted-foreground">{t('compose.senderHint')}</p>
-                <div class="grid gap-2.5 sm:grid-cols-2">
-                  <div class="flex min-w-0 flex-col gap-1">
-                    <label class="text-xs font-medium text-muted-foreground" for="compose-from-name">{t('compose.senderNameLabel')}</label>
-                    <Input
-                      id="compose-from-name"
-                      bind:value={fromName}
-                      placeholder={t('compose.senderNamePlaceholder', { name: defaultSenderName || '—' })}
-                      aria-label={t('compose.senderNameLabel')}
-                      invalid={Boolean(fromNameError || fieldErrors.fromName)}
-                      disabled={senderSwitching}
-                    />
-                    {#if fromNameError}<p class="field-error">{fromNameError}</p>{/if}
-                  </div>
-                  <div class="flex min-w-0 flex-col gap-1">
-                    <label class="text-xs font-medium text-muted-foreground" for="compose-from-email">{t('compose.senderEmailLabel')}</label>
-                    <Input
-                      id="compose-from-email"
-                      bind:value={fromEmail}
-                      placeholder={t('compose.senderEmailPlaceholder', { email: defaultSenderEmail || '—' })}
-                      aria-label={t('compose.senderEmailLabel')}
-                      invalid={Boolean(fromEmailError || fieldErrors.fromEmail)}
-                      disabled={senderSwitching}
-                    />
-                    {#if fromEmailError}<p class="field-error">{fromEmailError}</p>{/if}
-                  </div>
-                </div>
-                <div class="flex flex-wrap items-center justify-between gap-2">
-                  {#if defaultFromLine}
-                    <p class="min-w-0 break-all text-xs text-muted-foreground">{t('compose.senderDefault', { address: defaultFromLine })}</p>
-                  {:else}
-                    <span></span>
-                  {/if}
-                  <Button variant="ghost" size="sm" disabled={(!fromName && !fromEmail) || senderSwitching} onclick={resetSender}>
-                    <RotateCw class="size-3.5" aria-hidden="true" />
-                    {t('compose.senderReset')}
+                  <Button variant="ghost" size="sm" disabled={senderSwitching} aria-expanded={senderCustomOpen} onclick={() => { senderCustomOpen = !senderCustomOpen; }}>
+                    {#if !senderCustomOpen}<PencilLine class="size-3.5" aria-hidden="true" />{/if}
+                    {senderCustomOpen ? t('compose.senderDone') : t('compose.senderCustomize')}
                   </Button>
                 </div>
+                {#if senderCustomOpen}
+                  <div class="grid gap-2.5 sm:grid-cols-2">
+                    <label class="flex min-w-0 flex-col gap-1">
+                      <span class="text-xs text-muted-foreground">{t('compose.senderName')}</span>
+                      <Input
+                        id="compose-from-name"
+                        bind:value={fromName}
+                        placeholder={defaultSenderName || '—'}
+                        aria-label={t('compose.senderName')}
+                        invalid={Boolean(fromNameError || fieldErrors.fromName)}
+                        disabled={senderSwitching}
+                      />
+                      {#if fromNameError || fieldErrors.fromName}<p class="field-error">{fromNameError || fieldErrors.fromName}</p>{/if}
+                    </label>
+                    <label class="flex min-w-0 flex-col gap-1">
+                      <span class="text-xs text-muted-foreground">{t('compose.senderAddress')}</span>
+                      <Input
+                        id="compose-from-email"
+                        bind:value={fromEmail}
+                        placeholder={defaultSenderEmail || '—'}
+                        aria-label={t('compose.senderAddress')}
+                        invalid={Boolean(fromEmailError || fieldErrors.fromEmail)}
+                        disabled={senderSwitching}
+                      />
+                      {#if fromEmailError || fieldErrors.fromEmail}<p class="field-error">{fromEmailError || fieldErrors.fromEmail}</p>{/if}
+                    </label>
+                  </div>
+                  {#if fromName || fromEmail}
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                      <p class="min-w-0 break-all text-xs text-muted-foreground">{fromLine}</p>
+                      <Button variant="ghost" size="sm" disabled={senderSwitching} onclick={resetSender}>
+                        <RotateCw class="size-3.5" aria-hidden="true" />
+                        {t('compose.senderReset')}
+                      </Button>
+                    </div>
+                  {/if}
+                {:else if fromName.trim() || fromEmail.trim()}
+                  <p class="min-w-0 break-all text-xs text-muted-foreground">{fromLine}</p>
+                {/if}
               </div>
             </div>
 
@@ -1906,11 +1913,11 @@
             </div>
             <div class="grid gap-2.5 md:grid-cols-[5.5rem_1fr] md:items-center">
               <label class="label-text" for="compose-replyto">{t('compose.replyTo')}</label>
-              <Input id="compose-replyto" bind:value={replyTo} placeholder={t('compose.replyTo')} aria-label={t('compose.replyTo')} invalid={Boolean(fieldErrors.replyTo)} />
+              <Input id="compose-replyto" bind:value={replyTo} placeholder={t('compose.replyToPlaceholder')} aria-label={t('compose.replyTo')} invalid={Boolean(fieldErrors.replyTo)} />
             </div>
             <div class="grid gap-2.5 md:grid-cols-[5.5rem_1fr] md:items-center">
               <label class="label-text" for="compose-subject">{t('compose.subject')}</label>
-              <Input id="compose-subject" bind:value={subject} placeholder={t('compose.subjectPlaceholder')} aria-label={t('compose.subject')} invalid={Boolean(fieldErrors.subject)} />
+              <Input id="compose-subject" bind:value={subject} aria-label={t('compose.subject')} invalid={Boolean(fieldErrors.subject)} />
             </div>
             <div class="grid gap-2.5 md:grid-cols-[5.5rem_1fr] md:items-center">
               <label class="label-text" for="compose-priority">{t('compose.priority')}</label>
@@ -1924,8 +1931,8 @@
               />
             </div>
             <div class="grid gap-2.5 md:grid-cols-[5.5rem_1fr] md:items-start">
-              <label class="label-text pt-0.5" for="compose-receipt">{t('compose.requestReceipt')}</label>
-              <div class="flex min-w-0 flex-col gap-1">
+              <label class="label-text pt-0.5" for="compose-receipt" title={t('compose.requestReceiptHint')}>{t('compose.requestReceipt')}</label>
+              <div class="flex min-w-0 items-center gap-2">
                 <Checkbox
                   id="compose-receipt"
                   checked={requestReceipt}
@@ -1933,13 +1940,12 @@
                   ariaLabel={t('compose.requestReceipt')}
                   onCheckedChange={(v) => { requestReceipt = v; }}
                 />
-                <p class="text-xs text-muted-foreground">{t('compose.requestReceiptHint')}</p>
               </div>
             </div>
-            {#if Object.keys(fieldErrors).length > 0}
+            {#if Object.keys(fieldErrors).some((field) => field !== 'fromName' && field !== 'fromEmail')}
               <div class="flex flex-wrap gap-1.5 md:pl-[6.5rem]">
-                {#each Object.entries(fieldErrors) as [field, message] (field)}
-                  <span class="field-error">{field}: {message}</span>
+                {#each Object.entries(fieldErrors).filter(([field]) => field !== 'fromName' && field !== 'fromEmail') as [field, message] (field)}
+                  <span class="field-error">{fieldErrorLabel(field)}: {message}</span>
                 {/each}
               </div>
             {/if}
@@ -1964,7 +1970,6 @@
               </div>
             {:else}
               <div class="flex flex-col">
-                <Banner className="rounded-none border-0 border-b border-border bg-muted/40"><span>{t('compose.modePlainNotice')}</span></Banner>
                 <Textarea
                   id="compose-plain-body"
                   className="min-h-[18rem] resize-y rounded-none border-0 bg-transparent px-4 py-3 text-base focus-visible:outline-offset-[-2px]"
@@ -2064,9 +2069,7 @@
               <input bind:this={attachmentInput} type="file" multiple class="hidden" onchange={handleAttachmentPick} aria-hidden="true" tabindex="-1" />
               <input bind:this={inlineInput} type="file" accept="image/png,image/jpeg,image/gif,image/webp" class="hidden" onchange={handleInlineInputPick} aria-hidden="true" tabindex="-1" />
             </div>
-            {#if attachmentUploads.length === 0 && attachmentIds.length === 0}
-              <p class="text-xs text-muted-foreground">{t('compose.upload.noAttachments')}</p>
-            {:else}
+            {#if attachmentUploads.length > 0 || attachmentIds.length > 0}
               <ul class="flex flex-col gap-1.5">
                 {#each attachmentIds as id (id)}
                   {@const up = uploadMap[id]}
@@ -2100,8 +2103,6 @@
               <p class="flex items-start gap-1.5 text-warning-fg" role="status">
                 <TriangleAlert class="mt-0.5 size-3.5 shrink-0" aria-hidden="true" /><span>{sendBlockReason}</span>
               </p>
-            {:else}
-              <p class="flex items-center gap-1.5"><ShieldAlert class="size-3.5 shrink-0" aria-hidden="true" /><span>{t('compose.sendDoubleClickNote')}</span></p>
             {/if}
           </div>
           <div class="flex shrink-0 items-center justify-end gap-2">

@@ -2,7 +2,7 @@
   import { ApiError, api, type Destination, type MailboxView, type Rule, type RuleInput, type RulePreview } from '$lib/api';
   import { t, localizeError, localizeApiErrorWithCode, hasKey } from '$lib/i18n/index.svelte';
   import { app } from '$lib/state.svelte';
-  import { cn } from '$lib/utils';
+  import { cn, formatMailboxLabel } from '$lib/utils';
   import Button from '$lib/components/ui/Button.svelte';
   import IconButton from '$lib/components/ui/IconButton.svelte';
   import Input from '$lib/components/ui/Input.svelte';
@@ -69,9 +69,9 @@
 
   const mailboxOptions = $derived([
     { value: '', label: t('settings.routing.mailboxAny') },
-    ...mailboxes.map((m) => ({ value: m.id, label: `${m.name} · ${m.email}` }))
+    ...mailboxes.map((m) => ({ value: m.id, label: formatMailboxLabel(m.name, m.email) }))
   ]);
-  const previewMailboxOptions = $derived(mailboxes.map((m) => ({ value: m.id, label: `${m.name} · ${m.email}` })));
+  const previewMailboxOptions = $derived(mailboxes.map((m) => ({ value: m.id, label: formatMailboxLabel(m.name, m.email) })));
   const actionOptions = $derived([
     { value: 'notify', label: t('settings.routing.actionNotify') },
     { value: 'mute', label: t('settings.routing.actionMute') }
@@ -483,7 +483,6 @@
             <div class="flex flex-wrap items-center gap-1">
               <div class="flex items-center gap-1.5">
                 <Switch checked={r.enabled} disabled={busyId === r.id} ariaLabel={t('settings.routing.enabled')} onCheckedChange={(v) => toggleEnabled(r, v)} />
-                <span class="text-xs text-muted-foreground">{r.enabled ? t('settings.routing.enabled') : t('settings.routing.disabled')}</span>
               </div>
               <IconButton label={t('settings.routing.moveUp')} size="sm" disabled={i === 0 || orderBusy} onclick={() => moveRule(i, -1)}><ArrowUp class="size-3.5" aria-hidden="true" /></IconButton>
               <IconButton label={t('settings.routing.moveDown')} size="sm" disabled={i === rules.length - 1 || orderBusy} onclick={() => moveRule(i, 1)}><ArrowDown class="size-3.5" aria-hidden="true" /></IconButton>
@@ -534,7 +533,6 @@
         <span class="label-text">{t('settings.routing.enabled')}</span>
         <div class="flex h-[var(--control-h)] items-center gap-2">
           <Switch checked={form.enabled} ariaLabel={t('settings.routing.enabled')} onCheckedChange={(v) => { form.enabled = v; }} />
-          <span class="text-xs text-muted-foreground">{form.enabled ? t('common.enabled') : t('common.disabled')}</span>
         </div>
       </div>
     </div>
