@@ -98,15 +98,11 @@
     return null;
   }
 
-  const initialExpanded = untrack(() => {
-    const stored = readStoredExpanded();
-    if (stored !== null) return { ids: stored, seeded: true };
-    return { ids: mailboxId ? [mailboxId] : [], seeded: Boolean(mailboxId) };
-  });
+  // Expansion is user-controlled; selecting a mailbox must not expand its folders.
+  const initialExpanded = untrack(() => readStoredExpanded() ?? []);
 
   let resuming = $state(false);
-  let expandedIds = $state<string[]>(initialExpanded.ids);
-  let expansionSeeded = initialExpanded.seeded;
+  let expandedIds = $state<string[]>(initialExpanded);
   let menuOpen = $state(false);
   let menuMailboxId = $state('');
   let menuX = $state(0);
@@ -114,14 +110,6 @@
   let menuTrigger = $state<HTMLElement | null>(null);
 
   $effect(() => {
-    if (!expansionSeeded && mailboxId) {
-      expansionSeeded = true;
-      if (!expandedIds.includes(mailboxId)) expandedIds = [...expandedIds, mailboxId];
-    }
-  });
-
-  $effect(() => {
-    if (!expansionSeeded && expandedIds.length === 0) return;
     try {
       sessionStorage.setItem(EXPANDED_STORAGE_KEY, JSON.stringify(expandedIds));
     } catch {
@@ -197,7 +185,6 @@
   }
 
   function toggleExpanded(id: string) {
-    expansionSeeded = true;
     expandedIds = isExpanded(id) ? expandedIds.filter((v) => v !== id) : [...expandedIds, id];
   }
 
