@@ -1,12 +1,13 @@
 <script lang="ts">
-  import { onDestroy, onMount } from 'svelte';
+  import { onMount } from 'svelte';
   import { api, type NotificationJobView, type StatusResponse } from '$lib/api';
   import {
     t, localizeError, errorCategory, jobStatusLabel, mailboxStateLabel
   } from '$lib/i18n/index.svelte';
   import { app } from '$lib/state.svelte';
   import { cn, formatBytes, formatDate as fmtDate, formatMailboxLabel } from '$lib/utils';
-  import { announceSyncStarted, onSyncStarted } from '$lib/sync-bus';
+  import { announceSyncStarted } from '$lib/sync-bus';
+  import { statusStore } from '$lib/status.svelte';
   import Button from '$lib/components/ui/Button.svelte';
   import Select from '$lib/components/ui/Select.svelte';
   import Checkbox from '$lib/components/ui/Checkbox.svelte';
@@ -29,7 +30,7 @@
     onNavigate?: (section: string) => void;
   } = $props();
 
-  let status = $state<StatusResponse | null>(null);
+  const status = $derived(statusStore.current);
   let jobs = $state<NotificationJobView[]>([]);
   let loading = $state(true);
   let jobsLoading = $state(true);
@@ -48,8 +49,6 @@
   let replayError = $state('');
   let autoRefresh = $state(false);
   let timer: ReturnType<typeof setInterval> | null = null;
-  let statusTimer: ReturnType<typeof setTimeout> | null = null;
-  let stopSyncEvents: (() => void) | undefined;
   let lastRefresh = $state('');
 
   const workersPaused = $derived(Boolean(status?.workersPaused));
@@ -70,40 +69,22 @@
   ]);
 
   onMount(() => {
+    const releaseStatus = statusStore.retain();
     void refreshAll();
     timer = setInterval(() => {
       if (autoRefresh && !document.hidden) void refreshAll(true);
     }, 15000);
-    stopSyncEvents = onSyncStarted(() => { void refreshAll(true, false); });
+    return () => {
+      if (timer) clearInterval(timer);
+      releaseStatus();
+    };
   });
 
-  onDestroy(() => {
-    if (timer) clearInterval(timer);
-    if (statusTimer) clearTimeout(statusTimer);
-    stopSyncEvents?.();
-  });
-
-  function ensureStatusPolling() {
-    const active = Boolean(status?.mailboxes?.some(mailboxActive));
-    if (!active) {
-      if (statusTimer) {
-        clearTimeout(statusTimer);
-        statusTimer = null;
-      }
-      return;
-    }
-    if (statusTimer) return;
-    statusTimer = setTimeout(async () => {
-      statusTimer = null;
-      await refreshAll(true, false);
-    }, 2000);
-  }
-
-  async function refreshAll(silent = false, includeJobs = true) {
+  async function refreshAll(silent = false, includeJobs = true, fresh = false) {
     if (!silent) loading = true;
     loadError = '';
     try {
-      status = await api.status();
+      await statusStore.refresh({ fresh });
       lastRefresh = new Date().toISOString();
       if (includeJobs) {
         if (!silent) await loadJobs();
@@ -113,7 +94,6 @@
       loadError = localizeError(err);
     } finally {
       loading = false;
-      ensureStatusPolling();
     }
   }
 
@@ -137,7 +117,7 @@
       await api.maintenance.pauseWorkers();
       pauseOpen = false;
       app.toast({ title: t('settings.maintenance.workersPaused'), variant: 'success' });
-      await refreshAll(true);
+      await refreshAll(true, true, true);
     } catch (err) {
       pauseOpen = false;
       app.toast({ title: localizeError(err), variant: 'destructive' });
@@ -152,7 +132,7 @@
     try {
       await api.maintenance.resumeWorkers();
       app.toast({ title: t('settings.maintenance.resumed'), variant: 'success' });
-      await refreshAll(true);
+      await refreshAll(true, true, true);
     } catch (err) {
       app.toast({ title: localizeError(err), variant: 'destructive' });
     } finally {
@@ -168,7 +148,7 @@
       const res = await api.maintenance.clearCache(cacheTarget || undefined);
       app.toast({ title: t('settings.maintenance.clearCacheDone', { count: res.cleared }), variant: 'success' });
       announceSyncStarted();
-      await refreshAll(true, false);
+      await refreshAll(true, false, true);
       await loadJobs(true);
     } catch (err) {
       app.toast({ title: t('settings.maintenance.actionFailed', { reason: localizeError(err) }), variant: 'destructive' });
@@ -185,7 +165,7 @@
       await api.maintenance.rebuildCache(cacheTarget || undefined);
       announceSyncStarted();
       app.toast({ title: t('settings.maintenance.rebuildStarted'), variant: 'success' });
-      await refreshAll(true, false);
+      await refreshAll(true, false, true);
     } catch (err) {
       app.toast({ title: t('settings.maintenance.actionFailed', { reason: localizeError(err) }), variant: 'destructive' });
     } finally {
@@ -200,7 +180,7 @@
     try {
       const res = await api.maintenance.clearBodyCache(cacheTarget || undefined);
       app.toast({ title: t('settings.cache.bodyCleared', { count: res.cleared }), variant: 'success' });
-      await refreshAll(true, false);
+      await refreshAll(true, false, true);
     } catch (err) {
       app.toast({ title: t('settings.maintenance.actionFailed', { reason: localizeError(err) }), variant: 'destructive' });
     } finally {
@@ -218,7 +198,7 @@
       replayOpen = false;
       replayTarget = null;
       app.toast({ title: t('settings.maintenance.replayed'), variant: 'success' });
-      await refreshAll(true);
+      await refreshAll(true, true, true);
       await loadJobs(true);
     } catch (err) {
       replayOpen = false;
@@ -256,7 +236,7 @@
 <div class="flex flex-col gap-4">
   {#if loadError}
     <Banner variant="destructive">
-      {#snippet actions()}<Button variant="outline" size="sm" onclick={() => refreshAll()}>{t('common.retry')}</Button>{/snippet}
+      {#snippet actions()}<Button variant="outline" size="sm" onclick={() => refreshAll(false, true, true)}>{t('common.retry')}</Button>{/snippet}
       <span class="flex-1">{loadError}</span>
     </Banner>
   {/if}
@@ -281,7 +261,7 @@
       </div>
       <div class="flex flex-wrap items-center gap-2">
         <label class="flex items-center gap-1.5 text-xs text-muted-foreground"><Checkbox checked={autoRefresh} onCheckedChange={(v) => { autoRefresh = v; }} ariaLabel={t('settings.maintenance.autoRefresh')} /><span>{t('settings.maintenance.autoRefresh')}</span></label>
-        <Button variant="ghost" size="sm" loading={loading} onclick={() => refreshAll()}><RefreshCw class="size-3.5" aria-hidden="true" /> {t('settings.maintenance.refresh')}</Button>
+        <Button variant="ghost" size="sm" loading={loading} onclick={() => refreshAll(false, true, true)}><RefreshCw class="size-3.5" aria-hidden="true" /> {t('settings.maintenance.refresh')}</Button>
       </div>
     </div>
 

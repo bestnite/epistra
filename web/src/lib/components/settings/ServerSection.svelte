@@ -3,6 +3,7 @@
   import { ApiError, api, type AllowlistEntry, type InstanceResponse, type StatusResponse } from '$lib/api';
   import { t, localizeError, localizeApiErrorWithCode } from '$lib/i18n/index.svelte';
   import { app } from '$lib/state.svelte';
+  import { statusStore } from '$lib/status.svelte';
   import { router } from '$lib/router.svelte';
   import { cn, formatDate as fmtDate } from '$lib/utils';
   import Button from '$lib/components/ui/Button.svelte';
@@ -110,7 +111,7 @@
     try {
       const [inst, st] = await Promise.all([
         api.instance.get(),
-        api.status().catch(() => null)
+        statusStore.refresh().catch(() => null)
       ]);
       instance = inst;
       status = st;

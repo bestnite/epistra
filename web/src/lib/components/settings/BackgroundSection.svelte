@@ -1,11 +1,11 @@
 <script lang="ts">
-  import { onDestroy, onMount } from 'svelte';
+  import { onMount } from 'svelte';
   import { api, type MailboxView, type SettingsResponse, type StatusResponse } from '$lib/api';
   import { t, localizeError, formatNumber } from '$lib/i18n/index.svelte';
   import { app } from '$lib/state.svelte';
   import { formatBytes, formatDate } from '$lib/utils';
-  import { announceSyncStarted, onSyncStarted } from '$lib/sync-bus';
-  import { onLiveEvent } from '$lib/live';
+  import { announceSyncStarted } from '$lib/sync-bus';
+  import { statusStore } from '$lib/status.svelte';
   import RegistryFields from '$lib/components/settings/RegistryFields.svelte';
   import SyncProgress from '$lib/components/SyncProgress.svelte';
   import HistoryDownloadDialog from '$lib/components/HistoryDownloadDialog.svelte';
@@ -31,9 +31,9 @@
     dirty?: boolean;
   } = $props();
 
-  let status = $state<StatusResponse | null>(null);
-  let statusLoading = $state(true);
-  let statusError = $state('');
+  const status = $derived(statusStore.current);
+  const statusLoading = $derived(statusStore.loading && !status);
+  const statusError = $derived(statusStore.lastError ? localizeError(statusStore.lastError) : '');
   let working = $state<'clear' | 'rebuild' | 'body' | 'archive' | 'header' | ''>('');
   let archiveBusyId = $state<string | null>(null);
   let headerBusyId = $state<string | null>(null);
@@ -42,10 +42,6 @@
   let confirmClear = $state(false);
   let confirmRebuild = $state(false);
   let confirmClearBody = $state(false);
-  let statusTimer: ReturnType<typeof setTimeout> | null = null;
-  let stopSyncEvents: (() => void) | undefined;
-  let stopLiveEvents: (() => void) | undefined;
-  let liveRefreshTimer: ReturnType<typeof setTimeout> | null = null;
 
   const scopedMailboxes = $derived((status?.mailboxes || []).filter((m) => !mailboxId || m.id === mailboxId));
   const activeMailboxes = $derived(scopedMailboxes.filter(mailboxActive));
@@ -62,55 +58,16 @@
   }
 
   onMount(() => {
+    const releaseStatus = statusStore.retain();
     void loadStatus();
-    stopSyncEvents = onSyncStarted(() => { void loadStatus(true); });
-    stopLiveEvents = onLiveEvent((ev) => {
-      if (ev.kind !== 'mailbox-changed') return;
-      if (liveRefreshTimer) clearTimeout(liveRefreshTimer);
-      liveRefreshTimer = setTimeout(() => {
-        liveRefreshTimer = null;
-        void loadStatus(true);
-      }, 300);
-    });
+    return () => releaseStatus();
   });
 
-  onDestroy(() => {
-    stopSyncEvents?.();
-    stopLiveEvents?.();
-    if (liveRefreshTimer) clearTimeout(liveRefreshTimer);
-    if (statusTimer) {
-      clearTimeout(statusTimer);
-      statusTimer = null;
-    }
-  });
-
-  function ensureStatusPolling() {
-    const active = Boolean(status?.mailboxes?.some(mailboxActive));
-    if (!active) {
-      if (statusTimer) {
-        clearTimeout(statusTimer);
-        statusTimer = null;
-      }
-      return;
-    }
-    if (statusTimer) return;
-    const indexing = Boolean(status?.mailboxes?.some((m) => m.headerIndex?.status === 'indexing'));
-    statusTimer = setTimeout(async () => {
-      statusTimer = null;
-      await loadStatus(true);
-    }, indexing ? 1000 : 2000);
-  }
-
-  async function loadStatus(silent = false) {
-    if (!silent) statusLoading = true;
-    statusError = '';
+  async function loadStatus(fresh = false) {
     try {
-      status = await api.status();
-    } catch (err) {
-      statusError = localizeError(err);
-    } finally {
-      statusLoading = false;
-      ensureStatusPolling();
+      await statusStore.refresh({ fresh });
+    } catch {
+      // statusStore.lastError exposes the failure in the UI.
     }
   }
 
@@ -122,7 +79,7 @@
       const res = await api.maintenance.clearCache(mailboxId || undefined);
       app.toast({ title: t('settings.cache.cleared', { count: res.cleared }), variant: 'success' });
       announceSyncStarted();
-      await loadStatus();
+      await loadStatus(true);
     } catch (err) {
       app.toast({ title: localizeError(err), variant: 'destructive' });
     } finally {
@@ -138,7 +95,7 @@
       await api.maintenance.rebuildCache(mailboxId || undefined);
       announceSyncStarted();
       app.toast({ title: t('settings.cache.rebuildStarted'), variant: 'success' });
-      await loadStatus();
+      await loadStatus(true);
     } catch (err) {
       app.toast({ title: localizeError(err), variant: 'destructive' });
     } finally {
@@ -153,7 +110,7 @@
     try {
       const res = await api.maintenance.clearBodyCache(mailboxId || undefined);
       app.toast({ title: t('settings.cache.bodyCleared', { count: res.cleared }), variant: 'success' });
-      await loadStatus();
+      await loadStatus(true);
     } catch (err) {
       app.toast({ title: localizeError(err), variant: 'destructive' });
     } finally {
@@ -185,7 +142,7 @@
           variant: 'success'
         });
       }
-      await loadStatus();
+      await loadStatus(true);
     } catch (err) {
       app.toast({ title: localizeError(err), variant: 'destructive' });
     } finally {
@@ -213,7 +170,7 @@
         variant: 'success'
       });
       announceSyncStarted();
-      await loadStatus();
+      await loadStatus(true);
     } catch (err) {
       app.toast({ title: localizeError(err), variant: 'destructive' });
     } finally {
@@ -268,12 +225,12 @@
           <HintTip text={t('settings.cache.retentionNote')} ariaLabel={t('common.helpLabel', { label: t('settings.cache.statsTitle') })} />
         </h2>
       </div>
-      <Button variant="ghost" size="sm" onclick={() => loadStatus()}><RefreshCw class="size-3.5" aria-hidden="true" /> {t('common.refresh')}</Button>
+      <Button variant="ghost" size="sm" onclick={() => loadStatus(true)}><RefreshCw class="size-3.5" aria-hidden="true" /> {t('common.refresh')}</Button>
     </div>
     {#if statusError}
       <Banner variant="destructive" className="mt-3">
         {#snippet icon()}<TriangleAlert class="size-4" aria-hidden="true" />{/snippet}
-        {#snippet actions()}<Button variant="outline" size="sm" onclick={() => loadStatus()}>{t('common.retry')}</Button>{/snippet}
+        {#snippet actions()}<Button variant="outline" size="sm" onclick={() => loadStatus(true)}>{t('common.retry')}</Button>{/snippet}
         <span class="flex-1">{statusError}</span>
       </Banner>
     {:else if statusLoading && !cache}
@@ -467,7 +424,7 @@
   mailboxId={historyTarget?.id || ''}
   mailboxName={historyTarget?.name || ''}
   initialSince={historyTarget?.since || ''}
-  onDone={loadStatus}
+  onDone={() => loadStatus(true)}
 />
 
 <AlertDialog

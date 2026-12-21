@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { api, type StatusResponse, type ArchiveProgress } from '$lib/api';
-  import { onLiveEvent } from '$lib/live';
+  import { statusStore } from '$lib/status.svelte';
   import { t, mailboxStateLabel } from '$lib/i18n/index.svelte';
   import { formatBytes, cn } from '$lib/utils';
   import { announceSyncStarted } from '$lib/sync-bus';
@@ -30,20 +30,17 @@
     RefreshCw
   } from '@lucide/svelte';
 
-  let status = $state<StatusResponse | null>(null);
+  const status = $derived(statusStore.current);
   let archiveDetailsOpen = $state(false);
   let flashDone = $state(false);
   let recentArchiveIds = $state<string[]>([]);
   let busyId = $state<string | null>(null);
   let actionError = $state<string | null>(null);
   let refreshing = $state(false);
-  let mounted = $state(false);
   let disposed = false;
   let wasActive = false;
   let activeIds: string[] = [];
   let flashTimer: ReturnType<typeof setTimeout> | null = null;
-  let refreshTimer: ReturnType<typeof setTimeout> | null = null;
-  let unsubscribe: (() => void) | null = null;
   let notifyPermission = $state<NotificationPermissionState>('unsupported');
   let notifyForeground = $state(false);
   let notifyPush = $state(false);
@@ -277,49 +274,41 @@
     }
   }
 
-  async function refreshStatus(): Promise<void> {
-    if (disposed) return;
-    try {
-      const next = await api.status();
-      if (disposed) return;
-      const nextActiveIds = (next.mailboxes || [])
-        .filter((m) => Boolean(m.archive) && archiveIsActive(m))
-        .map((m) => m.id);
-      status = next;
-      refreshNotifyState();
-      if (nextActiveIds.length > 0) {
-        wasActive = true;
-        activeIds = nextActiveIds;
-        recentArchiveIds = [];
-        if (flashTimer) clearTimeout(flashTimer);
+  function applyStatus(next: StatusResponse): void {
+    const nextActiveIds = (next.mailboxes || [])
+      .filter((m) => Boolean(m.archive) && archiveIsActive(m))
+      .map((m) => m.id);
+    if (nextActiveIds.length > 0) {
+      wasActive = true;
+      activeIds = nextActiveIds;
+      recentArchiveIds = [];
+      if (flashTimer) clearTimeout(flashTimer);
+      flashTimer = null;
+      flashDone = false;
+    } else if (wasActive) {
+      wasActive = false;
+      flashDone = true;
+      recentArchiveIds = activeIds;
+      activeIds = [];
+      if (flashTimer) clearTimeout(flashTimer);
+      flashTimer = setTimeout(() => {
         flashTimer = null;
         flashDone = false;
-      } else if (wasActive) {
-        wasActive = false;
-        flashDone = true;
-        recentArchiveIds = activeIds;
-        activeIds = [];
-        if (flashTimer) clearTimeout(flashTimer);
-        flashTimer = setTimeout(() => {
-          flashTimer = null;
-          flashDone = false;
-          recentArchiveIds = [];
-          archiveDetailsOpen = false;
-        }, 4500);
-      } else {
-        activeIds = [];
-      }
-    } catch {
-      // The next SSE hint or polling tick retries; keep the last known state.
+        recentArchiveIds = [];
+        archiveDetailsOpen = false;
+      }, 4500);
+    } else {
+      activeIds = [];
     }
   }
 
-  function scheduleRefresh(delay = 250): void {
-    if (disposed || refreshTimer) return;
-    refreshTimer = setTimeout(() => {
-      refreshTimer = null;
-      void refreshStatus();
-    }, delay);
+  async function refreshStatus(fresh = false): Promise<void> {
+    if (disposed) return;
+    try {
+      await statusStore.refresh({ fresh });
+    } catch {
+      // The next SSE hint or polling tick retries; keep the last known state.
+    }
   }
 
   async function refreshMailboxes(): Promise<void> {
@@ -331,7 +320,7 @@
         await Promise.allSettled(ids.map((id) => api.mailboxes.refresh(id)));
         announceSyncStarted();
       }
-      await refreshStatus();
+      await refreshStatus(true);
     } catch {
       // Manual refresh failures surface in the per-mailbox state and logs.
     } finally {
@@ -351,7 +340,7 @@
       else if (action === 'pause') await api.mailboxes.archivePause(mailboxId);
       else if (action === 'resume') await api.mailboxes.archiveResume(mailboxId);
       else await api.mailboxes.archiveDismiss(mailboxId);
-      await refreshStatus();
+      await refreshStatus(true);
     } catch {
       actionError = mailboxId;
     } finally {
@@ -360,18 +349,16 @@
   }
 
   onMount(() => {
-    mounted = true;
+    const releaseStatus = statusStore.retain();
     refreshNotifyState();
     void refreshStatus();
-    unsubscribe = onLiveEvent(() => scheduleRefresh());
     window.addEventListener(BROWSER_NOTIFY_STATE_EVENT, refreshNotifyState);
     window.addEventListener('focus', refreshNotifyState);
     window.addEventListener('storage', refreshNotifyState);
     document.addEventListener('visibilitychange', refreshNotifyState);
     return () => {
       disposed = true;
-      if (unsubscribe) unsubscribe();
-      if (refreshTimer) clearTimeout(refreshTimer);
+      releaseStatus();
       if (flashTimer) clearTimeout(flashTimer);
       window.removeEventListener(BROWSER_NOTIFY_STATE_EVENT, refreshNotifyState);
       window.removeEventListener('focus', refreshNotifyState);
@@ -380,15 +367,11 @@
     };
   });
 
-  // Polling is the fallback when SSE is disconnected; active syncs and
-  // archives poll faster, idle sessions slowly.
   $effect(() => {
-    if (!mounted) return;
-    const interval = active.length > 0 || syncBusy || refreshing ? 2000 : 15000;
-    const timer = setInterval(() => {
-      void refreshStatus();
-    }, interval);
-    return () => clearInterval(timer);
+    const next = statusStore.current;
+    if (!next || disposed) return;
+    refreshNotifyState();
+    applyStatus(next);
   });
 </script>
 
