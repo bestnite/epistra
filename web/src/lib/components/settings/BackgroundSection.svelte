@@ -274,12 +274,12 @@
     </div>
   </section>
 
-  {#if activeMailboxes.length > 0}
+  {#if scopedMailboxes.length > 0}
     <section class="panel">
       <h2 class="text-sm font-semibold">{t('settings.archive.title')}</h2>
       <p class="mt-1 text-xs text-muted-foreground">{t('settings.archive.description')}</p>
       <ul class="mt-3 space-y-2">
-        {#each activeMailboxes as m (m.id)}
+        {#each scopedMailboxes as m (m.id)}
           {@const archive = m.archive}
           {@const scanning = archive?.status === 'enumerating' && !archive.enumerationDone}
           <li class="rounded-md border border-border bg-muted/20 px-3 py-2 text-xs">
