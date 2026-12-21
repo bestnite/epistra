@@ -3,6 +3,7 @@
   import { api, type StatusResponse } from '$lib/api';
   import { t, localizeError } from '$lib/i18n/index.svelte';
   import { formatDate as fmtDate } from '$lib/utils';
+  import { statusStore } from '$lib/status.svelte';
   import Button from '$lib/components/ui/Button.svelte';
   import Skeleton from '$lib/components/ui/Skeleton.svelte';
   import Banner from '$lib/components/ui/Banner.svelte';
@@ -23,7 +24,7 @@
     loading = true;
     loadError = '';
     try {
-      status = await api.status();
+      status = await statusStore.refresh();
     } catch (err) {
       loadError = localizeError(err);
     } finally {

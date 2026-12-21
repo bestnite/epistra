@@ -3,6 +3,7 @@
   import { ApiError, api, type InstanceResponse, type StatusResponse, type ValidationCheck } from '$lib/api';
   import { t, localizeError, localizeApiErrorWithCode } from '$lib/i18n/index.svelte';
   import { app } from '$lib/state.svelte';
+  import { statusStore } from '$lib/status.svelte';
   import { cn } from '$lib/utils';
   import Button from '$lib/components/ui/Button.svelte';
   import Input from '$lib/components/ui/Input.svelte';
@@ -58,7 +59,7 @@
     loading = true;
     loadError = '';
     try {
-      const [inst, st] = await Promise.all([api.instance.get(), api.status().catch(() => null)]);
+      const [inst, st] = await Promise.all([api.instance.get(), statusStore.refresh().catch(() => null)]);
       instance = inst;
       status = st;
       const db = inst.database;

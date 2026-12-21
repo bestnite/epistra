@@ -1,7 +1,8 @@
 <script lang="ts">
-  import { ApiError, api, type Destination, type SettingsResponse, type StatusResponse } from '$lib/api';
+  import { ApiError, api, type Destination, type SettingsResponse } from '$lib/api';
   import { t, localizeError, localizeApiErrorWithCode, hasKey } from '$lib/i18n/index.svelte';
   import { app } from '$lib/state.svelte';
+  import { statusStore } from '$lib/status.svelte';
   import { cn, jsonEqual } from '$lib/utils';
   import RegistryFields from '$lib/components/settings/RegistryFields.svelte';
   import Button from '$lib/components/ui/Button.svelte';
@@ -56,7 +57,7 @@
   let destinations = $state<Destination[]>([]);
   let loading = $state(true);
   let loadError = $state('');
-  let status = $state<StatusResponse | null>(null);
+  const status = $derived(statusStore.current);
   let testingId = $state('');
   let testResults = $state<Record<string, { ok: boolean; message: string }>>({});
   let revokeTarget = $state<Destination | null>(null);
@@ -145,7 +146,7 @@
 
   $effect(() => {
     void loadDestinations(true);
-    void api.status().then((s) => { status = s; }).catch(() => {});
+    void statusStore.refresh().catch(() => {});
   });
 
   $effect(() => {

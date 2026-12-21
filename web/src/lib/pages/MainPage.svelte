@@ -1,11 +1,12 @@
 <script lang="ts">
   import { onMount, onDestroy, tick } from 'svelte';
-  import { api, type Folder, type MailboxView, type MessageRow, type StatusResponse } from '$lib/api';
+  import { api, type Folder, type MailboxView, type MessageRow } from '$lib/api';
   import { t, localizeError, folderRoleLabel, currentLocale, providerName } from '$lib/i18n/index.svelte';
   import { app, saveScroll, readScroll } from '$lib/state.svelte';
   import { router } from '$lib/router.svelte';
   import { announceSyncStarted, onSyncStarted } from '$lib/sync-bus';
   import { onLiveEvent } from '$lib/live';
+  import { statusStore } from '$lib/status.svelte';
   import { cn, formatDate, formatMessageDate } from '$lib/utils';
   import { clock } from '$lib/clock.svelte';
   import MailSidebar from '$lib/components/MailSidebar.svelte';
@@ -53,7 +54,7 @@
   const SYNC_ACTIVE_REFRESH_MS = 2000;
 
   let mailboxes = $state<MailboxView[]>([]);
-  let status = $state<StatusResponse | null>(null);
+  const status = $derived(statusStore.current);
   let messages = $state<MessageRow[]>([]);
   let nextCursor = $state<{ beforeTime: string; beforeId: string } | null>(null);
   let expandedThreads = $state<Set<string>>(new Set());
@@ -360,6 +361,7 @@
   }
 
   onMount(() => {
+    const releaseStatus = statusStore.retain();
     viewportWidth = window.innerWidth;
     sidebarWidth = loadStoredWidth(SIDEBAR_WIDTH_KEY, SIDEBAR_DEFAULT, SIDEBAR_MIN, SIDEBAR_MAX);
     listWidth = loadStoredWidth(LIST_WIDTH_KEY, LIST_DEFAULT, LIST_MIN, 2000);
@@ -382,7 +384,7 @@
 
     void loadGlobalSettings();
     void loadDraftCount();
-    void loadMailboxesAndStatus(true).then(() => {
+    void loadMailboxesState(true).then(() => {
       if (!refreshDisposed) scheduleRefresh();
     });
 
@@ -392,7 +394,7 @@
     document.addEventListener('visibilitychange', onVis);
     const stopSyncEvents = onSyncStarted(() => {
       if (refreshDisposed) return;
-      void loadMailboxesAndStatus(false).then(() => {
+      void loadMailboxesState(false).then(() => {
         if (!refreshDisposed) scheduleRefresh();
       });
     });
@@ -404,7 +406,7 @@
       liveTimer = setTimeout(async () => {
         liveTimer = null;
         if (refreshDisposed || document.hidden) return;
-        await loadMailboxesAndStatus(false);
+        await loadMailboxesState(false);
         if (refreshDisposed || needsSyncPolling()) return;
         await loadMessages(true);
       }, 350);
@@ -447,6 +449,7 @@
       window.removeEventListener('keydown', onKey);
       stopSyncEvents();
       stopLiveEvents();
+      releaseStatus();
       refreshDisposed = true;
       if (liveTimer) clearTimeout(liveTimer);
       liveTimer = null;
@@ -495,14 +498,11 @@
     }
   }
 
-  async function loadMailboxesAndStatus(showLoading = false) {
+  async function loadMailboxesState(showLoading = false) {
     const token = ++mailSeq;
     if (showLoading) mailboxesLoading = true;
     try {
-      const [list, st] = await Promise.all([
-        api.mailboxes.list().catch(() => null),
-        api.status().catch(() => null)
-      ]);
+      const list = await api.mailboxes.list().catch(() => null);
       if (token !== mailSeq) return;
       if (list) {
         const hydrated: MailboxView[] = [];
@@ -521,7 +521,6 @@
         if (token !== mailSeq) return;
         mailboxes = hydrated.sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0));
       }
-      if (st) status = st;
     } finally {
       if (token === mailSeq) mailboxesLoading = false;
     }
@@ -529,7 +528,7 @@
 
   async function silentRefresh() {
     if (loadingMore) return;
-    await loadMailboxesAndStatus(false);
+    await loadMailboxesState(false);
     if (loadingMore) return;
     // Automatic refresh keeps older pages already loaded; manual refresh still resets the list.
     await loadMessages(true, true);
@@ -555,11 +554,11 @@
     }
     // While a sync is running, only poll mailbox state; don't reload the
     // message list every couple of seconds.
-    await loadMailboxesAndStatus(false);
+    await loadMailboxesState(false);
     if (needsSyncPolling()) return;
     // The sync just completed: refresh folders and the message list once so
     // newly synced data appears without waiting for the 30s cadence.
-    await loadMailboxesAndStatus(false);
+    await loadMailboxesState(false);
     await loadMessages(true);
   }
 
@@ -795,8 +794,11 @@
         ? await Promise.allSettled(ids.map((id) => api.mailboxes.refresh(id)))
         : [];
       const failed = results.filter((r) => r.status === 'rejected').length;
-      if (results.some((r) => r.status === 'fulfilled')) announceSyncStarted();
-      await loadMailboxesAndStatus(false);
+      if (results.some((r) => r.status === 'fulfilled')) {
+        announceSyncStarted();
+        void statusStore.refresh({ fresh: true }).catch(() => {});
+      }
+      await loadMailboxesState(false);
       if (failed > 0) {
         app.toast({ title: t('list.errorTitle'), description: `${failed}/${ids.length}`, variant: 'warning' });
       }
@@ -933,7 +935,7 @@
     try {
       await api.mailboxes.refresh(m.id);
       announceSyncStarted();
-      await loadMailboxesAndStatus(false);
+      await loadMailboxesState(false);
       scheduleRefresh();
     } catch (err) {
       app.toast({
@@ -1130,7 +1132,7 @@
         return { ok: false, reason: mutationErrorReason(r) };
       }
       if (ctxKey === contextKey) applySingleMutation(msg.id, op);
-      void loadMailboxesAndStatus(false);
+      void loadMailboxesState(false);
       if (op === 'junk') app.toast({ title: t('actions.markedJunk'), variant: 'success', duration: 2400 });
       else if (op === 'not_junk') app.toast({ title: t('actions.markedNotJunk'), variant: 'success', duration: 2400 });
       else if (op === 'archive') app.toast({ title: t('actions.archived'), variant: 'success', duration: 2400 });
@@ -1237,7 +1239,7 @@
       } else {
         app.toast({ title: t('list.batchResultAllOk', { ok: okIds.size }), variant: 'success', duration: 2600 });
       }
-      void loadMailboxesAndStatus(false);
+      void loadMailboxesState(false);
     } catch (err) {
       app.toast({ title: localizeError(err), variant: 'destructive' });
     } finally {
@@ -1264,13 +1266,14 @@
       if (filter === 'unread' && ev.op === 'read') messages = messages.filter((m) => m.id !== ev.id);
       if (filter === 'flagged' && ev.op === 'unflag') messages = messages.filter((m) => m.id !== ev.id);
     }
-    void loadMailboxesAndStatus(false);
+    void loadMailboxesState(false);
   }
 
   async function resumeWorkers() {
     try {
       await api.maintenance.resumeWorkers();
-      await loadMailboxesAndStatus(false);
+      await statusStore.refresh({ fresh: true }).catch(() => null);
+      await loadMailboxesState(false);
       app.toast({ title: t('settings.maintenance.resumed'), variant: 'success' });
     } catch (err) {
       app.toast({ title: localizeError(err), variant: 'destructive' });
