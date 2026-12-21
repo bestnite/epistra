@@ -160,6 +160,11 @@
     historyOpen = true;
   }
 
+  function archiveErrorText(code?: string): string {
+    if (!code) return '';
+    return t(`statusDock.error.${code}`);
+  }
+
   async function doArchive(mailbox: string, action: 'pause' | 'resume') {
     if (working) return;
     working = 'archive';
@@ -281,13 +286,14 @@
       <ul class="mt-3 space-y-2">
         {#each scopedMailboxes as m (m.id)}
           {@const archive = m.archive}
+          {@const partial = Boolean(archive && !archive.enumerationDone)}
           {@const scanning = archive?.status === 'enumerating' && !archive.enumerationDone}
           <li class="rounded-md border border-border bg-muted/20 px-3 py-2 text-xs">
             <div class="flex flex-wrap items-center gap-2">
               <span class="min-w-0 flex-1 truncate font-medium">{m.name || m.email}</span>
               {#if archive}
                 <span class="tabular-nums text-muted-foreground">
-                  {#if scanning}
+                  {#if partial}
                     {t('statusDock.enumeratingCounts', { processed: archive.processed, total: archive.total })}
                   {:else}
                     {t('settings.archive.counts', { processed: archive.processed, total: archive.total })}
@@ -315,13 +321,18 @@
               {/if}
             </div>
             {#if archive}
-              <div class="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-muted" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow={!scanning && archive.total > 0 ? Math.round((archive.processed / archive.total) * 100) : undefined}>
-                {#if scanning}
-                  <div class="h-full w-1/3 animate-pulse rounded-full bg-primary/60"></div>
+              <div class="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-muted" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow={!partial && archive.total > 0 ? Math.round((archive.processed / archive.total) * 100) : undefined}>
+                {#if partial}
+                  <div class:animate-pulse={scanning} class="h-full w-1/3 rounded-full bg-primary/60"></div>
                 {:else}
                   <div class="h-full rounded-full bg-primary" style={`width:${archive.total > 0 ? Math.min(100, Math.round((archive.processed / archive.total) * 100)) : 0}%`}></div>
                 {/if}
               </div>
+              {#if archive.status === 'failed' && !archive.enumerationDone && archive.lastError}
+                <p class="mt-1 text-xs text-destructive">
+                  {t('settings.archive.interrupted', { reason: archiveErrorText(archive.lastError) })}
+                </p>
+              {/if}
               {#if archive.failed > 0}
                 <p class="mt-1 text-amber-700 dark:text-amber-400">{t('statusDock.failedItems', { count: archive.failed })}</p>
               {/if}

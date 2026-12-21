@@ -55,6 +55,33 @@ func (p *blockingArchiveProvider) ListFolderPage(ctx context.Context, folderID, 
 	return p.archiveProvider.ListFolderPage(ctx, folderID, pageToken, limit)
 }
 
+type flakyArchiveProvider struct {
+	*archiveProvider
+	mu         sync.Mutex
+	failFolder string
+	remaining  int
+	err        error
+	calls      map[string]int
+}
+
+func (p *flakyArchiveProvider) ListFolderPage(ctx context.Context, folderID, pageToken string, limit int) (domain.MessagePage, error) {
+	p.mu.Lock()
+	if p.calls == nil {
+		p.calls = map[string]int{}
+	}
+	p.calls[folderID]++
+	fail := folderID == p.failFolder && p.remaining > 0
+	if fail {
+		p.remaining--
+	}
+	err := p.err
+	p.mu.Unlock()
+	if fail {
+		return domain.MessagePage{}, err
+	}
+	return p.archiveProvider.ListFolderPage(ctx, folderID, pageToken, limit)
+}
+
 type archiveProviders struct{ p domain.Provider }
 
 func (a archiveProviders) ForMailbox(ctx context.Context, mb *domain.Mailbox) (domain.Provider, error) {
@@ -387,6 +414,124 @@ func TestArchiveSinceSkipsOlderMessages(t *testing.T) {
 	}
 	if _, err := st.Messages().GetMessage(ctx, domain.MessageID("mb1", "new")); err != nil {
 		t.Fatalf("message inside range missing: %v", err)
+	}
+}
+
+func TestArchiveEnumerationRetriesTransientPageFailures(t *testing.T) {
+	ctx := context.Background()
+	st := openOfflineStore(t)
+	now := time.Now().UTC()
+	mb := &domain.Mailbox{
+		ID: "mb1", Name: "Test", Email: "owner@example.com", Provider: domain.ProviderIMAP,
+		State: domain.MailboxActive, CreatedAt: now,
+	}
+	if err := st.Mailboxes().CreateMailbox(ctx, mb); err != nil {
+		t.Fatalf("CreateMailbox: %v", err)
+	}
+	prov := &flakyArchiveProvider{
+		archiveProvider: &archiveProvider{folders: map[string][]domain.MessageMeta{
+			"INBOX":   {{ProviderID: "m1"}, {ProviderID: "m2"}},
+			"Archive": {{ProviderID: "m3"}},
+		}},
+		failFolder: "INBOX",
+		remaining:  1,
+		err:        context.DeadlineExceeded,
+	}
+	prefetch := &archivePrefetcher{}
+	svc := New(Options{
+		Store: st, Providers: archiveProviders{p: prov}, Prefetcher: prefetch,
+		Events: events.New(), Now: func() time.Time { return now },
+		EnumRetryDelays: []time.Duration{0, 0},
+	})
+	if err := svc.Start(ctx, "mb1", time.Time{}); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	var progress *domain.ArchiveProgress
+	for {
+		svc.tick(ctx)
+		var err error
+		progress, err = svc.Progress(ctx, "mb1")
+		if err != nil {
+			t.Fatalf("Progress: %v", err)
+		}
+		if progress != nil && progress.Status == domain.ArchiveDone {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("archive did not complete after retry: %+v", progress)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if progress.Total != 3 || progress.Processed != 3 || progress.Failed != 0 {
+		t.Fatalf("archive progress = %+v", progress)
+	}
+	prov.mu.Lock()
+	inboxCalls := prov.calls["INBOX"]
+	prov.mu.Unlock()
+	if inboxCalls < 2 {
+		t.Fatalf("INBOX listing calls = %d, want retry", inboxCalls)
+	}
+	prefetch.mu.Lock()
+	calls := len(prefetch.calls)
+	prefetch.mu.Unlock()
+	if calls != 3 {
+		t.Fatalf("prefetch calls = %d, want 3 unique jobs", calls)
+	}
+}
+
+func TestArchiveEnumerationDoesNotRetryPermanentFailure(t *testing.T) {
+	ctx := context.Background()
+	st := openOfflineStore(t)
+	now := time.Now().UTC()
+	mb := &domain.Mailbox{
+		ID: "mb1", Name: "Test", Email: "owner@example.com", Provider: domain.ProviderIMAP,
+		State: domain.MailboxActive, CreatedAt: now,
+	}
+	if err := st.Mailboxes().CreateMailbox(ctx, mb); err != nil {
+		t.Fatalf("CreateMailbox: %v", err)
+	}
+	prov := &flakyArchiveProvider{
+		archiveProvider: &archiveProvider{folders: map[string][]domain.MessageMeta{
+			"INBOX": {{ProviderID: "m1"}},
+		}},
+		failFolder: "INBOX",
+		remaining:  10,
+		err:        domain.Errorf(domain.ErrUnauthorized, "expired"),
+	}
+	svc := New(Options{
+		Store: st, Providers: archiveProviders{p: prov}, Prefetcher: &archivePrefetcher{},
+		Events: events.New(), Now: func() time.Time { return now },
+		EnumRetryDelays: []time.Duration{0, 0},
+	})
+	if err := svc.Start(ctx, "mb1", time.Time{}); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	var progress *domain.ArchiveProgress
+	for {
+		svc.tick(ctx)
+		var err error
+		progress, err = svc.Progress(ctx, "mb1")
+		if err != nil {
+			t.Fatalf("Progress: %v", err)
+		}
+		if progress != nil && progress.Status == domain.ArchiveFailed {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("archive did not fail permanently: %+v", progress)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if progress.LastError != "unauthorized" {
+		t.Fatalf("archive last error = %q, want unauthorized", progress.LastError)
+	}
+	prov.mu.Lock()
+	inboxCalls := prov.calls["INBOX"]
+	prov.mu.Unlock()
+	if inboxCalls != 1 {
+		t.Fatalf("INBOX listing calls = %d, want 1 for a permanent error", inboxCalls)
 	}
 }
 
