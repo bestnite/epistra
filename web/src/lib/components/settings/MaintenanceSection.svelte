@@ -351,7 +351,7 @@
           <tbody>
             {#each mailboxList() as m (m.id)}
               <tr class="border-t border-border align-top">
-                <td class="px-2.5 py-2"><p class="font-medium">{m.name}</p><p class="text-xs text-muted-foreground">{m.email} · {m.provider}</p></td>
+                <td class="px-2.5 py-2"><p class="break-all font-medium">{m.email}</p></td>
                 <td class="px-2.5 py-2">
                   <Badge variant={m.state === 'active' ? 'success' : m.state === 'error' ? 'destructive' : 'warning'}>{mailboxStateLabel(m.state)}</Badge>
                   {#if mailboxActive(m)}<div class="mt-1.5 min-w-[10rem]"><SyncProgress mailbox={m} /></div>{/if}
