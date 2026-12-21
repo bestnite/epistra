@@ -11,7 +11,7 @@ export function safeNext(raw: string | null | undefined, fallback = '/'): string
   let next = raw.trim();
   if (!next.startsWith('/') || next.startsWith('//') || next.includes('\\')) return fallback;
   if (next.startsWith('/login') || next.startsWith('/setup') || next.startsWith('/recovery')) return fallback;
-  if (!/^\/(?:$|[?](?:.*)?$|(?:search|compose|settings|open)(?:\/|\?|$))/.test(next)) {
+  if (!/^\/(?:$|[?](?:.*)?$|(?:search|compose|drafts|settings|open)(?:\/|\?|$))/.test(next)) {
     // Permit root queries and known local routes only.
     if (!next.startsWith('/?')) return fallback;
   }

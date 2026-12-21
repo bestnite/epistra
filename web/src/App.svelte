@@ -16,6 +16,7 @@
   import MainPage from '$lib/pages/MainPage.svelte';
   import SearchPage from '$lib/pages/SearchPage.svelte';
   import ComposePage from '$lib/pages/ComposePage.svelte';
+  import DraftsPage from '$lib/pages/DraftsPage.svelte';
   import SettingsPage from '$lib/pages/SettingsPage.svelte';
   import { startBrowserNotificationWatcher, stopBrowserNotificationWatcher } from '$lib/browser-notifications';
   import StatusDock from '$lib/components/StatusDock.svelte';
@@ -35,8 +36,9 @@
   const isMain = $derived(path === '/');
   const isSearch = $derived(path === '/search');
   const isCompose = $derived(path === '/compose');
+  const isDrafts = $derived(path === '/drafts');
   const isSettings = $derived(path === '/settings' || path.startsWith('/settings/'));
-  const isNotFound = $derived(!isSetupPage && !isLoginPage && !isRecoveryPage && !isUnavailablePage && !isOpenPath && !isMain && !isSearch && !isCompose && !isSettings);
+  const isNotFound = $derived(!isSetupPage && !isLoginPage && !isRecoveryPage && !isUnavailablePage && !isOpenPath && !isMain && !isSearch && !isCompose && !isDrafts && !isSettings);
 
   onMount(() => {
     void (async () => {
@@ -148,6 +150,8 @@
           <SearchPage />
         {:else if isCompose}
           <ComposePage />
+        {:else if isDrafts}
+          <DraftsPage />
         {:else if isSettings}
           <SettingsPage />
         {:else if isNotFound}

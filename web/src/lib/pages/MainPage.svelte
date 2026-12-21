@@ -114,6 +114,7 @@
   let dateFormat = $state('yyyy-MM-dd HH:mm');
   let relativeDates = $state(true);
   let timeZone = $state('');
+  let draftCount = $state(0);
 
   let listSeq = 0;
   let mailSeq = 0;
@@ -380,12 +381,13 @@
     } catch { /* ignore */ }
 
     void loadGlobalSettings();
+    void loadDraftCount();
     void loadMailboxesAndStatus(true).then(() => {
       if (!refreshDisposed) scheduleRefresh();
     });
 
-    const onFocus = () => { if (!document.hidden) void silentRefresh().then(scheduleRefresh); };
-    const onVis = () => { if (!document.hidden) void silentRefresh().then(scheduleRefresh); };
+    const onFocus = () => { if (!document.hidden) { void loadDraftCount(); void silentRefresh().then(scheduleRefresh); } };
+    const onVis = () => { if (!document.hidden) { void loadDraftCount(); void silentRefresh().then(scheduleRefresh); } };
     window.addEventListener('focus', onFocus);
     document.addEventListener('visibilitychange', onVis);
     const stopSyncEvents = onSyncStarted(() => {
@@ -481,6 +483,15 @@
       composeDefaultMailboxId = String(get('compose.defaultMailboxId', '') || '');
     } catch {
       // defaults suffice
+    }
+  }
+
+  async function loadDraftCount() {
+    try {
+      const resp = await api.drafts.list();
+      draftCount = (resp.drafts || []).length;
+    } catch {
+      // Keep the last known count when the draft list is unavailable.
     }
   }
 
@@ -1306,8 +1317,10 @@
       {filter}
       {dateFormat}
       {timeZone}
+      {draftCount}
       collapsed={sidebarCollapsed}
       onunified={selectUnified}
+      ondrafts={() => router.navigate('/drafts')}
       onmailbox={selectMailbox}
       onfolder={selectFolder}
       oncompose={openCompose}
@@ -1347,9 +1360,11 @@
           {filter}
           {dateFormat}
           {timeZone}
+          {draftCount}
           mobile
           onclose={() => { mobileSidebarOpen = false; }}
           onunified={selectUnified}
+          ondrafts={() => { mobileSidebarOpen = false; router.navigate('/drafts'); }}
           onmailbox={selectMailbox}
           onfolder={selectFolder}
           oncompose={openCompose}

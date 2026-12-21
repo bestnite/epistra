@@ -23,11 +23,13 @@
     filter = 'all',
     dateFormat = 'yyyy-MM-dd HH:mm',
     timeZone = '',
+    draftCount = 0,
     mobile = false,
     collapsed = false,
     onclose,
     oncollapse,
     onunified,
+    ondrafts,
     onmailbox,
     onfolder,
     oncompose,
@@ -49,11 +51,13 @@
     filter: string;
     dateFormat: string;
     timeZone: string;
+    draftCount?: number;
     mobile?: boolean;
     collapsed?: boolean;
     onclose?: () => void;
     oncollapse?: () => void;
     onunified: () => void;
+    ondrafts: () => void;
     onmailbox: (m: MailboxView, filter?: string) => void;
     onfolder: (m: MailboxView, f: Folder) => void;
     oncompose: () => void;
@@ -300,6 +304,10 @@
           <Inbox class="size-4" aria-hidden="true" />
           {#if unifiedUnread > 0}<span class="rail-badge">{badgeCount(unifiedUnread)}</span>{/if}
         </IconButton>
+        <IconButton label={t('sidebar.drafts')} onclick={ondrafts} className="rail-btn">
+          <FileText class="size-4" aria-hidden="true" />
+          {#if draftCount > 0}<span class="rail-badge">{badgeCount(draftCount)}</span>{/if}
+        </IconButton>
         <IconButton label={t('sidebar.compose')} onclick={oncompose} className="rail-btn">
           <Pencil class="size-4" aria-hidden="true" />
         </IconButton>
@@ -390,6 +398,15 @@
         <Inbox class="size-4 shrink-0" aria-hidden="true" />
         <span class="min-w-0 flex-1 truncate">{t('sidebar.unifiedInbox')}</span>
         {#if unifiedUnread > 0}<span class="count">{unifiedUnread}</span>{/if}
+      </button>
+      <button
+        type="button"
+        class="nav-item"
+        onclick={ondrafts}
+      >
+        <FileText class="size-4 shrink-0" aria-hidden="true" />
+        <span class="min-w-0 flex-1 truncate">{t('sidebar.drafts')}</span>
+        {#if draftCount > 0}<span class="count">{badgeCount(draftCount)}</span>{/if}
       </button>
     </nav>
 

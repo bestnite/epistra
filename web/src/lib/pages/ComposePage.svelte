@@ -526,7 +526,7 @@
       if (!raw) throw new Error('draft');
       const d = normalizedDraft(raw);
       lastUrlDraftId = d.id;
-      router.navigate(`/compose?id=${encodeURIComponent(d.id)}`, { replace: true });
+      router.navigate(composeHref(d.id), { replace: true });
       // The server inserts the effective signature and snapshots its inline
       // images. Load the persisted draft with its upload metadata instead of
       // rebuilding that state here.
@@ -714,7 +714,7 @@
       conflict.busy = '';
       lastSnapshot = snapshotValue();
       dirty = false;
-      router.navigate(`/compose?id=${encodeURIComponent(draft.id)}`, { replace: true });
+      router.navigate(composeHref(draft.id), { replace: true });
       app.toast({ title: t('compose.conflictResolvedCopy'), variant: 'success' });
     } catch (err) {
       conflict.error = localizeError(err);
@@ -1603,10 +1603,28 @@
   }
 
   // ---------------- Navigation / discard ----------------
+  function returnsToDrafts(): boolean {
+    return router.route.query.get('returnTo') === '/drafts';
+  }
+
+  function composeHref(id: string): string {
+    const qs = new URLSearchParams({ id });
+    if (returnsToDrafts()) qs.set('returnTo', '/drafts');
+    return `/compose?${qs.toString()}`;
+  }
+
+  function sendBackLabel(): string {
+    return returnsToDrafts() ? t('drafts.backToDrafts') : t('compose.sendBackToInbox');
+  }
+
   function navigateBack() {
     pendingPopHref = '';
     leaveOpen = false;
     clearAutosave();
+    if (returnsToDrafts()) {
+      router.navigate('/drafts');
+      return;
+    }
     const mainHref = router.mainHref();
     if (mainHref !== '/') {
       router.navigate(mainHref);
@@ -1725,7 +1743,7 @@
   <!-- Top bar -->
   <header class="shrink-0 border-b border-border bg-background">
     <div class="mx-auto flex w-full max-w-5xl flex-wrap items-center gap-2 px-2.5 py-2 md:px-4">
-      <IconButton label={t('compose.back')} onclick={handleBack}>
+      <IconButton label={returnsToDrafts() ? t('drafts.backToDrafts') : t('compose.back')} onclick={handleBack}>
         <ArrowLeft class="size-4" aria-hidden="true" />
       </IconButton>
       <div class="min-w-0">
@@ -1813,7 +1831,7 @@
           <div class="panel flex max-w-xl flex-col items-start gap-3 self-center">
             <h2 class="text-sm font-semibold">{draftRetired === 'sent' ? t('compose.draftSentTitle') : t('compose.draftDiscardedTitle')}</h2>
             <p class="text-xs text-muted-foreground">{draftRetired === 'sent' ? t('compose.draftSentBody') : t('compose.draftDiscardedBody')}</p>
-            <Button variant="outline" size="sm" onclick={navigateBack}>{t('compose.sendBackToInbox')}</Button>
+            <Button variant="outline" size="sm" onclick={navigateBack}>{sendBackLabel()}</Button>
           </div>
         {:else if !draft && !mailboxId && initialized}
           <div class="panel flex max-w-xl flex-col gap-3 self-center">
@@ -2272,7 +2290,7 @@
         <p class="break-all font-mono text-xs text-muted-foreground">{attempt.id} · v{attempt.draftVersion}</p>
       {/if}
       <div class="flex flex-wrap justify-end gap-2">
-        <Button variant="outline" disabled={sendRetrying} onclick={navigateBack}>{t('compose.sendBackToInbox')}</Button>
+        <Button variant="outline" disabled={sendRetrying} onclick={navigateBack}>{sendBackLabel()}</Button>
         <Button variant={attempt.status === 'rejected' ? 'primary' : 'secondary'} loading={sendRetrying} disabled={sendRetrying} onclick={requestRetry}>
           {attempt.status === 'partial' ? t('compose.sendRetryPartial') : attempt.status === 'rejected' ? t('compose.sendRetry') : t('compose.sendRetryUnknown')}
         </Button>
