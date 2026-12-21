@@ -161,6 +161,8 @@ export const api = {
       POST<{ progress?: import('./types').ArchiveProgress | null }>(`/api/mailboxes/${enc(id)}/archive/pause`),
     archiveResume: (id: string) =>
       POST<{ progress?: import('./types').ArchiveProgress | null }>(`/api/mailboxes/${enc(id)}/archive/resume`),
+    archiveDismiss: (id: string) =>
+      POST<{ progress?: import('./types').ArchiveProgress | null }>(`/api/mailboxes/${enc(id)}/archive/dismiss`),
     headerIndex: (id: string) =>
       GET<{ progress?: import('./types').HeaderIndexProgress | null }>(`/api/mailboxes/${enc(id)}/header-index`),
     headerIndexStart: (id: string, body: { mode?: 'missing' | 'full' } = {}) =>

@@ -121,6 +121,28 @@ func (s *Server) handleArchiveResume(ctx context.Context, in *mailboxIDInput) (*
 	return out, nil
 }
 
+func (s *Server) handleArchiveDismiss(ctx context.Context, in *mailboxIDInput) (*archiveActionOutput, error) {
+	_, core, err := s.authWeb(ctx, in.Session, in.CSRF, true)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := loadMailbox(ctx, core, in.ID); err != nil {
+		return nil, err
+	}
+	if core.Offline == nil {
+		return nil, APIError(http.StatusServiceUnavailable, "unavailable", "archive is unavailable")
+	}
+	if err := core.Offline.Dismiss(ctx, in.ID); err != nil {
+		return nil, MapError(err)
+	}
+	out := &archiveActionOutput{}
+	out.Body.Progress, err = s.archiveProgress(ctx, core, in.ID)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func init() {
 	registerMount(func(api huma.API, s *Server) {
 		huma.Register(api, WithJSONBodyLimit(huma.Operation{
@@ -147,5 +169,13 @@ func init() {
 			Tags:        []string{"mailboxes"},
 			Errors:      []int{401, 403, 404, 409, 503},
 		}, s.handleArchiveResume)
+		huma.Register(api, huma.Operation{
+			OperationID: "mailbox-archive-dismiss",
+			Method:      http.MethodPost,
+			Path:        "/api/mailboxes/{id}/archive/dismiss",
+			Summary:     "Dismiss the failure notice for a finished archive",
+			Tags:        []string{"mailboxes"},
+			Errors:      []int{401, 403, 404, 409, 503},
+		}, s.handleArchiveDismiss)
 	})
 }

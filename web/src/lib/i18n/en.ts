@@ -2157,6 +2157,7 @@ export const en: Record<MessageKey, string> = {
   'statusDock.resume': 'Resume',
   'statusDock.retry': 'Retry',
   'statusDock.dismiss': 'Dismiss',
+  'statusDock.dismissFailures': 'Dismiss failures',
   'statusDock.noFailures': 'No failed items.',
   'statusDock.failedItems': '{count} item(s) failed to download.',
   'statusDock.error.unauthorized': 'Authorization expired. Reconnect the mailbox.',

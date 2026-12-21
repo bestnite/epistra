@@ -171,17 +171,20 @@
     return t(`statusDock.error.${code}`);
   }
 
-  async function doArchive(mailbox: string, action: 'pause' | 'resume') {
+  async function doArchive(mailbox: string, action: 'pause' | 'resume' | 'dismiss') {
     if (working) return;
     working = 'archive';
     archiveBusyId = mailbox;
     try {
       if (action === 'pause') await api.mailboxes.archivePause(mailbox);
-      else await api.mailboxes.archiveResume(mailbox);
-      app.toast({
-        title: t(action === 'pause' ? 'settings.archive.paused' : 'settings.archive.resumed'),
-        variant: 'success'
-      });
+      else if (action === 'resume') await api.mailboxes.archiveResume(mailbox);
+      else await api.mailboxes.archiveDismiss(mailbox);
+      if (action !== 'dismiss') {
+        app.toast({
+          title: t(action === 'pause' ? 'settings.archive.paused' : 'settings.archive.resumed'),
+          variant: 'success'
+        });
+      }
       await loadStatus();
     } catch (err) {
       app.toast({ title: localizeError(err), variant: 'destructive' });
@@ -425,6 +428,11 @@
                   {t('statusDock.resume')}
                 </Button>
               {:else}
+                {#if archive?.status === 'failed' && archive.enumerationDone}
+                  <Button variant="outline" size="sm" disabled={Boolean(working)} onclick={() => doArchive(m.id, 'dismiss')}>
+                    {t('statusDock.dismissFailures')}
+                  </Button>
+                {/if}
                 <Button variant="outline" size="sm" disabled={Boolean(working) || m.state !== 'active'} onclick={() => openHistoryDownload(m)}>
                   {archive?.status === 'done' || archive?.status === 'failed' ? t('statusDock.retry') : t('settings.archive.start')}
                 </Button>

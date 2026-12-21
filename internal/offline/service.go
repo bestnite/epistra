@@ -744,6 +744,31 @@ func (s *Service) Resume(ctx context.Context, mailboxID string) error {
 	return nil
 }
 
+// Dismiss silences the failure notice for a finished archive. Failed jobs stay
+// recorded so the failure list and a later retry are preserved.
+func (s *Service) Dismiss(ctx context.Context, mailboxID string) error {
+	st, err := s.loadState(ctx, mailboxID)
+	if err != nil {
+		return err
+	}
+	if st == nil {
+		return domain.Errorf(domain.ErrNotFound, "archive not found")
+	}
+	if !st.EnumerationDone {
+		return domain.Errorf(domain.ErrConflict, "archive is not finished")
+	}
+	if st.Status != domain.ArchiveFailed {
+		return domain.Errorf(domain.ErrConflict, "archive is not failed")
+	}
+	st.Status = domain.ArchiveDone
+	st.LastError = ""
+	if err := s.saveState(ctx, mailboxID, st); err != nil {
+		return err
+	}
+	s.emit(mailboxID, "archive-dismissed")
+	return nil
+}
+
 // OnMailboxRemoved cancels an in-flight enumeration and deletes queued jobs
 // and archive state for the mailbox.
 func (s *Service) OnMailboxRemoved(ctx context.Context, mailboxID string) {
