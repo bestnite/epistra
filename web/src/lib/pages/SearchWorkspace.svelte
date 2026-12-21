@@ -12,11 +12,9 @@
   import ReaderPane from '$lib/components/ReaderPane.svelte';
   import AdvancedSearchDialog from '$lib/components/AdvancedSearchDialog.svelte';
   import PaneSplitter from '$lib/components/PaneSplitter.svelte';
-  import {
-    SEARCH_READER_WIDTH_KEY, SEARCH_READER_MIN, SEARCH_RESULTS_MIN,
-    clampWidth, loadStoredWidth, saveStoredWidth, defaultSearchReaderWidth
-  } from '$lib/layout-widths';
+  import { LIST_MIN } from '$lib/layout-widths';
   import Button from '$lib/components/ui/Button.svelte';
+  import IconButton from '$lib/components/ui/IconButton.svelte';
   import Badge from '$lib/components/ui/Badge.svelte';
   import ScrollArea from '$lib/components/ui/ScrollArea.svelte';
   import Skeleton from '$lib/components/ui/Skeleton.svelte';
@@ -33,22 +31,44 @@
     type SearchFormState
   } from '$lib/search-conditions';
   import {
-    ArrowLeft, Search, X, LoaderCircle, CircleAlert, Mail, MailOpen, Star, Paperclip,
-    SearchX, RotateCw, Info, TriangleAlert, CheckCircle2, Clock, SlidersHorizontal
+    Menu, RefreshCw, Pencil, Search, X, LoaderCircle, CircleAlert, Star, Paperclip,
+    SearchX, Info, TriangleAlert, CheckCircle2, Clock, SlidersHorizontal
   } from '@lucide/svelte';
+
+  let {
+    singlePane,
+    dateFormat,
+    relativeDates,
+    timeZone,
+    pageSize = 50,
+    listWidth,
+    maxListWidth,
+    showmenu = false,
+    onmenu,
+    oncompose,
+    onresize,
+    onreset
+  }: {
+    singlePane: boolean;
+    dateFormat: string;
+    relativeDates: boolean;
+    timeZone: string;
+    pageSize?: number;
+    listWidth: number;
+    maxListWidth: number;
+    showmenu?: boolean;
+    onmenu?: () => void;
+    oncompose?: () => void;
+    onresize: (next: number) => void;
+    onreset: () => void;
+  } = $props();
 
   let mailboxes = $state<MailboxView[]>([]);
   let mailboxesLoaded = $state(false);
-  let pageSize = $state(50);
-  let dateFormat = $state('yyyy-MM-dd HH:mm');
-  let relativeDates = $state(true);
-  let timeZone = $state('');
-  let searchReaderWidth = $state(defaultSearchReaderWidth());
-  let viewportWidth = $state(0);
 
-  let isNarrow = $state(false);
   let upstream = $state(false);
   let q = $state('');
+  let inputQuery = $state('');
   let matchAny = $state(false);
   let conditions = $state<ConditionDraft[]>([]);
   let localMailboxId = $state('');
@@ -93,13 +113,12 @@
   let localSeq = 0;
   let providerSeq = 0;
   let prevSelected: string | null = null;
-  let mediaQuery: MediaQueryList | null = null;
   let selectionTouched = false;
 
   const selectedId = $derived(router.route.query.get('message') || null);
-  const singlePane = $derived(isNarrow);
-  const showSearch = $derived(!singlePane || !selectedId);
+  const showList = $derived(!singlePane || !selectedId);
   const showReader = $derived(!singlePane || Boolean(selectedId));
+  const hasRun = $derived(router.route.query.get('ran') === '1');
   const appliedConditions = $derived(draftsToConditions(conditions).conditions);
   const hasBodyCondition = $derived(appliedConditions.some((c) => c.field === 'body'));
   const localBodyBlocked = $derived(!upstream && hasBodyCondition);
@@ -123,64 +142,25 @@
     });
   });
   const providerHasFailure = $derived(providerGroups.some((g) => g.status !== 'ok'));
-  const viewportW = $derived(viewportWidth || 1280);
-  const maxSearchReaderWidth = $derived(Math.max(SEARCH_READER_MIN, viewportW - SEARCH_RESULTS_MIN));
-  const effectiveReaderWidth = $derived(clampWidth(searchReaderWidth, SEARCH_READER_MIN, maxSearchReaderWidth));
-
-  onMount(() => {
-    viewportWidth = window.innerWidth;
-    searchReaderWidth = loadStoredWidth(
-      SEARCH_READER_WIDTH_KEY,
-      defaultSearchReaderWidth(),
-      SEARCH_READER_MIN,
-      4000
-    );
-    const onWinResize = () => { viewportWidth = window.innerWidth; };
-    window.addEventListener('resize', onWinResize);
-    mediaQuery = window.matchMedia('(max-width: 820px)');
-    isNarrow = mediaQuery.matches;
-    const onMq = (e: MediaQueryListEvent) => { isNarrow = e.matches; };
-    mediaQuery.addEventListener('change', onMq);
-    void init();
-    return () => {
-      mediaQuery?.removeEventListener('change', onMq);
-      window.removeEventListener('resize', onWinResize);
-    };
+  const resultCountLabel = $derived.by(() => {
+    if (!hasRun) return '';
+    if (anyLoading) return '';
+    if (upstream) {
+      return providerLoaded ? t('search.shownCount', { count: visibleResults.length }) : '';
+    }
+    if (localBodyBlocked) return '';
+    if (localTotal !== undefined) return t('search.resultsCount', { count: localTotal });
+    return localLoaded ? t('search.localShownCount', { count: localResults.length }) : '';
   });
 
-  function setReaderWidth(next: number) {
-    searchReaderWidth = next;
-    saveStoredWidth(SEARCH_READER_WIDTH_KEY, next);
-  }
-
-  function resetReaderWidth() {
-    const next = defaultSearchReaderWidth();
-    searchReaderWidth = next;
-    saveStoredWidth(SEARCH_READER_WIDTH_KEY, next);
-  }
+  onMount(() => {
+    void init();
+  });
 
   async function init() {
     try {
-      const [list, settings] = await Promise.all([
-        resources.getMailboxes().catch(() => [] as MailboxView[]),
-        resources.getSettings().catch(() => null)
-      ]);
+      const list = await resources.getMailboxes().catch(() => [] as MailboxView[]);
       mailboxes = list.sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0));
-      mailboxesLoaded = true;
-      if (selectedMailboxes.size === 0 && !selectionTouched) selectedMailboxes = new Set(list.map((m) => m.id));
-      if (settings) {
-        const get = (key: string, fallback: unknown) => {
-          const item = settings.snapshot?.items?.[key];
-          if (item && item.value !== undefined) return item.value;
-          const def = settings.definitions?.find((d) => d.key === key);
-          return def?.value !== undefined ? def.value : fallback;
-        };
-        const ps = Number(get('appearance.pageSize', 50));
-        pageSize = Number.isFinite(ps) ? Math.max(10, Math.min(200, ps)) : 50;
-        dateFormat = String(get('appearance.dateFormat', 'yyyy-MM-dd HH:mm'));
-        relativeDates = Boolean(get('appearance.relativeDates', true));
-        timeZone = String(get('appearance.timeZone', ''));
-      }
     } finally {
       mailboxesLoaded = true;
       // After mailboxes arrive, apply default provider selections if the URL opened provider search.
@@ -199,6 +179,7 @@
   function applyQueryToForm(qs: URLSearchParams) {
     upstream = qs.get('upstream') === '1' || qs.get('tab') === 'providers';
     q = qs.get('q') || '';
+    inputQuery = q;
     matchAny = qs.get('match') === 'any';
     conditions = conditionsToDrafts(conditionsFromParams(qs));
     localMailboxId = qs.get('mailboxId') || '';
@@ -304,6 +285,7 @@
     localSeq += 1;
     providerSeq += 1;
     q = '';
+    inputQuery = '';
     matchAny = false;
     conditions = [];
     localMailboxId = '';
@@ -341,13 +323,28 @@
   }
 
   function openAdvancedSearch() {
-    advancedInitial = currentFormState();
+    const state = currentFormState();
+    state.q = inputQuery.trim();
+    advancedInitial = state;
     advancedOpen = true;
   }
 
   function applyAdvancedSearch(state: SearchFormState) {
     saveSearchScroll();
     router.navigate(`/search?${buildSearchParams(state, true).toString()}`);
+  }
+
+  function submitQuickSearch() {
+    const state = currentFormState();
+    state.q = inputQuery.trim();
+    saveSearchScroll();
+    router.navigate(`/search?${buildSearchParams(state, true).toString()}`);
+  }
+
+  function rerun() {
+    if (!hasRun) return;
+    void executeLocal();
+    if (upstream) void executeProviders();
   }
 
   function localQuerySnapshot(): LocalSearchQuery {
@@ -615,266 +612,289 @@
 
 </script>
 
-<svelte:head><title>{t('search.title')} · {t('common.appName')}</title></svelte:head>
+{#if showList}
+  <section class="list-pane search-list-pane" aria-label={t('search.title')}>
+    <header class="pane-head list-head">
+      {#if showmenu}
+        <IconButton label={t('app.menu')} onclick={() => onmenu?.()}>
+          <Menu class="size-4" aria-hidden="true" />
+        </IconButton>
+      {/if}
+      <h1 class="pane-title">{t('search.title')}</h1>
+      {#if resultCountLabel}
+        <span class="count-label">{resultCountLabel}</span>
+      {/if}
+      <span class="head-spacer"></span>
+      <IconButton label={t('sidebar.refresh')} onclick={rerun} disabled={!hasRun || anyLoading}>
+        <RefreshCw class={cn('size-4', anyLoading && 'animate-spin')} aria-hidden="true" />
+      </IconButton>
+      {#if oncompose}
+        <IconButton label={t('sidebar.compose')} onclick={oncompose}>
+          <Pencil class="size-4" aria-hidden="true" />
+        </IconButton>
+      {/if}
+    </header>
 
-<div class="flex h-full w-full overflow-hidden bg-background text-foreground">
-  {#if showSearch}
-    <section class={cn('flex h-full min-h-0 min-w-0 flex-col bg-background', singlePane ? 'w-full' : 'flex-1 border-r border-border')}>
-      <div class="shrink-0 border-b border-border bg-background px-3 py-2.5">
-        <div class="flex items-center gap-2">
-          <Button variant="ghost" size="sm" className="-ml-1" onclick={() => router.navigate(router.mainHref())} aria-label={t('search.backToInbox')}>
-            <ArrowLeft class="size-4" aria-hidden="true" /> <span class="hidden sm:inline">{t('nav.backToMail')}</span>
+    <div class="list-tools">
+      <form class="search-box" role="search" onsubmit={(e) => { e.preventDefault(); submitQuickSearch(); }}>
+        <Search aria-hidden="true" />
+        <input
+          type="search"
+          bind:value={inputQuery}
+          data-mail-search-input
+          placeholder={t('sidebar.search')}
+          aria-label={t('sidebar.search')}
+        />
+        <IconButton label={t('search.advanced.open')} size="sm" className="search-box-action" onclick={openAdvancedSearch}>
+          <SlidersHorizontal class="size-4" aria-hidden="true" />
+        </IconButton>
+      </form>
+    </div>
+
+    <div class="flex shrink-0 flex-col gap-2 border-b border-border px-3 pb-3">
+      <div class="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1">
+        <span class="min-w-0 flex-1 basis-32 truncate text-xs text-muted-foreground" title={scopeLabel(currentFormState(), mailboxes)}>
+          {scopeLabel(currentFormState(), mailboxes)}
+        </span>
+        <Button variant="ghost" size="sm" onclick={openAdvancedSearch}>
+          <SlidersHorizontal class="size-3.5" aria-hidden="true" />
+          {q.trim() || appliedConditions.length ? t('search.criteria.modify') : t('search.criteria.open')}
+        </Button>
+        {#if q.trim() || appliedConditions.length}
+          <Button variant="ghost" size="sm" onclick={clearFilters}>
+            <X class="size-3.5" aria-hidden="true" /> {t('search.clear')}
           </Button>
-          <div class="min-w-0 flex-1">
-            <h1 class="truncate text-base font-semibold leading-tight tracking-tight">{t('search.title')}</h1>
-          </div>
-        </div>
+        {/if}
       </div>
+      {#if q.trim() || appliedConditions.length}
+        <div class="flex flex-wrap items-center gap-1.5">
+          {#if q.trim()}<Badge>{t('search.criteria.keyword', { value: q.trim() })}</Badge>{/if}
+          {#each appliedConditions as cond, i (`${cond.field}-${cond.op}-${cond.value || ''}-${i}`)}
+            <Badge>{conditionLabel(cond)}</Badge>
+          {/each}
+          <span class="ml-1 text-xs text-muted-foreground">
+            {matchAny ? t('search.advanced.matchAny') : t('search.advanced.matchAll')}
+          </span>
+        </div>
+      {/if}
+      <div class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-muted/35 px-2.5 py-1.5">
+        <label class="flex items-center gap-2 text-xs">
+          <Switch checked={upstream} onCheckedChange={setUpstream} ariaLabel={t('search.upstreamToggle')} />
+          <span class="font-medium">{t('search.upstreamToggle')}</span>
+        </label>
+      </div>
+      {#if localBodyBlocked}
+        <Banner variant="warning">{t('search.criteria.localBodyWarning')}</Banner>
+      {:else if localSkippedForBody}
+        <p class="text-xs text-muted-foreground">{t('search.criteria.localSkippedBody')}</p>
+      {/if}
+    </div>
 
-      <ScrollArea className="min-h-0 flex-1" bind:viewport={searchViewport} onscroll={saveSearchScroll}>
-        <div class="mx-auto flex w-full max-w-4xl flex-col gap-4 px-3 py-3 md:px-5 md:py-4">
-          <!-- Applied search conditions -->
-          <section class="panel flex flex-col gap-3" aria-label={t('search.criteria.title')}>
-            <div class="flex flex-wrap items-start justify-between gap-2">
-              <div class="min-w-0">
-                <h2 class="text-sm font-semibold">{t('search.criteria.title')}</h2>
-                <p class="mt-0.5 text-xs text-muted-foreground">{scopeLabel(currentFormState(), mailboxes)}</p>
-              </div>
-              <div class="flex flex-wrap items-center gap-1.5">
-                <Button variant="outline" size="sm" onclick={openAdvancedSearch}>
-                  <SlidersHorizontal class="size-3.5" aria-hidden="true" />
-                  {q.trim() || appliedConditions.length ? t('search.criteria.modify') : t('search.criteria.open')}
-                </Button>
-                {#if q.trim() || appliedConditions.length}
-                  <Button variant="ghost" size="sm" onclick={clearFilters}>
-                    <X class="size-3.5" aria-hidden="true" /> {t('search.clear')}
-                  </Button>
-                {/if}
-              </div>
-            </div>
-            <div class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-muted/35 px-2.5 py-2">
-              <label class="flex items-center gap-2 text-xs">
-                <Switch checked={upstream} onCheckedChange={setUpstream} ariaLabel={t('search.upstreamToggle')} />
-                <span class="font-medium">{t('search.upstreamToggle')}</span>
-              </label>
-            </div>
-            {#if q.trim() || appliedConditions.length}
-              <div class="flex flex-wrap items-center gap-1.5">
-                {#if q.trim()}<Badge>{t('search.criteria.keyword', { value: q.trim() })}</Badge>{/if}
-                {#each appliedConditions as cond, i (`${cond.field}-${cond.op}-${cond.value || ''}-${i}`)}
-                  <Badge>{conditionLabel(cond)}</Badge>
-                {/each}
-                <span class="ml-1 text-xs text-muted-foreground">
-                  {matchAny ? t('search.advanced.matchAny') : t('search.advanced.matchAll')}
+    <ScrollArea
+      className="min-h-0 flex-1"
+      viewportClass="message-scroll"
+      bind:viewport={searchViewport}
+      onscroll={saveSearchScroll}
+    >
+      <div class="flex flex-col gap-3">
+        {#if localError}
+          <div class="panel flex flex-col items-start gap-2">
+            <Banner variant="destructive" className="w-full">{localError}</Banner>
+            <Button variant="outline" size="sm" onclick={executeLocal}>{t('common.retry')}</Button>
+          </div>
+        {/if}
+
+        {#if upstream && providerError}
+          <div class="panel flex flex-col items-start gap-2">
+            <Banner variant="destructive" className="w-full">{providerError}</Banner>
+            <Button variant="outline" size="sm" onclick={retryProviders}>{t('common.retry')}</Button>
+          </div>
+        {/if}
+
+        {#if upstream && (providerLoading || providerLoaded)}
+          <section class="panel flex flex-col gap-2 p-0" aria-label={t('search.upstreamStatusTitle')}>
+            <header class="flex flex-wrap items-center gap-2 border-b border-border px-3 py-2">
+              <h2 class="text-sm font-semibold">{t('search.upstreamStatusTitle')}</h2>
+              {#if providerLoading}
+                <span class="flex items-center gap-1.5 text-xs text-muted-foreground" role="status">
+                  <LoaderCircle class="size-3.5 animate-spin" aria-hidden="true" /> {t('search.providerRunning')}
                 </span>
-              </div>
-            {/if}
-            {#if localBodyBlocked}
-              <Banner variant="warning">{t('search.criteria.localBodyWarning')}</Banner>
-            {:else if localSkippedForBody}
-              <p class="text-xs text-muted-foreground">{t('search.criteria.localSkippedBody')}</p>
-            {/if}
-          </section>
-
-          {#if localError}
-            <div class="panel flex flex-col items-start gap-2">
-              <Banner variant="destructive" className="w-full">{localError}</Banner>
-              <Button variant="outline" size="sm" onclick={executeLocal}>{t('common.retry')}</Button>
-            </div>
-          {/if}
-
-          {#if upstream && providerError}
-            <div class="panel flex flex-col items-start gap-2">
-              <Banner variant="destructive" className="w-full">{providerError}</Banner>
-              <Button variant="outline" size="sm" onclick={retryProviders}>{t('common.retry')}</Button>
-            </div>
-          {/if}
-
-          {#if upstream && (providerLoading || providerLoaded)}
-            <section class="panel flex flex-col gap-2 p-0" aria-label={t('search.upstreamStatusTitle')}>
-              <header class="flex flex-wrap items-center gap-2 border-b border-border px-3 py-2">
-                <h2 class="text-sm font-semibold">{t('search.upstreamStatusTitle')}</h2>
-                {#if providerLoading}
-                  <span class="flex items-center gap-1.5 text-xs text-muted-foreground" role="status">
-                    <LoaderCircle class="size-3.5 animate-spin" aria-hidden="true" /> {t('search.providerRunning')}
-                  </span>
-                {/if}
-                <span class="flex-1"></span>
-                <Button variant="ghost" size="sm" onclick={retryProviders} disabled={providerLoading}>
-                  <RotateCw class="size-3.5" aria-hidden="true" /> {t('common.refresh')}
-                </Button>
-              </header>
-              {#if providerGroups.length === 0}
-                <div class="flex flex-col gap-2 p-3">
-                  {#if providerLoading}
-                    {#each Array(2) as _, i (i)}<Skeleton className="h-5 w-2/3" />{/each}
-                  {:else}
-                    <p class="text-xs text-muted-foreground">{t('search.providerIntro')}</p>
-                  {/if}
-                </div>
-              {:else}
-                <div class="flex flex-col gap-2 p-3">
-                  {#each providerGroups as g (g.mailboxId)}
-                    {@const statusBadge = providerStatusBadge(g)}
-                    <div class="flex flex-col gap-1.5 rounded-md border border-border px-2.5 py-2">
-                      <div class="flex flex-wrap items-center gap-2">
-                        <span class="text-xs font-semibold">{g.mailboxName}</span>
-                        {#if g.status === 'ok'}
-                          <span class="text-xs text-muted-foreground">{t('search.resultsCount', { count: g.messages.length })}</span>
-                        {/if}
-                        {#if g.status === 'ok' && g.partial}<Badge variant="warning">{t('search.partial')}</Badge>{/if}
-                        <Badge variant={statusBadge.variant}>
-                          {#if g.status === 'ok'}<CheckCircle2 class="size-3" aria-hidden="true" />{:else if g.status === 'timeout'}<Clock class="size-3" aria-hidden="true" />{:else}<CircleAlert class="size-3" aria-hidden="true" />{/if}
-                          {statusBadge.label}
-                        </Badge>
-                        <span class="flex-1"></span>
-                        {#if g.nextPageToken}
-                          <Button variant="outline" size="sm" loading={providerMoreBusy === g.mailboxId} onclick={() => loadMoreProvider(g)}>
-                            {providerMoreBusy === g.mailboxId ? t('search.providerLoadingMore') : t('search.providerLoadMore')}
-                          </Button>
-                        {/if}
-                      </div>
-                      {#if g.unsupported?.length}
-                        <div class="flex flex-wrap items-center gap-1.5 text-xs text-warning-fg" role="status">
-                          <TriangleAlert class="size-3.5 shrink-0" aria-hidden="true" />
-                          <span>{t('search.providerFilterUnsupported')}</span>
-                          {#each g.unsupported as u (u)}<Badge variant="warning">{t('search.unsupportedChip', { filter: providerFilterLabel(u) })}</Badge>{/each}
-                        </div>
-                      {/if}
-                      {#if g.warning}
-                        <p class="flex items-start gap-1.5 text-xs text-warning-fg" role="status">
-                          <Info class="mt-0.5 size-3.5 shrink-0" aria-hidden="true" /><span>{t('search.providerWarning', { warning: g.warning })}</span>
-                        </p>
-                      {/if}
-                      {#if g.status !== 'ok'}
-                        <div class="flex flex-col gap-1 rounded-md border border-warning-border bg-warning-bg p-2 text-xs text-warning-fg" role="alert">
-                          <p class="flex items-start gap-1.5"><CircleAlert class="mt-0.5 size-3.5 shrink-0" aria-hidden="true" /><span>{g.status === 'timeout' ? t('search.providerTimeout') : t('search.providerFailed')}</span></p>
-                          {#if g.error}<p class="pl-5 font-mono text-xs opacity-90">{g.error}</p>{/if}
-                        </div>
-                      {:else if g.messages.length === 0}
-                        <p class="text-xs text-muted-foreground">{t('search.providerEmpty')}</p>
-                      {/if}
-                      {#if providerMoreError[g.mailboxId]}
-                        <p class="rounded-md border border-destructive/40 bg-destructive/5 px-2 py-1.5 text-xs text-destructive" role="alert">{providerMoreError[g.mailboxId]}</p>
-                      {/if}
-                    </div>
-                  {/each}
-                </div>
               {/if}
-            </section>
-          {/if}
-
-          {#if anyLoading && visibleResults.length === 0}
-            <div class="flex flex-col gap-2" aria-label={t('search.searching')}>
-              <p class="flex items-center gap-1.5 text-xs text-muted-foreground"><LoaderCircle class="size-3.5 animate-spin" aria-hidden="true" /> {t('search.searching')}</p>
-              {#each Array(4) as _, i (i)}<div class="panel flex flex-col gap-2"><Skeleton className="h-3.5 w-1/3" /><Skeleton className="h-4 w-2/3" /><Skeleton className="h-3 w-1/2" /></div>{/each}
-            </div>
-          {:else if visibleResults.length > 0}
-            <div class="flex flex-wrap items-center justify-between gap-2">
-              <div class="flex items-center gap-2">
-                <h2 class="text-sm font-semibold">{t('search.resultsTitle')}</h2>
-                {#if anyLoading}
-                  <span class="flex items-center gap-1.5 text-xs text-muted-foreground" role="status">
-                    <LoaderCircle class="size-3.5 animate-spin" aria-hidden="true" /> {t('search.searching')}
-                  </span>
-                {/if}
-              </div>
-              <span class="text-xs text-muted-foreground">
-                {#if upstream}
-                  {t('search.shownCount', { count: visibleResults.length })}
-                {:else if localTotal !== undefined}
-                  {t('search.resultsCount', { count: localTotal })}
+            </header>
+            {#if providerGroups.length === 0}
+              <div class="flex flex-col gap-2 p-3">
+                {#if providerLoading}
+                  {#each Array(2) as _, i (i)}<Skeleton className="h-5 w-2/3" />{/each}
                 {:else}
-                  {t('search.localShownCount', { count: localResults.length })}
+                  <p class="text-xs text-muted-foreground">{t('search.providerIntro')}</p>
                 {/if}
-              </span>
-            </div>
-            <div class="overflow-hidden rounded-lg border border-border bg-card">
-              {#each visibleResults as msg (msg.id)}
-                <button type="button" class="flex w-full flex-col gap-0.5 border-b border-border px-3 py-2 text-left transition-colors last:border-b-0 hover:bg-muted/45" onclick={() => openMessage(msg.id)}>
-                  <span class="flex min-w-0 items-center gap-1.5">
-                    <span class="shrink-0">{#if msg.unread}<Mail class="size-3.5" aria-hidden="true" /><span class="sr-only">{t('list.unread')}</span>{:else}<MailOpen class="size-3.5 text-muted-foreground" aria-hidden="true" />{/if}</span>
-                    <span class={cn('min-w-0 truncate text-xs', msg.unread && 'font-semibold')}>{msg.fromName || msg.fromAddress}</span>
-                    {#if msg.flagged}<Star class="size-3.5 shrink-0 fill-current" role="img" aria-label={t('list.flagged')} />{/if}
-                    {#if msg.hasAttachments}<Paperclip class="size-3.5 shrink-0 text-muted-foreground" role="img" aria-label={t('list.hasAttachment')} />{/if}
-                    <span class="ml-auto shrink-0 text-xs text-muted-foreground" title={formatDate(msg.receivedAt, dateFormat, timeZone)}>{formatMessageDate(msg.receivedAt, relativeDates, dateFormat, timeZone, clock.now, currentLocale())}</span>
-                  </span>
-                  <span class="truncate text-sm font-medium">{msg.subject || t('list.noSubject')}</span>
-                  <span class="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
-                    <span class="min-w-0 flex-1 truncate">{msg.snippet || ''}</span>
-                    <span class="max-w-[45%] shrink-0 truncate text-xs">{msg.mailboxEmail || msg.mailboxName}</span>
-                  </span>
-                </button>
-              {/each}
-            </div>
-            {#if localMoreError}
-              <p class="rounded-md border border-destructive/40 bg-destructive/5 px-2 py-1.5 text-xs text-destructive" role="alert">{localMoreError}</p>
-            {/if}
-            {#if localNextCursor && !localSkippedForBody && !localBodyBlocked}
-              <div class="flex justify-center">
-                <Button variant="outline" size="sm" loading={localLoadingMore} onclick={loadMoreLocal}>
-                  {localLoadingMore ? t('search.localLoadingMore') : t('search.localLoadMore')}
-                </Button>
-              </div>
-            {/if}
-          {:else if !anyLoading}
-            {#if localBodyBlocked}
-              <div class="panel flex flex-col items-center gap-2 py-8 text-center">
-                <SearchX class="size-6 text-muted-foreground" aria-hidden="true" />
-                <p class="text-sm font-medium">{t('search.localBodyOnlyUpstream')}</p>
-              </div>
-            {:else if !localLoaded && !(upstream && providerLoaded)}
-              <div class="panel flex flex-col items-center gap-2 py-8 text-center">
-                <Search class="size-6 text-muted-foreground" aria-hidden="true" />
-                <p class="text-sm font-medium">{t('search.noQuery')}</p>
               </div>
             {:else}
-              <div class="panel flex flex-col items-center gap-2 py-8 text-center">
-                <SearchX class="size-6 text-muted-foreground" aria-hidden="true" />
-                {#if upstream && providerHasFailure}
-                  <p class="text-sm font-medium">{t('search.emptyPartial')}</p>
-                {:else if upstream}
-                  <p class="text-sm font-medium">{t('search.emptyUpstream')}</p>
-                {:else}
-                  <p class="text-sm font-medium">{localNextCursor ? t('search.localEmptyScanned') : t('search.localEmpty')}</p>
-                {/if}
+              <div class="flex flex-col gap-2 p-3">
+                {#each providerGroups as g (g.mailboxId)}
+                  {@const statusBadge = providerStatusBadge(g)}
+                  <div class="flex flex-col gap-1.5 rounded-md border border-border px-2.5 py-2">
+                    <div class="flex flex-wrap items-center gap-2">
+                      <span class="text-xs font-semibold">{g.mailboxName}</span>
+                      {#if g.status === 'ok'}
+                        <span class="text-xs text-muted-foreground">{t('search.resultsCount', { count: g.messages.length })}</span>
+                      {/if}
+                      {#if g.status === 'ok' && g.partial}<Badge variant="warning">{t('search.partial')}</Badge>{/if}
+                      <Badge variant={statusBadge.variant}>
+                        {#if g.status === 'ok'}<CheckCircle2 class="size-3" aria-hidden="true" />{:else if g.status === 'timeout'}<Clock class="size-3" aria-hidden="true" />{:else}<CircleAlert class="size-3" aria-hidden="true" />{/if}
+                        {statusBadge.label}
+                      </Badge>
+                      <span class="flex-1"></span>
+                      {#if g.nextPageToken}
+                        <Button variant="outline" size="sm" loading={providerMoreBusy === g.mailboxId} onclick={() => loadMoreProvider(g)}>
+                          {providerMoreBusy === g.mailboxId ? t('search.providerLoadingMore') : t('search.providerLoadMore')}
+                        </Button>
+                      {/if}
+                    </div>
+                    {#if g.unsupported?.length}
+                      <div class="flex flex-wrap items-center gap-1.5 text-xs text-warning-fg" role="status">
+                        <TriangleAlert class="size-3.5 shrink-0" aria-hidden="true" />
+                        <span>{t('search.providerFilterUnsupported')}</span>
+                        {#each g.unsupported as u (u)}<Badge variant="warning">{t('search.unsupportedChip', { filter: providerFilterLabel(u) })}</Badge>{/each}
+                      </div>
+                    {/if}
+                    {#if g.warning}
+                      <p class="flex items-start gap-1.5 text-xs text-warning-fg" role="status">
+                        <Info class="mt-0.5 size-3.5 shrink-0" aria-hidden="true" /><span>{t('search.providerWarning', { warning: g.warning })}</span>
+                      </p>
+                    {/if}
+                    {#if g.status !== 'ok'}
+                      <div class="flex flex-col gap-1 rounded-md border border-warning-border bg-warning-bg p-2 text-xs text-warning-fg" role="alert">
+                        <p class="flex items-start gap-1.5"><CircleAlert class="mt-0.5 size-3.5 shrink-0" aria-hidden="true" /><span>{g.status === 'timeout' ? t('search.providerTimeout') : t('search.providerFailed')}</span></p>
+                        {#if g.error}<p class="pl-5 font-mono text-xs opacity-90">{g.error}</p>{/if}
+                      </div>
+                    {:else if g.messages.length === 0}
+                      <p class="text-xs text-muted-foreground">{t('search.providerEmpty')}</p>
+                    {/if}
+                    {#if providerMoreError[g.mailboxId]}
+                      <p class="rounded-md border border-destructive/40 bg-destructive/5 px-2 py-1.5 text-xs text-destructive" role="alert">{providerMoreError[g.mailboxId]}</p>
+                    {/if}
+                  </div>
+                {/each}
               </div>
             {/if}
+          </section>
+        {/if}
+
+        {#if anyLoading && visibleResults.length === 0}
+          <div class="flex flex-col gap-2" aria-label={t('search.searching')}>
+            <p class="flex items-center gap-1.5 text-xs text-muted-foreground"><LoaderCircle class="size-3.5 animate-spin" aria-hidden="true" /> {t('search.searching')}</p>
+            {#each Array(4) as _, i (i)}<div class="panel flex flex-col gap-2"><Skeleton className="h-3.5 w-1/3" /><Skeleton className="h-4 w-2/3" /><Skeleton className="h-3 w-1/2" /></div>{/each}
+          </div>
+        {:else if visibleResults.length > 0}
+          {#if anyLoading}
+            <p class="flex items-center gap-1.5 text-xs text-muted-foreground" role="status">
+              <LoaderCircle class="size-3.5 animate-spin" aria-hidden="true" /> {t('search.searching')}
+            </p>
           {/if}
-        </div>
-      </ScrollArea>
-    </section>
-  {/if}
+          <div class="message-list" role="list" aria-label={t('search.resultsTitle')}>
+            {#each visibleResults as msg (msg.id)}
+              <div
+                role="listitem"
+                class={cn('message-card', msg.unread && 'unread', selectedId === msg.id && 'selected')}
+                data-message-card={msg.id}
+              >
+                <span class="thread-toggle-spacer" aria-hidden="true"></span>
+                <button
+                  type="button"
+                  data-message-row={msg.id}
+                  class="msg-main"
+                  aria-current={selectedId === msg.id ? 'true' : undefined}
+                  onclick={() => openMessage(msg.id)}
+                >
+                  <span class="msg-top">
+                    <span class="msg-unread-dot" aria-hidden="true"></span>
+                    <span class="msg-sender">{msg.fromName || msg.fromAddress}</span>
+                    {#if msg.unread}<span class="sr-only">{t('list.unread')}</span>{/if}
+                    <span class="msg-flags">
+                      {#if msg.flagged}<Star class="size-3.5 fill-current text-foreground" role="img" aria-label={t('list.flagged')} />{/if}
+                      {#if msg.hasAttachments}<Paperclip class="size-3.5" role="img" aria-label={t('list.hasAttachment')} />{/if}
+                    </span>
+                    <span class="msg-time" title={formatDate(msg.receivedAt, dateFormat, timeZone)}>{formatMessageDate(msg.receivedAt, relativeDates, dateFormat, timeZone, clock.now, currentLocale())}</span>
+                  </span>
+                  <span class="msg-subject-row">
+                    <span class="msg-subject">{msg.subject || t('list.noSubject')}</span>
+                    {#if msg.phishing}
+                      <Badge variant="destructive" className="shrink-0">{t('list.phishing')}</Badge>
+                    {:else if msg.junk}
+                      <Badge variant="warning" className="shrink-0">{t('list.junk')}</Badge>
+                    {/if}
+                  </span>
+                  <span class="flex min-w-0 items-center gap-2">
+                    <span class="msg-snippet min-w-0 flex-1">{msg.snippet || ''}</span>
+                    <span class="max-w-[45%] shrink-0 truncate text-xs text-muted-foreground">{msg.mailboxEmail || msg.mailboxName}</span>
+                  </span>
+                </button>
+              </div>
+            {/each}
+          </div>
+          {#if localMoreError}
+            <p class="rounded-md border border-destructive/40 bg-destructive/5 px-2 py-1.5 text-xs text-destructive" role="alert">{localMoreError}</p>
+          {/if}
+          {#if localNextCursor && !localSkippedForBody && !localBodyBlocked}
+            <div class="flex justify-center">
+              <Button variant="outline" size="sm" loading={localLoadingMore} onclick={loadMoreLocal}>
+                {localLoadingMore ? t('search.localLoadingMore') : t('search.localLoadMore')}
+              </Button>
+            </div>
+          {/if}
+        {:else if !anyLoading}
+          {#if localBodyBlocked}
+            <div class="panel flex flex-col items-center gap-2 py-8 text-center">
+              <SearchX class="size-6 text-muted-foreground" aria-hidden="true" />
+              <p class="text-sm font-medium">{t('search.localBodyOnlyUpstream')}</p>
+            </div>
+          {:else if !localLoaded && !(upstream && providerLoaded)}
+            <div class="empty-state">
+              <span class="empty-icon"><Search class="size-5" aria-hidden="true" /></span>
+              <p class="empty-title">{t('search.noQuery')}</p>
+            </div>
+          {:else}
+            <div class="empty-state">
+              <span class="empty-icon"><SearchX class="size-5" aria-hidden="true" /></span>
+              {#if upstream && providerHasFailure}
+                <p class="empty-title">{t('search.emptyPartial')}</p>
+              {:else if upstream}
+                <p class="empty-title">{t('search.emptyUpstream')}</p>
+              {:else}
+                <p class="empty-title">{localNextCursor ? t('search.localEmptyScanned') : t('search.localEmpty')}</p>
+              {/if}
+            </div>
+          {/if}
+        {/if}
+      </div>
+    </ScrollArea>
+  </section>
+{/if}
 
-  {#if showSearch && showReader && !singlePane}
-    <PaneSplitter
-      value={effectiveReaderWidth}
-      min={SEARCH_READER_MIN}
-      max={maxSearchReaderWidth}
-      direction={-1}
-      label={t('layout.resizeReader')}
-      onsize={setReaderWidth}
-      onreset={resetReaderWidth}
+{#if showList && showReader && !singlePane}
+  <PaneSplitter
+    value={listWidth}
+    min={LIST_MIN}
+    max={maxListWidth}
+    label={t('layout.resizeList')}
+    onsize={onresize}
+    onreset={onreset}
+  />
+{/if}
+
+{#if showReader}
+  <section class="reader-pane" data-reader-pane aria-label={selectedId ? t('reader.messageActions') : t('common.appName')}>
+    <ReaderPane
+      messageId={selectedId}
+      searchScopeMailboxId={localMailboxId}
+      showBack={singlePane && Boolean(selectedId)}
+      onback={closeMessage}
+      onchanged={handleReaderChanged}
+      onclose={closeMessage}
     />
-  {/if}
-
-  {#if showReader}
-    <section
-      class={cn('flex h-full min-h-0 min-w-0 flex-col bg-background', singlePane && 'w-full')}
-      style={singlePane ? undefined : `width:${effectiveReaderWidth}px;flex:0 0 ${effectiveReaderWidth}px`}
-      data-reader-pane
-    >
-      <ReaderPane
-        messageId={selectedId}
-        searchScopeMailboxId={localMailboxId}
-        showBack={singlePane && Boolean(selectedId)}
-        onback={closeMessage}
-        onchanged={handleReaderChanged}
-        onclose={closeMessage}
-      />
-    </section>
-  {/if}
-</div>
+  </section>
+{/if}
 
 <AdvancedSearchDialog
   bind:open={advancedOpen}

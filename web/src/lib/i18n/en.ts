@@ -1148,7 +1148,7 @@ export const en: Record<MessageKey, string> = {
   'search.advancedFilters': 'Advanced filters',
   'search.filterSummary': 'Applied filters',
   'search.resultsTitle': 'Search results',
-  'search.noQuery': 'Use advanced search to set keywords and filters.',
+  'search.noQuery': 'Enter keywords in the search box or open advanced search to set filters.',
   'search.providersNote': 'Local search covers indexed headers; uncached bodies are fetched on open.',
   'search.providerBodyUnsupported': 'Body search',
   'search.providerFilter.from': 'From',

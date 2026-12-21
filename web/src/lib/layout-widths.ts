@@ -4,14 +4,9 @@ export const SIDEBAR_MAX = 420;
 export const LIST_DEFAULT = 392;
 export const LIST_MIN = 300;
 export const READER_MIN = 360;
-export const SEARCH_READER_MIN = 320;
-export const SEARCH_RESULTS_MIN = 320;
-export const SEARCH_READER_DEFAULT = 416;
-export const SEARCH_READER_DEFAULT_WIDE = 512;
 
 export const SIDEBAR_WIDTH_KEY = 'mail.layout.sidebarWidth';
 export const LIST_WIDTH_KEY = 'mail.layout.listWidth';
-export const SEARCH_READER_WIDTH_KEY = 'mail.layout.searchReaderWidth';
 
 export function clampWidth(value: number, min: number, max: number): number {
   if (!Number.isFinite(value)) return min;
@@ -36,10 +31,4 @@ export function saveStoredWidth(key: string, value: number): void {
   } catch {
     // Persisting the width is best-effort when storage is unavailable.
   }
-}
-
-export function defaultSearchReaderWidth(): number {
-  return typeof window !== 'undefined' && window.matchMedia('(min-width: 1280px)').matches
-    ? SEARCH_READER_DEFAULT_WIDE
-    : SEARCH_READER_DEFAULT;
 }
