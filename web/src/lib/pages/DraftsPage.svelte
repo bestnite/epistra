@@ -1,8 +1,9 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { api, ApiError, type Draft, type MailboxView } from '$lib/api';
+  import { api, ApiError, type Draft, type MailboxView, type SettingsResponse } from '$lib/api';
   import { t, localizeError, currentLocale } from '$lib/i18n/index.svelte';
   import { app } from '$lib/state.svelte';
+  import { resources } from '$lib/resources.svelte';
   import { router } from '$lib/router.svelte';
   import { clock } from '$lib/clock.svelte';
   import { cn, formatDate, formatMessageDate, uuid } from '$lib/utils';
@@ -52,6 +53,8 @@
   let batchResultIssues = $state<BatchResultItem[]>([]);
   let destroyed = false;
   let loadSeq = 0;
+  let lastLoaded = 0;
+  let loadedRevision = -1;
 
   const mailboxById = $derived(new Map(mailboxes.map((m) => [m.id, m])));
   const mailboxOptions = $derived([
@@ -109,15 +112,14 @@
 
   onMount(() => {
     void init();
-    const onFocus = () => refreshSilently();
-    const onVis = () => { if (!document.hidden) refreshSilently(); };
-    window.addEventListener('focus', onFocus);
-    document.addEventListener('visibilitychange', onVis);
+    const release = resources.subscribe((event) => {
+      if (document.hidden || loading || refreshing || batchBusy) return;
+      if (event.kind === 'resume' && (loadedRevision !== resources.draftRevision || Date.now() - lastLoaded > 30_000)) void load(false);
+    });
     return () => {
       destroyed = true;
       loadSeq += 1;
-      window.removeEventListener('focus', onFocus);
-      document.removeEventListener('visibilitychange', onVis);
+      release();
     };
   });
 
@@ -133,7 +135,11 @@
     };
   }
 
-  function applySettings(resp: Awaited<ReturnType<typeof api.settings.get>> | null): void {
+  function sortMailboxes(list: MailboxView[]): MailboxView[] {
+    return [...list].sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0));
+  }
+
+  function applySettings(resp: SettingsResponse | null | undefined): void {
     if (!resp) return;
     const get = (key: string, fallback: unknown) => {
       const item = resp.snapshot?.items?.[key];
@@ -148,12 +154,17 @@
 
   async function init() {
     void load(true);
+    const cachedMailboxes = resources.mailboxes;
+    const cachedSettings = resources.peekSettings();
+    if (cachedMailboxes) mailboxes = sortMailboxes(cachedMailboxes);
+    if (cachedSettings) applySettings(cachedSettings);
     try {
       const [list, settings] = await Promise.all([
-        api.mailboxes.list().catch(() => [] as MailboxView[]),
-        api.settings.get().catch(() => null)
+        resources.getMailboxes().catch(() => [] as MailboxView[]),
+        resources.getSettings().catch(() => null)
       ]);
-      mailboxes = list.sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0));
+      if (destroyed) return;
+      mailboxes = sortMailboxes(list);
       applySettings(settings);
     } catch {
       // Defaults suffice when settings or mailboxes are unavailable.
@@ -163,6 +174,8 @@
   async function load(initial: boolean) {
     if (!initial && (loading || refreshing)) return;
     const token = ++loadSeq;
+    const epoch = resources.epoch;
+    const countRevision = resources.draftRevision;
     if (initial) {
       loading = true;
       loadError = '';
@@ -171,24 +184,27 @@
     }
     try {
       const res = await api.drafts.list();
-      if (token !== loadSeq) return;
-      drafts = (res.drafts || []).map(normalizeDraft).filter((d) => !d.status || d.status === 'draft');
+      if (token !== loadSeq || destroyed || epoch !== resources.epoch) return;
+      if (!Array.isArray(res.drafts)) throw new Error('invalid draft list');
+      const editable = res.drafts.map(normalizeDraft).filter((d) => !d.status || d.status === 'draft');
+      loadedRevision = countRevision;
+      lastLoaded = Date.now();
+      drafts = editable;
       loaded = true;
       loadError = '';
+      // Only a complete global editable list from the current session may
+      // replace the shared draft badge count.
+      if (countRevision === resources.draftRevision) resources.setDraftCount(editable.length);
     } catch (err) {
-      if (token !== loadSeq) return;
+      if (token !== loadSeq || destroyed || epoch !== resources.epoch) return;
       if (initial || !loaded) loadError = localizeError(err);
       else app.toast({ title: t('drafts.loadError', { reason: localizeError(err) }), variant: 'destructive' });
     } finally {
-      if (token === loadSeq) {
+      if (token === loadSeq && !destroyed) {
         loading = false;
         refreshing = false;
       }
     }
-  }
-
-  function refreshSilently() {
-    if (!loading && !refreshing && !batchBusy) void load(false);
   }
 
   function composeNew() {

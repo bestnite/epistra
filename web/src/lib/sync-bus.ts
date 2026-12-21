@@ -1,6 +1,6 @@
 // Cross-tab notification that a manual sync was just requested. The server
 // remains the source of truth for running state and progress; this only lets
-// open pages refresh their state without waiting for the 30s poll.
+// open pages refresh their state without waiting for the idle poll.
 const CHANNEL_NAME = 'mail.sync';
 const TAB_ID =
   typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'

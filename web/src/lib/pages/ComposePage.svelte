@@ -3,10 +3,11 @@
   import DOMPurify from 'dompurify';
   import {
     api, ApiError,
-    type ConvertPreview, type Draft, type DraftMoveResult, type MailboxView, type SendAttempt, type SignatureValue, type Upload
+    type ConvertPreview, type Draft, type DraftMoveResult, type MailboxView, type SendAttempt, type SettingsResponse, type SignatureValue, type Upload
   } from '$lib/api';
   import { t, localizeError, localizeApiErrorWithCode, lostFeatureLabel } from '$lib/i18n/index.svelte';
   import { app } from '$lib/state.svelte';
+  import { resources } from '$lib/resources.svelte';
   import { router, type RouteState } from '$lib/router.svelte';
   import { cn, formatBytes, formatMailboxLabel, formatSenderLine, isEmail, uuid } from '$lib/utils';
   import RichEditor from '$lib/components/RichEditor.svelte';
@@ -41,7 +42,19 @@
     error: string;
   }
 
+  interface DraftPreload {
+    draft: Draft;
+    uploads?: Upload[];
+  }
+
+  interface LoadDraftOptions {
+    preloaded?: DraftPreload | Promise<DraftPreload>;
+    signature?: { html: string; text: string };
+    isNew?: boolean;
+  }
+
   let initialized = $state(false);
+  let disposed = false;
   let loading = $state(true);
   let loadError = $state('');
   let busyText = $state('');
@@ -87,7 +100,6 @@
   let saveError = $state('');
   let fieldErrors = $state<Record<string, string>>({});
   let autosaveDelay = $state(2);
-  let defaultMode = $state<'rich' | 'plain'>('rich');
   let signatureSenderId = '';
   let autosaveTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -218,6 +230,8 @@
   });
 
   onDestroy(() => {
+    disposed = true;
+    sendSeq += 1;
     clearAttemptWatch();
     clearAutosave();
     pendingPopHref = '';
@@ -315,7 +329,7 @@
     }, autosaveDelay * 1000);
   }
 
-  function settingsValue(resp: Awaited<ReturnType<typeof api.settings.get>>, key: string, fallback: unknown): unknown {
+  function settingsValue(resp: SettingsResponse | null | undefined, key: string, fallback: unknown): unknown {
     const item = resp?.snapshot?.items?.[key];
     if (item && item.value !== undefined) return item.value;
     const def = resp?.definitions?.find((d) => d.key === key);
@@ -323,29 +337,75 @@
     return fallback;
   }
 
+  function sortMailboxes(list: MailboxView[]): MailboxView[] {
+    return [...list].sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0));
+  }
+
+  function applyGlobalSettings(resp: SettingsResponse | null): string {
+    if (!resp) return '';
+    const rawDelay = Number(settingsValue(resp, 'compose.autosaveDelaySeconds', 2));
+    autosaveDelay = Number.isFinite(rawDelay) ? Math.max(0, Math.min(30, Math.round(rawDelay))) : 2;
+    return String(settingsValue(resp, 'compose.defaultMailboxId', '') || '');
+  }
+
+  function draftUsesUploads(d: Draft): boolean {
+    return Boolean(
+      (d.inlineUploadIds && d.inlineUploadIds.length > 0) ||
+      (d.attachmentIds && d.attachmentIds.length > 0) ||
+      /data-upload-id\s*=/i.test(d.bodyHtml || '') ||
+      /data-upload-id\s*=/i.test(d.quoteHtml || '')
+    );
+  }
+
+  function signatureFromSettings(resp: SettingsResponse | null | undefined): SignatureValue {
+    const empty: SignatureValue = { html: '', text: '', inlineUploadIds: [] };
+    if (!resp) return empty;
+    let value = settingsValue(resp, 'compose.signature', null);
+    if (typeof value === 'string') {
+      try { value = JSON.parse(value); } catch { value = null; }
+    }
+    if (!value || typeof value !== 'object') return empty;
+    const v = value as Partial<SignatureValue>;
+    return {
+      html: typeof v.html === 'string' ? v.html : '',
+      text: typeof v.text === 'string' ? v.text : '',
+      inlineUploadIds: Array.isArray(v.inlineUploadIds) ? v.inlineUploadIds : []
+    };
+  }
+
   async function init() {
     loading = true;
     loadError = '';
+    const urlId = router.route.query.get('id') || '';
+    const paramMailbox = router.route.query.get('mailboxId') || '';
+    const draftPromise = urlId ? api.drafts.get(urlId) : null;
+    if (draftPromise) void draftPromise.catch(() => {});
     try {
-      const [list, globalSettings] = await Promise.all([
-        api.mailboxes.list().catch(() => [] as MailboxView[]),
-        api.settings.get().catch(() => null)
+      // Reuse cached metadata when available; otherwise load it in parallel
+      // with an existing draft request instead of serializing both phases.
+      const cachedMailboxes = resources.mailboxes;
+      if (cachedMailboxes) mailboxes = sortMailboxes(cachedMailboxes);
+      const cachedSettings = resources.peekSettings();
+      const metadata = Promise.all([
+        resources.getMailboxes().catch(() => [] as MailboxView[]),
+        resources.getSettings().catch(() => null)
       ]);
-      mailboxes = list.sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0));
-      let defaultMailbox = '';
-      if (globalSettings) {
-        const rawDelay = Number(settingsValue(globalSettings, 'compose.autosaveDelaySeconds', 2));
-        autosaveDelay = Number.isFinite(rawDelay) ? Math.max(0, Math.min(30, Math.round(rawDelay))) : 2;
-        const m = String(settingsValue(globalSettings, 'compose.mode', 'rich'));
-        defaultMode = m === 'plain' ? 'plain' : 'rich';
-        defaultMailbox = String(settingsValue(globalSettings, 'compose.defaultMailboxId', '') || '');
-      }
-      const urlId = router.route.query.get('id') || '';
-      const paramMailbox = router.route.query.get('mailboxId') || '';
+      // When the sender is explicit, expired metadata can refresh alongside
+      // draft creation. Do not choose a stale default on the user's behalf.
+      const useSnapshot = cachedMailboxes && cachedSettings && (urlId || cachedMailboxes.some((m) => m.id === paramMailbox));
+      const [list, globalSettings] = useSnapshot ? [cachedMailboxes, cachedSettings] : await metadata;
+      if (useSnapshot) void metadata.then(([next, settings]) => {
+        if (disposed) return;
+        mailboxes = sortMailboxes(next);
+        applyGlobalSettings(settings);
+      });
+      if (disposed) return;
+      mailboxes = sortMailboxes(list);
+      const defaultMailbox = applyGlobalSettings(globalSettings);
       initialized = true;
       if (urlId) {
         lastUrlDraftId = urlId;
-        await loadDraft(urlId);
+        if (draftPromise) await loadDraft(urlId, { preloaded: draftPromise });
         return;
       }
       let chosen = '';
@@ -427,9 +487,10 @@
     }
   }
 
-  async function loadDraft(id: string) {
+  async function loadDraft(id: string, opts: LoadDraftOptions = {}) {
     const token = ++sendSeq;
     loading = true;
+    busyText = '';
     loadError = '';
     draftRetired = '';
     ready = false;
@@ -447,15 +508,33 @@
     abortAllPending();
     revokeAllBlobs();
     try {
-      const res = await api.drafts.get(id);
+      const preloaded = await (opts.preloaded ?? api.drafts.get(id));
       if (token !== sendSeq) return;
-      const raw = unwrapDraft(res);
+      const raw = unwrapDraft(preloaded);
       if (!raw) throw new Error('draft');
-      const d = normalizedDraft(raw);
+      let d = normalizedDraft(raw);
       if (d.status && d.status !== 'draft') {
         markDraftRetired(d.status);
         return;
       }
+      let uploadList = preloaded.uploads;
+      // Older servers omit the create enrichment fields. Fetch only what the
+      // new draft actually references, and never load send history for it.
+      if (uploadList === undefined && opts.isNew && draftUsesUploads(d)) {
+        const full = await api.drafts.get(id);
+        if (token !== sendSeq) return;
+        const latestRaw = unwrapDraft(full);
+        if (latestRaw) {
+          const latest = normalizedDraft(latestRaw);
+          if (latest.status && latest.status !== 'draft') {
+            markDraftRetired(latest.status);
+            return;
+          }
+          d = latest;
+        }
+        uploadList = full.uploads;
+      }
+      if (!uploadList) uploadList = [];
       draft = d;
       activeDraftId = d.id;
       version = d.version;
@@ -474,7 +553,7 @@
       subject = d.subject || '';
       bodyHtml = d.bodyHtml || '';
       bodyText = d.bodyText || '';
-      uploads = res.uploads || [];
+      uploads = uploadList;
       const inlineFromDraft = d.inlineUploadIds || [];
       const inlineFromUploads = uploads.filter((u) => u.inline).map((u) => u.id);
       inlineUploadIds = inlineFromDraft.length ? inlineFromDraft : inlineFromUploads;
@@ -493,9 +572,15 @@
         const st = richEditor?.signatureState();
         signatureBaseline = st?.baseline ?? null;
       }
+      const signaturePromise: Promise<{ html: string; text: string }> = opts.signature
+        ? Promise.resolve(opts.signature)
+        : fetchSignature(mailboxId);
+      const historyPromise = opts.isNew
+        ? Promise.resolve(null)
+        : api.attempts.list({ draftId: d.id, limit: 20 }).catch(() => null);
       const [sig, attemptRes] = await Promise.all([
-        fetchSignature(mailboxId),
-        api.attempts.list({ draftId: d.id, limit: 20 }).catch(() => null)
+        signaturePromise,
+        historyPromise
       ]);
       if (token !== sendSeq) return;
       signatureOriginal = sig.html || '';
@@ -505,7 +590,7 @@
       lastSnapshot = snapshotValue();
       dirty = false;
       ready = true;
-      restoreDraftSendState(attemptRes?.attempts || [], d.version);
+      if (!opts.isNew) restoreDraftSendState(attemptRes?.attempts || [], d.version);
     } catch (err) {
       if (token !== sendSeq) return;
       loading = false;
@@ -514,28 +599,47 @@
   }
 
   async function createNewDraft(chosen: string) {
+    const token = ++sendSeq;
     mailboxId = chosen;
     loading = true;
     loadError = '';
     draftRetired = '';
     ready = false;
     busyText = t('compose.creatingDraft');
+    leaveOpen = false;
+    leaveBusy = false;
+    pendingPopHref = '';
+    senderSwitching = false;
+    senderError = '';
+    sending = false;
+    sendRetrying = false;
+    sendResult = { open: false, attempt: null };
+    sendError = null;
+    clearAttemptWatch();
+    clearAutosave();
+    abortAllPending();
+    revokeAllBlobs();
     try {
-      const resp = await api.drafts.create({ mailboxId: chosen, mode: defaultMode });
-      const raw = unwrapDraft(resp);
-      if (!raw) throw new Error('draft');
-      const d = normalizedDraft(raw);
+      const resp = await api.drafts.create({ mailboxId: chosen });
+      if (token !== sendSeq) return;
+      const d = normalizedDraft(resp);
+      if (d.status && d.status !== 'draft') {
+        markDraftRetired(d.status);
+        return;
+      }
       lastUrlDraftId = d.id;
       router.navigate(composeHref(d.id), { replace: true });
-      // The server inserts the effective signature and snapshots its inline
-      // images. Load the persisted draft with its upload metadata instead of
-      // rebuilding that state here.
-      await loadDraft(d.id);
+      await loadDraft(d.id, {
+        preloaded: { draft: d, uploads: resp.uploads },
+        signature: resp.signature,
+        isNew: true
+      });
     } catch (err) {
+      if (token !== sendSeq) return;
       loading = false;
       loadError = t('compose.createDraftError', { reason: localizeError(err) });
     } finally {
-      busyText = '';
+      if (token === sendSeq) busyText = '';
     }
   }
 
@@ -543,20 +647,9 @@
     const empty: SignatureValue = { html: '', text: '', inlineUploadIds: [] };
     if (!mid) return empty;
     try {
-      const resp = await api.settings.get(mid);
-      let value = settingsValue(resp, 'compose.signature', null);
-      if (typeof value === 'string') {
-        try { value = JSON.parse(value); } catch { value = null; }
-      }
-      if (!value || typeof value !== 'object') return empty;
-      const v = value as Partial<SignatureValue>;
-      return {
-        html: typeof v.html === 'string' ? v.html : '',
-        text: typeof v.text === 'string' ? v.text : '',
-        inlineUploadIds: Array.isArray(v.inlineUploadIds) ? v.inlineUploadIds : []
-      };
+      return signatureFromSettings(await resources.getSettings(mid));
     } catch {
-      return empty;
+      return signatureFromSettings(resources.peekSettings(mid));
     }
   }
 

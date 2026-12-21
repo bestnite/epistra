@@ -431,6 +431,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/drafts/count": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Count editable drafts */
+        get: operations["compose-drafts-count"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/drafts/{id}": {
         parameters: {
             query?: never;
@@ -1908,6 +1925,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/status/summary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get lightweight worker, mailbox progress and editable draft summary */
+        get: operations["status-summary-get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/unsubscribe/{actionId}/confirm": {
         parameters: {
             query?: never;
@@ -2224,6 +2258,10 @@ export interface components {
             updatedAt: string;
             /** Format: int64 */
             version: number;
+        };
+        DraftCountOutputBody: {
+            /** Format: int64 */
+            count: number;
         };
         ErrorEnvelope: {
             code?: string;
@@ -2680,6 +2718,12 @@ export interface components {
             beforeId: string;
             /** Format: date-time */
             beforeTime: string;
+        };
+        MessageDetailBody: {
+            message: components["schemas"]["MessageInfo"];
+            readerSettings?: components["schemas"]["ReaderSettings"];
+            temporaryGrant?: boolean;
+            viewer: components["schemas"]["Viewer"];
         };
         MessageInfo: {
             cached: boolean;
@@ -3183,6 +3227,22 @@ export interface components {
             };
             publicBaseUrl: string;
         };
+        ReaderSettings: {
+            askExternal: boolean;
+            codeDetect: boolean;
+            dateFormat: string;
+            /** Format: int64 */
+            markReadDelay: number;
+            markReadPolicy: string;
+            oneClick: boolean;
+            receiptPolicy: string;
+            relativeDates: boolean;
+            showCode: boolean;
+            showSender: boolean;
+            showUnsub: boolean;
+            timeZone: string;
+            warnLinks: boolean;
+        };
         ReauthInputBody: {
             password: string;
         };
@@ -3584,6 +3644,13 @@ export interface components {
             version: string;
             workersPaused: boolean;
         };
+        StatusSummaryResponse: {
+            /** Format: int64 */
+            editableDraftCount: number;
+            mailboxes: components["schemas"]["StatusMailbox"][] | null;
+            pendingListener?: components["schemas"]["PendingListenerView"];
+            workersPaused: boolean;
+        };
         SyncProgress: {
             /** Format: int64 */
             pages: number;
@@ -3754,6 +3821,39 @@ export interface components {
         WrDraftConvertBody: {
             to?: string;
         };
+        WrDraftCreateBody: {
+            attachmentIds?: string[] | null;
+            bcc: components["schemas"]["Address"][] | null;
+            bodyHtml?: string;
+            bodyText?: string;
+            cc: components["schemas"]["Address"][] | null;
+            /** Format: date-time */
+            createdAt: string;
+            fromEmail?: string;
+            fromName?: string;
+            id: string;
+            inReplyTo?: string;
+            inlineUploadIds?: string[] | null;
+            mailboxId: string;
+            mode: string;
+            priority?: string;
+            quoteHtml?: string;
+            quoteText?: string;
+            references?: string;
+            replyTo?: string;
+            requestReceipt?: boolean;
+            signature?: components["schemas"]["WrDraftSignature"];
+            signatureAuto?: boolean;
+            status: string;
+            subject: string;
+            to: components["schemas"]["Address"][] | null;
+            unsubscribeDraft?: boolean;
+            /** Format: date-time */
+            updatedAt: string;
+            uploads?: components["schemas"]["Upload"][];
+            /** Format: int64 */
+            version: number;
+        };
         WrDraftDuplicateBody: {
             /** Format: int64 */
             expectedVersion?: number;
@@ -3784,6 +3884,10 @@ export interface components {
             /** Format: int64 */
             expectedVersion?: number;
             idempotencyKey?: string;
+        };
+        WrDraftSignature: {
+            html: string;
+            text: string;
         };
         WrDraftUpdateBody: {
             attachmentIds?: string[] | null;
@@ -5942,7 +6046,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Draft"];
+                    "application/json": components["schemas"]["WrDraftCreateBody"];
                 };
             };
             /** @description Bad Request */
@@ -5983,6 +6087,75 @@ export interface operations {
             };
             /** @description Request Entity Too Large */
             413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    "compose-drafts-count": {
+        parameters: {
+            query?: {
+                mailboxId?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: {
+                mail_session?: string;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DraftCountOutputBody"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -10163,7 +10336,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Detail"];
+                    "application/json": components["schemas"]["MessageDetailBody"];
                 };
             };
             /** @description Unauthorized */
@@ -14590,6 +14763,64 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["StatusResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    "status-summary-get": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: {
+                mail_session?: string;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StatusSummaryResponse"];
                 };
             };
             /** @description Unauthorized */

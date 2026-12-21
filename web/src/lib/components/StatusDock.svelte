@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { api, type StatusResponse, type ArchiveProgress } from '$lib/api';
+  import { api, type ArchiveProgress, type StatusMailbox } from '$lib/api';
   import { statusStore } from '$lib/status.svelte';
   import { t, mailboxStateLabel } from '$lib/i18n/index.svelte';
   import { formatBytes, cn } from '$lib/utils';
@@ -29,7 +29,10 @@
     RefreshCw
   } from '@lucide/svelte';
 
+  const summary = $derived(statusStore.summary);
   const status = $derived(statusStore.current);
+  const loaded = $derived(Boolean(summary || status));
+  const loadFailed = $derived(!loaded && Boolean(statusStore.summaryError || statusStore.lastError));
   let archiveDetailsOpen = $state(false);
   let flashDone = $state(false);
   let recentArchiveIds = $state<string[]>([]);
@@ -44,16 +47,22 @@
   let notifyPush = $state(false);
   let notifySupported = $state(false);
   let syncDetailsOpen = $state(false);
+  let releaseDetailRetain: (() => void) | null = null;
 
-  const mailboxes = $derived(status?.mailboxes || []);
+  const mailboxes = $derived(summary?.mailboxes ?? status?.mailboxes ?? []);
   const archives = $derived(mailboxes.filter((m) => Boolean(m.archive)));
-  function archiveIsActive(m: StatusResponse['mailboxes'][number]): boolean {
+  function archiveIsActive(m: StatusMailbox): boolean {
     const s = m.archive?.status;
     return s === 'enumerating' || s === 'running' || s === 'paused' || s === 'failed';
   }
   const active = $derived(archives.filter(archiveIsActive));
   const displayArchives = $derived(
     archives.filter((m) => archiveIsActive(m) || recentArchiveIds.includes(m.id))
+  );
+  const detailArchives = $derived(
+    (archiveDetailsOpen && status?.mailboxes ? status.mailboxes : mailboxes).filter(
+      (m) => Boolean(m.archive) && (archiveIsActive(m) || recentArchiveIds.includes(m.id))
+    )
   );
   const showArchive = $derived(active.length > 0 || flashDone);
   const notifyStatus = $derived<'enabled' | 'off' | 'denied' | 'unsupported'>(
@@ -78,17 +87,13 @@
     return t('statusDock.browserNotify.enableHint');
   });
 
-  const workersPaused = $derived(Boolean(status?.workersPaused));
+  const workersPaused = $derived(Boolean(summary?.workersPaused ?? status?.workersPaused));
   const problemMailboxes = $derived(mailboxes.filter((m) => m.state !== 'active'));
   const gapMailboxes = $derived(mailboxes.filter((m) => m.possibleGap));
   const pendingInitial = $derived(
     mailboxes.filter((m) => m.state === 'active' && !m.lastError && (m.initialSync || !m.lastSuccessAt))
   );
-  const syncBusy = $derived(
-    Boolean(status) &&
-      (mailboxes.some((m) => Boolean(m.running) || Boolean(m.progress)) ||
-        (!workersPaused && pendingInitial.length > 0))
-  );
+  const syncBusy = $derived(loaded && mailboxes.some((m) => Boolean(m.running) || Boolean(m.progress)));
   const syncDot = $derived(
     problemMailboxes.some((m) => m.state === 'error')
       ? 'error'
@@ -97,7 +102,7 @@
         : ''
   );
   const syncLabel = $derived.by(() => {
-    if (!status) return t('common.loading');
+    if (!loaded) return loadFailed ? t('common.error') : t('common.loading');
     if (refreshing || syncBusy) return t('sidebar.refreshing');
     if (workersPaused) return t('sidebar.workersPaused');
     if (problemMailboxes.length > 0 || gapMailboxes.length > 0) return t('sidebar.syncStatus');
@@ -243,8 +248,8 @@
     router.navigate('/settings/notifications');
   }
 
-  function applyStatus(next: StatusResponse): void {
-    const nextActiveIds = (next.mailboxes || [])
+  function applyStatus(next: StatusMailbox[]): void {
+    const nextActiveIds = next
       .filter((m) => Boolean(m.archive) && archiveIsActive(m))
       .map((m) => m.id);
     if (nextActiveIds.length > 0) {
@@ -264,14 +269,35 @@
         flashTimer = null;
         flashDone = false;
         recentArchiveIds = [];
-        archiveDetailsOpen = false;
+        setArchiveDetails(false);
       }, 4500);
     } else {
       activeIds = [];
     }
   }
 
-  async function refreshStatus(fresh = false): Promise<void> {
+  function setArchiveDetails(open: boolean): void {
+    if (archiveDetailsOpen === open) return;
+    archiveDetailsOpen = open;
+    if (open) {
+      if (!releaseDetailRetain) releaseDetailRetain = statusStore.retain({ full: true });
+      void refreshFullStatus();
+    } else if (releaseDetailRetain) {
+      releaseDetailRetain();
+      releaseDetailRetain = null;
+    }
+  }
+
+  async function refreshSummaryStatus(fresh = false): Promise<void> {
+    if (disposed) return;
+    try {
+      await statusStore.refreshSummary(fresh);
+    } catch {
+      // The summary error state and the next poll retry; keep the last snapshot.
+    }
+  }
+
+  async function refreshFullStatus(fresh = false): Promise<void> {
     if (disposed) return;
     try {
       await statusStore.refresh({ fresh });
@@ -288,8 +314,7 @@
       if (ids.length > 0) {
         await Promise.allSettled(ids.map((id) => api.mailboxes.refresh(id)));
         announceSyncStarted();
-      }
-      await refreshStatus(true);
+      } else await refreshSummaryStatus();
     } catch {
       // Manual refresh failures surface in the per-mailbox state and logs.
     } finally {
@@ -309,7 +334,8 @@
       else if (action === 'pause') await api.mailboxes.archivePause(mailboxId);
       else if (action === 'resume') await api.mailboxes.archiveResume(mailboxId);
       else await api.mailboxes.archiveDismiss(mailboxId);
-      await refreshStatus(true);
+      await refreshSummaryStatus(true);
+      if (archiveDetailsOpen) await refreshFullStatus(true);
     } catch {
       actionError = mailboxId;
     } finally {
@@ -320,13 +346,16 @@
   onMount(() => {
     const releaseStatus = statusStore.retain();
     refreshNotifyState();
-    void refreshStatus();
     window.addEventListener(BROWSER_NOTIFY_STATE_EVENT, refreshNotifyState);
     window.addEventListener('focus', refreshNotifyState);
     window.addEventListener('storage', refreshNotifyState);
     document.addEventListener('visibilitychange', refreshNotifyState);
     return () => {
       disposed = true;
+      if (releaseDetailRetain) {
+        releaseDetailRetain();
+        releaseDetailRetain = null;
+      }
       releaseStatus();
       if (flashTimer) clearTimeout(flashTimer);
       window.removeEventListener(BROWSER_NOTIFY_STATE_EVENT, refreshNotifyState);
@@ -337,10 +366,10 @@
   });
 
   $effect(() => {
-    const next = statusStore.current;
+    const next = statusStore.summary;
     if (!next || disposed) return;
     refreshNotifyState();
-    applyStatus(next);
+    applyStatus(next.mailboxes || []);
   });
 </script>
 
@@ -377,16 +406,16 @@
       class="relative flex min-w-0 items-center gap-1.5 rounded outline-none focus-visible:ring-2 focus-visible:ring-primary/40 sm:gap-2.5"
       role="group"
       aria-live="polite"
-      aria-describedby={archiveDetailsOpen && displayArchives.length > 0 ? 'status-dock-archive-details' : undefined}
+      aria-describedby={archiveDetailsOpen && detailArchives.length > 0 ? 'status-dock-archive-details' : undefined}
       tabindex="0"
-      onmouseenter={() => (archiveDetailsOpen = true)}
-      onmouseleave={() => (archiveDetailsOpen = false)}
-      onfocusin={() => (archiveDetailsOpen = true)}
+      onmouseenter={() => setArchiveDetails(true)}
+      onmouseleave={() => setArchiveDetails(false)}
+      onfocusin={() => setArchiveDetails(true)}
       onfocusout={(event) => {
-        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) archiveDetailsOpen = false;
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setArchiveDetails(false);
       }}
       onkeydown={(event) => {
-        if (event.key === 'Escape') archiveDetailsOpen = false;
+        if (event.key === 'Escape') setArchiveDetails(false);
       }}
     >
       <span class="flex shrink-0 items-center text-muted-foreground" aria-hidden="true">
@@ -450,7 +479,7 @@
           onclick={() => {
             flashDone = false;
             recentArchiveIds = [];
-            archiveDetailsOpen = false;
+            setArchiveDetails(false);
             if (flashTimer) clearTimeout(flashTimer);
             flashTimer = null;
           }}
@@ -458,7 +487,7 @@
           <X class="size-3.5" aria-hidden="true" />
         </button>
       {/if}
-      {#if archiveDetailsOpen && displayArchives.length > 0}
+      {#if archiveDetailsOpen && detailArchives.length > 0}
         <div
           id="status-dock-archive-details"
           class="fixed inset-x-2 bottom-8 z-50 pb-2 sm:absolute sm:inset-x-auto sm:bottom-full sm:right-0 sm:w-[28rem]"
@@ -470,7 +499,7 @@
               <p class="mb-2 text-xs text-destructive" role="alert">{t('statusDock.failed')}</p>
             {/if}
             <ul class="space-y-2">
-              {#each displayArchives as mailbox (mailbox.id)}
+              {#each detailArchives as mailbox (mailbox.id)}
                 {@const a = mailbox.archive}
                 {#if a}
                   <li class="rounded-md border border-border/70 bg-muted/25 px-2.5 py-2 text-xs">

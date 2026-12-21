@@ -267,6 +267,29 @@ function settingsValue(mailboxId, key) {
   return resolvedMap(mailboxId || undefined).snapshot.items[key]?.value;
 }
 
+function readerSettings(mailboxId) {
+  const { items } = resolvedMap(mailboxId).snapshot;
+  const get = (key, fallback) => items[key]?.value ?? fallback;
+  return {
+    showUnsub: get('reader.showUnsubscribe', true), showCode: get('reader.showCodeCopy', true),
+    showSender: get('reader.showSenderActions', true), oneClick: get('reader.oneClickUnsubscribe', true),
+    codeDetect: get('reader.codeDetection', true), markReadPolicy: get('reading.markReadPolicy', 'delay'),
+    markReadDelay: get('reading.markReadDelaySeconds', 2), askExternal: get('privacy.askBeforeExternalLinks', false),
+    warnLinks: get('privacy.warnSuspiciousLinks', true), receiptPolicy: get('privacy.receiptPolicy', 'never'),
+    dateFormat: get('appearance.dateFormat', 'yyyy-MM-dd HH:mm'), relativeDates: get('appearance.relativeDates', true),
+    timeZone: get('appearance.timeZone', '')
+  };
+}
+
+const liveClients = new Set();
+function emitLive(event) {
+  for (const res of liveClients) res.write(`data: ${JSON.stringify(event)}\n\n`);
+}
+
+function editableDrafts(mailboxId) {
+  return [...state.drafts.values()].filter((d) => d.status === 'draft' && (!mailboxId || d.mailboxId === mailboxId));
+}
+
 // ---------------------------------------------------------------- helpers
 function send(res, status, data, headers = {}) {
   if (res.writableEnded) return;
@@ -460,6 +483,7 @@ function buildDetail(id) {
   const visibleUnsub = opts => opts.length > 0 && m.folder === 'inbox';
   return {
     message: { ...clone(msgRow(m)), cached: true },
+    readerSettings: readerSettings(m.mailboxId),
     viewer: {
       selectedMode: m.id === 'msg-4' ? 'sanitized' : 'sanitized',
       modes: html ? ['html', 'simplified', 'text'] : ['simplified', 'text'],
@@ -644,6 +668,13 @@ async function handleApi(req, res, url) {
   if (p === '/api/recovery/apply') return send(res, 200, { ok: true });
 
   // Setup state data only for authenticated/mock
+  if (p === '/api/events' && method === 'GET') {
+    res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store' });
+    res.write(': connected\n\n');
+    liveClients.add(res);
+    res.on('close', () => liveClients.delete(res));
+    return;
+  }
   if (p === '/api/connections') {
     if (method === 'GET') return send(res, 200, { providers: clone(providerState), mailboxes: state.mailboxes.map(publicMailbox) });
     return send(res, 200, { ok: true });
@@ -765,7 +796,12 @@ async function handleApi(req, res, url) {
       return send(res, 200, { ok: true });
     }
     if (action === 'clear-cache') { return send(res, 200, { cleared: 14, ok: true }); }
-    if (action === 'refresh') { mb.lastSuccessAt = iso(); return send(res, 200, { started: true }); }
+    if (action === 'refresh') {
+      mb.lastSuccessAt = iso();
+      mb.initialSync = false;
+      emitLive({ kind: 'mailbox-changed', mailboxId: id, reason: 'sync-finished' });
+      return send(res, 200, { started: true });
+    }
     if (action === 'sync') return send(res, 200, { mailboxId: id, states: [{ folderId: `${id}-inbox`, status: 'idle', lastSyncAt: mb.lastSuccessAt }], paused: mb.state === 'paused', possibleGap: Boolean(mb.possibleGap) });
   }
   const olderMatch = /^\/api\/mailboxes\/([^/]+)\/folders\/([^/]+)\/older$/.exec(p);
@@ -785,7 +821,7 @@ async function handleApi(req, res, url) {
     const folderId = q.get('folderId') || '';
     const folderRole = q.get('folderRole') || 'inbox';
     const filter = q.get('filter') || 'all';
-    const limit = Math.max(1, Math.min(200, Number(q.get('limit') || 50)));
+    const limit = Math.max(1, Math.min(500, Number(q.get('limit') || settingsValue(mailboxId, 'appearance.pageSize') || 50)));
     let rows = state.messages.slice();
     if (folderId) rows = rows.filter((m) => (m.folderIds || []).includes(folderId) || `${m.mailboxId}-${m.folder}` === folderId);
     else if (mailboxId) rows = rows.filter((m) => m.mailboxId === mailboxId && m.folder === folderRole);
@@ -795,11 +831,12 @@ async function handleApi(req, res, url) {
     rows.sort((a, b) => (b.receivedAt || '').localeCompare(a.receivedAt || ''));
     const beforeTime = q.get('beforeTime');
     const beforeId = q.get('beforeId');
-    if (beforeTime && beforeId) {
+    const threaded = q.get('threaded') === '1' || q.get('threaded') === 'true';
+    if (!threaded && beforeTime && beforeId) {
       const idx = rows.findIndex((m) => m.id === beforeId);
       rows = idx >= 0 ? rows.slice(idx + 1) : rows.filter((m) => m.receivedAt < beforeTime);
     }
-    if (q.get('threaded') === '1' || q.get('threaded') === 'true') {
+    if (threaded) {
       const groups = new Map();
       for (const m of rows) {
         const key = `${m.mailboxId}\u0000${m.threadKey || `p:${m.threadId || m.id}`}`;
@@ -821,13 +858,15 @@ async function handleApi(req, res, url) {
           messages: sorted.map(msgRow),
           _latest: latest
         };
-      });
+      }).filter(({ _latest }) => !beforeTime || !beforeId || _latest.receivedAt < beforeTime ||
+        (_latest.receivedAt === beforeTime && _latest.id < beforeId));
       const pageThreads = allThreads.slice(0, limit).map(({ _latest, ...thread }) => thread);
       const lastThread = allThreads[Math.min(limit, allThreads.length) - 1];
       return send(res, 200, {
         messages: [],
         threads: pageThreads,
-        nextCursor: allThreads.length > limit && lastThread
+        exhausted: q.get('fallback') === 'true' && allThreads.length <= limit,
+        nextCursor: lastThread
           ? { beforeTime: lastThread._latest.receivedAt, beforeId: lastThread._latest.id }
           : undefined,
         source: 'cache'
@@ -895,15 +934,18 @@ async function handleApi(req, res, url) {
   }
 
   // Drafts
+  if (p === '/api/drafts/count' && method === 'GET') {
+    return send(res, 200, { count: editableDrafts(q.get('mailboxId')).length });
+  }
   if (p === '/api/drafts' && method === 'GET') {
     const mailboxId = q.get('mailboxId') || '';
-    const drafts = [...state.drafts.values()].filter((d) => !mailboxId || d.mailboxId === mailboxId).map(publicDraft);
+    const drafts = editableDrafts(mailboxId).map(publicDraft);
     return send(res, 200, { drafts });
   }
   if (p === '/api/drafts' && method === 'POST') {
     const mailboxId = jsonBody.mailboxId || state.mailboxes[0]?.id || 'mb-personal';
     if (!mailboxKnown(mailboxId)) return sendError(res, 422, 'validation_failed', 'Mailbox does not exist', { errors: [{ field: 'mailboxId', message: 'mailbox does not exist' }] });
-    const mode = jsonBody.mode === 'plain' ? 'plain' : 'rich';
+    const mode = (jsonBody.mode || settingsValue(mailboxId, 'compose.mode')) === 'plain' ? 'plain' : 'rich';
     const sig = jsonBody.unsubscribeDraft
       ? { bodyHtml: jsonBody.bodyHtml || '', bodyText: jsonBody.bodyText || '', inlineUploadIds: jsonBody.inlineUploadIds || [], signatureAuto: Boolean(jsonBody.signatureAuto) }
       : applyMockSignature(mailboxId, mode, jsonBody.bodyHtml || '', jsonBody.bodyText || '');
@@ -919,7 +961,8 @@ async function handleApi(req, res, url) {
       createdAt: iso(), updatedAt: iso()
     };
     state.drafts.set(d.id, d);
-    return send(res, 201, publicDraft(d));
+    const { html = '', text = '' } = settingsValue(mailboxId, 'compose.signature') || {};
+    return send(res, 201, { ...publicDraft(d), uploads: uploadsForDraft(d.id), signature: { html, text } });
   }
   let dMatch = /^\/api\/drafts\/([^/]+)$/.exec(p);
   if (dMatch) {
@@ -999,7 +1042,7 @@ async function handleApi(req, res, url) {
       };
       state.sendAttempts.set(attempt.id, attempt);
       state.attemptsByKey.set(key, attempt);
-      if (status === 'accepted' || status === 'partial') { d.status = 'sent'; d.version += 1; }
+      if (status === 'accepted') d.status = 'sent';
       return send(res, 200, { attempt: clone(attempt) });
     }
   }
@@ -1459,14 +1502,12 @@ async function handleApi(req, res, url) {
   }
   if (p === '/api/notifications/events') return send(res, 200, { events: [] });
 
-  if (p === '/api/status' && method === 'GET') {
-    return send(res, 200, {
-      version: '0.1.0-mock', startedAt: iso(-86400000),
-      setupComplete: true,
-      database: { engine: 'sqlite', healthy: true, message: 'SQLite WAL mode, 2.1 MB' },
-      workersPaused,
+  if ((p === '/api/status' || p === '/api/status/summary') && method === 'GET') {
+    const summary = {
+      workersPaused, pendingListener: pendingListener || undefined,
       mailboxes: state.mailboxes.map((m) => ({
         id: m.id, name: m.name, email: m.email, provider: m.provider, state: m.state,
+        initialSync: m.initialSync, lastAttemptAt: m.lastAttemptAt,
         lastSuccessAt: m.lastSuccessAt, nextRunAt: m.nextRunAt, lastError: m.lastError,
         possibleGap: Boolean(m.possibleGap), gapNote: m.gapNote,
         headerIndex: {
@@ -1475,7 +1516,14 @@ async function handleApi(req, res, url) {
           foldersDone: m.provider === 'gmail' ? 1 : 4,
           messagesIndexed: state.messages.filter((msg) => msg.mailboxId === m.id).length
         }
-      })),
+      }))
+    };
+    if (p === '/api/status/summary') return send(res, 200, { ...summary, editableDraftCount: editableDrafts().length });
+    return send(res, 200, {
+      ...summary,
+      version: '0.1.0-mock', startedAt: iso(-86400000),
+      setupComplete: true,
+      database: { engine: 'sqlite', healthy: true, message: 'SQLite WAL mode, 2.1 MB' },
       syncStates: [],
       cache: {
         messages: state.messages.length, messageBytes: state.messages.length * 18240, drafts: state.drafts.size,
@@ -1485,7 +1533,6 @@ async function handleApi(req, res, url) {
         unresolvedAttempts: [...state.sendAttempts.values()].filter((a) => a.status === 'unknown' || a.status === 'pending').length
       },
       notifications: { pendingJobs: state.jobs.filter((j) => j.status === 'pending').length, failedJobs: state.jobs.filter((j) => j.status === 'failed').length },
-      pendingListener: pendingListener || undefined,
       listenerDeadline: listenerDeadline || undefined
     });
   }
@@ -1639,6 +1686,13 @@ const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url || '/', `http://${req.headers.host || `${HOST}:${PORT}`}`);
     // mock control
+    if (url.pathname === '/__mock/event' && req.method === 'POST') {
+      const event = await readBody(req);
+      if (event?.kind === 'disconnect') {
+        for (const stream of liveClients) stream.end();
+      } else emitLive(event);
+      return send(res, 200, { clients: liveClients.size });
+    }
     if (url.pathname === '/__mock/state') return send(res, 200, { mode, sessionAuth, setupComplete, workersPaused, drafts: state.drafts.size, messages: state.messages.length });
     if (url.pathname === '/__mock/reset' && req.method === 'POST') {
       state = initialState(); globalOverrides = {}; mailboxOverrides = {}; workersPaused = false; pendingListener = null; listenerDeadline = '';

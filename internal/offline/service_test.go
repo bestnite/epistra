@@ -2,6 +2,7 @@ package offline
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"path/filepath"
 	"sync"
@@ -814,5 +815,73 @@ func TestRunDrainsMultipleJobBatchesWithoutWaitingForTick(t *testing.T) {
 	case <-runDone:
 	case <-time.After(3 * time.Second):
 		t.Fatal("Run did not stop after context cancellation")
+	}
+}
+
+func TestProgressSummaryOmitsArchiveDetails(t *testing.T) {
+	ctx := context.Background()
+	st := openOfflineStore(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	mb := &domain.Mailbox{
+		ID: "mb1", Name: "Test", Email: "owner@example.com", Provider: domain.ProviderIMAP,
+		State: domain.MailboxActive, CreatedAt: now,
+	}
+	if err := st.Mailboxes().CreateMailbox(ctx, mb); err != nil {
+		t.Fatalf("CreateMailbox: %v", err)
+	}
+	cq, ok := st.(domain.ContentQueueStore)
+	if !ok {
+		t.Fatal("store does not expose content jobs")
+	}
+	for _, job := range []*domain.ContentJob{
+		{ID: "j-done", MailboxID: "mb1", MessageID: "m1", ProviderID: "p1", FolderID: "INBOX", Source: domain.ContentSourceArchive, State: domain.ContentJobDone, Bytes: 120},
+		{ID: "j-failed", MailboxID: "mb1", MessageID: "m2", ProviderID: "p2", FolderID: "Archive", Source: domain.ContentSourceArchive, State: domain.ContentJobFailed, LastError: "provider_timeout"},
+		{ID: "j-pending", MailboxID: "mb1", MessageID: "m3", ProviderID: "p3", FolderID: "INBOX", Source: domain.ContentSourceArchive, State: domain.ContentJobPending},
+		{ID: "j-arrival", MailboxID: "mb1", MessageID: "m4", ProviderID: "p4", Source: domain.ContentSourceArrival, State: domain.ContentJobDone, Bytes: 999},
+	} {
+		inserted, err := cq.ContentJobs().EnqueueContentJob(ctx, job)
+		if err != nil || !inserted {
+			t.Fatalf("EnqueueContentJob(%s) inserted=%v err=%v", job.ID, inserted, err)
+		}
+	}
+	state := domain.ArchiveState{
+		Status: domain.ArchiveRunning, EnumerationDone: true, LastError: "partial failure",
+		Since: now.Add(-time.Hour), StartedAt: now.Add(-2 * time.Hour), UpdatedAt: now,
+	}
+	raw, err := json.Marshal(state)
+	if err != nil {
+		t.Fatalf("marshal archive state: %v", err)
+	}
+	if err := st.Meta().Set(ctx, "offline.archive.state.mb1", string(raw)); err != nil {
+		t.Fatalf("set archive state: %v", err)
+	}
+	svc := New(Options{Store: st, Now: func() time.Time { return now }})
+
+	summary, err := svc.ProgressSummary(ctx, "mb1")
+	if err != nil {
+		t.Fatalf("ProgressSummary: %v", err)
+	}
+	if summary == nil || summary.Status != domain.ArchiveRunning || !summary.EnumerationDone ||
+		summary.Total != 3 || summary.Processed != 1 || summary.Failed != 1 ||
+		summary.Pending != 1 || summary.Bytes != 120 || summary.LastError != "partial failure" {
+		t.Fatalf("summary = %+v", summary)
+	}
+	if summary.Since == nil || !summary.Since.Equal(state.Since) {
+		t.Fatalf("summary since = %v, want %v", summary.Since, state.Since)
+	}
+	if len(summary.Folders) != 0 || len(summary.Failures) != 0 {
+		t.Fatalf("summary leaked archive details: %+v", summary)
+	}
+
+	full, err := svc.Progress(ctx, "mb1")
+	if err != nil {
+		t.Fatalf("Progress: %v", err)
+	}
+	if len(full.Folders) == 0 || len(full.Failures) != 1 {
+		t.Fatalf("full progress lost archive details: %+v", full)
+	}
+	missing, err := svc.ProgressSummary(ctx, "missing")
+	if err != nil || missing != nil {
+		t.Fatalf("missing ProgressSummary = %+v, err=%v", missing, err)
 	}
 }

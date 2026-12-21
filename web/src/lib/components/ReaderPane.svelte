@@ -4,8 +4,22 @@
   import {
     api, ApiError,
     type Folder, type MessageDetail, type ProviderSearchGroup, type UnsubscribeAttempt,
-    type UnsubscribeOption, type RulePreview, type Rule, type ReceiptResult, type MessageViewer
+    type UnsubscribeOption, type RulePreview, type Rule, type ReceiptResult, type MessageViewer,
+    type ReaderSettings as Effective
   } from '$lib/api';
+  import {
+    DEFAULT_READER_SETTINGS,
+    readDetail,
+    getCachedDetail,
+    putCachedDetail,
+    invalidateCachedMessage,
+    readerCacheGeneration,
+    isReaderCacheGenerationValid,
+    fetchReaderSettings,
+    readerSettingsFromDetail,
+    isCacheableDetail
+  } from '$lib/reader-cache';
+  import { resources, type ResourceEvent } from '$lib/resources.svelte';
   import { t, localizeError, hasKey, currentLocale, enumLabel } from '$lib/i18n/index.svelte';
   import { app } from '$lib/state.svelte';
   import { router } from '$lib/router.svelte';
@@ -38,6 +52,7 @@
     showBack = false,
     onback,
     onchanged,
+    onoptimistic,
     onclose,
     searchScopeMailboxId
   }: {
@@ -45,43 +60,14 @@
     showBack?: boolean;
     onback?: () => void;
     onchanged?: (ev: { id: string; op: string; folderId?: string }) => void;
+    onoptimistic?: (id: string, op: string) => { commit(): void; rollback(): void } | null;
     onclose?: () => void;
     searchScopeMailboxId?: string;
   } = $props();
 
   type Mode = 'html' | 'simplified' | 'text';
 
-  interface Effective {
-    showUnsub: boolean;
-    showCode: boolean;
-    showSender: boolean;
-    oneClick: boolean;
-    codeDetect: boolean;
-    markReadPolicy: string;
-    markReadDelay: number;
-    askExternal: boolean;
-    warnLinks: boolean;
-    receiptPolicy: string;
-    dateFormat: string;
-    relativeDates: boolean;
-    timeZone: string;
-  }
-
-  const defaultEffective: Effective = {
-    showUnsub: true,
-    showCode: true,
-    showSender: true,
-    oneClick: true,
-    codeDetect: true,
-    markReadPolicy: 'delay',
-    markReadDelay: 2,
-    askExternal: false,
-    warnLinks: true,
-    receiptPolicy: 'never',
-    dateFormat: 'yyyy-MM-dd HH:mm',
-    relativeDates: true,
-    timeZone: ''
-  };
+  const defaultEffective: Effective = { ...DEFAULT_READER_SETTINGS };
 
   const propsUid = $props.id();
   const remoteNoticeRegionId = `${propsUid}-remote-notice`;
@@ -350,6 +336,7 @@
 
   function normalizeDetail(d: MessageDetail): MessageDetail {
     return {
+      ...d,
       message: {
         ...d.message,
         folderIds: d.message.folderIds || [],
@@ -360,47 +347,125 @@
     };
   }
 
-  function settingsValue(resp: Awaited<ReturnType<typeof api.settings.get>>, key: string, fallback: unknown): unknown {
-    const item = resp?.snapshot?.items?.[key];
-    if (item && item.value !== undefined) return item.value;
-    const def = resp?.definitions?.find((x) => x.key === key);
-    if (def && def.value !== undefined) return def.value;
-    return fallback;
-  }
-
-  async function loadEffective(mailboxId: string): Promise<Effective> {
-    try {
-      const resp = await api.settings.get(mailboxId);
-      const b = (k: string, d: boolean) => Boolean(settingsValue(resp, k, d));
-      const s = (k: string, d: string) => String(settingsValue(resp, k, d) ?? d);
-      const n = (k: string, d: number) => {
-        const v = Number(settingsValue(resp, k, d));
-        return Number.isFinite(v) ? v : d;
-      };
-      return {
-        showUnsub: b('reader.showUnsubscribe', true),
-        showCode: b('reader.showCodeCopy', true),
-        showSender: b('reader.showSenderActions', true),
-        oneClick: b('reader.oneClickUnsubscribe', true),
-        codeDetect: b('reader.codeDetection', true),
-        markReadPolicy: s('reading.markReadPolicy', 'delay'),
-        markReadDelay: n('reading.markReadDelaySeconds', 2),
-        askExternal: b('privacy.askBeforeExternalLinks', false),
-        warnLinks: b('privacy.warnSuspiciousLinks', true),
-        receiptPolicy: s('privacy.receiptPolicy', 'never'),
-        dateFormat: s('appearance.dateFormat', 'yyyy-MM-dd HH:mm'),
-        relativeDates: b('appearance.relativeDates', true),
-        timeZone: s('appearance.timeZone', '')
-      };
-    } catch {
-      return { ...defaultEffective };
-    }
-  }
-
   function clearMarkTimer() {
     if (markTimer) {
       clearTimeout(markTimer);
       markTimer = null;
+    }
+  }
+
+  // ---------------- Reader cache and temporary grants ----------------
+  interface GrantState {
+    epoch: number;
+    pending: number;
+    maybe: boolean;
+    revokeRequested: boolean;
+    revoking: Promise<void> | null;
+  }
+
+  const grantStates = new Map<string, GrantState>();
+  let destroyed = false;
+  let calibrateTimer: ReturnType<typeof setTimeout> | null = null;
+  let activeRefresh: Promise<void> | null = null;
+  let activeRefreshId: string | null = null;
+  let activeRefreshMarker: symbol | null = null;
+  let reloadWhenVisible = false;
+
+  function isActiveMessage(id: string): boolean {
+    return !destroyed && activeId === id;
+  }
+
+  function getGrantState(id: string): GrantState {
+    let state = grantStates.get(id);
+    if (!state) {
+      state = { epoch: resources.epoch, pending: 0, maybe: false, revokeRequested: false, revoking: null };
+      grantStates.set(id, state);
+    }
+    return state;
+  }
+
+  function noteTemporaryGrantFromDetail(d: MessageDetail | null): void {
+    if (!d) return;
+    const remote = d.viewer.remote;
+    const granted = d.temporaryGrant === true
+      || remote.sites.some((site) => site.oneTimeGranted)
+      || remote.images.some((image) => (image.reason || '').toLowerCase().includes('one_time'));
+    if (granted) getGrantState(d.message.id).maybe = true;
+  }
+
+  function hasRemoteGrantActivity(id: string): boolean {
+    const state = grantStates.get(id);
+    return Boolean(state && (state.pending > 0 || state.maybe));
+  }
+
+  function beginGrantAttempt(id: string): void {
+    const state = getGrantState(id);
+    state.pending += 1;
+    state.maybe = true;
+    state.revokeRequested = false;
+    invalidateCachedMessage(id);
+  }
+
+  function endGrantAttempt(id: string): void {
+    const state = grantStates.get(id);
+    if (!state) return;
+    state.pending = Math.max(0, state.pending - 1);
+    if (state.pending === 0 && state.revokeRequested) void runRevoke(id, state);
+  }
+
+  function runRevoke(id: string, state: GrantState): Promise<void> {
+    if (state.revoking) return state.revoking;
+    state.revokeRequested = false;
+    const task = (async () => {
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        if (state.epoch !== resources.epoch) return;
+        try {
+          await api.messages.remoteRevoke(id);
+          if (state.epoch !== resources.epoch) return;
+          state.maybe = false;
+          state.revokeRequested = false;
+          invalidateCachedMessage(id);
+          if (isActiveMessage(id) && detail?.message.id === id) {
+            // The active view may still show the granted viewer; reload it
+            // after the revoke promise settles.
+            setTimeout(() => {
+              if (isActiveMessage(id) && detail?.message.id === id) void refreshActiveDetail(false);
+            }, 0);
+          }
+          return;
+        } catch {
+          if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 350 * (attempt + 1)));
+        }
+      }
+    })().finally(() => {
+      state.revoking = null;
+    });
+    state.revoking = task;
+    return task;
+  }
+
+  function requestRevoke(id: string | null): void {
+    if (!id) return;
+    const state = grantStates.get(id);
+    if (!state || (!state.maybe && state.pending === 0)) return;
+    state.revokeRequested = true;
+    if (state.pending > 0) return;
+    void runRevoke(id, state);
+  }
+
+  function isCurrentGrantView(id: string, session: number): boolean {
+    return session === resources.epoch && isActiveMessage(id);
+  }
+
+  async function waitForRevoke(id: string): Promise<void> {
+    const state = grantStates.get(id);
+    if (state?.revoking) await state.revoking;
+  }
+
+  function clearCalibrateTimer(): void {
+    if (calibrateTimer) {
+      clearTimeout(calibrateTimer);
+      calibrateTimer = null;
     }
   }
 
@@ -413,16 +478,18 @@
     frameBlobUrls = [];
   }
 
-  async function loadDetail(id: string) {
-    const token = ++seq;
-    clearMarkTimer();
-    detail = null;
+  function hasPendingDetailMutation(): boolean {
+    return actionBusy === 'read' || actionBusy === 'unread' || actionBusy === 'flag'
+      || actionBusy === 'unflag' || Boolean(receiptBusy);
+  }
+
+  function resetMessageUi(): void {
     loadError = '';
-    loading = true;
     contentMode = 'html';
     remoteNoticeOpen = false;
     hoveredLink = null;
     headersOpen = false;
+    trashConfirm = false;
     moveOpen = false;
     unsubOpen = false;
     relatedOpen = false;
@@ -430,12 +497,61 @@
     receiptOpen = false;
     ruleDlg.open = false;
     linkDialog.open = false;
+  }
+
+  async function loadDetail(id: string): Promise<void> {
+    const token = ++seq;
+    reloadWhenVisible = false;
+    clearMarkTimer();
+    clearCalibrateTimer();
+    resetMessageUi();
+    const cached = getCachedDetail(id);
+    if (cached) {
+      const d = normalizeDetail(cached.detail);
+      detail = d;
+      eff = { ...defaultEffective, ...cached.settings };
+      contentMode = normalizeMode(d.viewer.selectedMode);
+      loading = false;
+      noteTemporaryGrantFromDetail(d);
+      await tick();
+      if (token !== seq) return;
+      if (cached.fresh) scheduleMarkRead();
+      else void refreshActiveDetail(false);
+      return;
+    }
+    detail = null;
+    loading = true;
+    const generation = readerCacheGeneration();
     try {
-      const d = normalizeDetail(await api.messages.get(id));
+      await waitForRevoke(id);
       if (token !== seq) return;
-      const e = await loadEffective(d.message.mailboxId);
+      const raw = await readDetail(id, api.messages.get);
       if (token !== seq) return;
-      eff = e;
+      if (!isReaderCacheGenerationValid(generation)) {
+        if (isActiveMessage(id)) void loadDetail(id);
+        return;
+      }
+      const d = normalizeDetail(raw);
+      let settings = readerSettingsFromDetail(d);
+      let settingsResolved = Boolean(settings);
+      if (!settings) {
+        const loaded = await fetchReaderSettings(d.message.mailboxId);
+        if (token !== seq) return;
+        if (!isReaderCacheGenerationValid(generation)) {
+          if (isActiveMessage(id)) void loadDetail(id);
+          return;
+        }
+        if (loaded) {
+          settings = loaded;
+          settingsResolved = true;
+        } else {
+          settings = { ...defaultEffective };
+        }
+      }
+      noteTemporaryGrantFromDetail(d);
+      if (settingsResolved && isCacheableDetail(d) && !hasRemoteGrantActivity(id)) putCachedDetail(d, settings);
+      else invalidateCachedMessage(id);
+      eff = settings;
       detail = d;
       contentMode = normalizeMode(d.viewer.selectedMode);
       loading = false;
@@ -446,6 +562,154 @@
       if (token !== seq) return;
       loading = false;
       loadError = localizeError(err);
+    }
+  }
+
+  function refreshActiveDetail(showError = false): Promise<void> {
+    const id = activeId;
+    if (!id || !detail || detail.message.id !== id || destroyed) return Promise.resolve();
+    if (activeRefresh && activeRefreshId === id) return activeRefresh;
+    const generation = readerCacheGeneration();
+    const token = seq;
+    const marker = Symbol('reader-refresh');
+    activeRefreshMarker = marker;
+    const task = (async () => {
+      try {
+        await waitForRevoke(id);
+        if (token !== seq || !isActiveMessage(id) || detail?.message.id !== id) return;
+        const raw = await readDetail(id, api.messages.get);
+        if (token !== seq || !isActiveMessage(id) || detail?.message.id !== id) return;
+        if (!isReaderCacheGenerationValid(generation)) {
+          if (isActiveMessage(id)) {
+            activeRefresh = null;
+            activeRefreshId = null;
+            activeRefreshMarker = null;
+            void refreshActiveDetail(showError);
+          }
+          return;
+        }
+        if (hasPendingDetailMutation() || loading) return;
+        const fresh = normalizeDetail(raw);
+        let settings = readerSettingsFromDetail(fresh);
+        let settingsResolved = Boolean(settings);
+        if (!settings) {
+          const loaded = await fetchReaderSettings(fresh.message.mailboxId);
+          if (token !== seq || !isActiveMessage(id) || detail?.message.id !== id) return;
+          if (!isReaderCacheGenerationValid(generation)) return;
+          if (loaded) {
+            settings = loaded;
+            settingsResolved = true;
+          } else {
+            settings = eff;
+          }
+        }
+        if (hasPendingDetailMutation()) return;
+        const keepMode = contentMode;
+        detail = fresh;
+        contentMode = keepMode;
+        eff = settings;
+        noteTemporaryGrantFromDetail(fresh);
+        if (settingsResolved && isCacheableDetail(fresh) && !hasRemoteGrantActivity(id)) putCachedDetail(fresh, settings);
+        else invalidateCachedMessage(id);
+        if (detail.message.unread && !markTimer) scheduleMarkRead();
+      } catch (err) {
+        if (showError && token === seq && isActiveMessage(id)) {
+          app.toast({ title: localizeError(err), variant: 'destructive' });
+        }
+      } finally {
+        if (activeRefreshMarker === marker) {
+          activeRefresh = null;
+          activeRefreshId = null;
+          activeRefreshMarker = null;
+        }
+      }
+    })();
+    activeRefresh = task;
+    activeRefreshId = id;
+    return task;
+  }
+
+  function scheduleCalibrateActive(): void {
+    if (!activeId || !detail) return;
+    clearCalibrateTimer();
+    calibrateTimer = setTimeout(() => {
+      calibrateTimer = null;
+      const id = activeId;
+      if (document.hidden || !id || !detail || detail.message.id !== id || loading || hasPendingDetailMutation()) return;
+      if (hasRemoteGrantActivity(id)) return;
+      void refreshActiveDetail(false);
+    }, 800);
+  }
+
+  function onResourceEvent(event: ResourceEvent): void {
+    if (event.kind === 'resume' && reloadWhenVisible && activeId) {
+      void loadDetail(activeId);
+      return;
+    }
+    if (event.kind === 'reset') {
+      seq += 1;
+      clearMarkTimer();
+      clearCalibrateTimer();
+      activeRefresh = null;
+      activeRefreshId = null;
+      activeRefreshMarker = null;
+      detail = null;
+      loading = false;
+      loadError = '';
+      revokeFrameBlobs();
+      grantStates.clear();
+      reloadWhenVisible = false;
+      return;
+    }
+    if (event.kind === 'purge' || event.kind === 'settings' || event.kind === 'mailboxes') {
+      if (event.mailboxId && detail && detail.message.mailboxId !== event.mailboxId) return;
+      if (event.kind === 'purge' && event.op === 'remove' && detail) {
+        seq++;
+        clearMarkTimer();
+        revokeFrameBlobs();
+        detail = null;
+        loading = false;
+        onclose?.();
+        return;
+      }
+      if (event.kind === 'settings' || document.hidden) {
+        clearMarkTimer();
+        if (activeId && (detail || loading)) {
+          seq++;
+          revokeFrameBlobs();
+          if (document.hidden) {
+            detail = null;
+            reloadWhenVisible = true;
+          } else void loadDetail(activeId);
+        }
+        return;
+      }
+      if (activeId && detail && detail.message.id === activeId) void refreshActiveDetail(false);
+      return;
+    }
+    if (event.kind === 'mail' || event.kind === 'messages') {
+      const ids = Array.isArray(event.ids) ? event.ids : [];
+      if (ids.length) {
+        if (!activeId || !ids.includes(activeId)) return;
+        if (!detail || detail.message.id !== activeId) return;
+        if (event.op === 'read' || event.op === 'unread' || event.op === 'flag' || event.op === 'unflag') {
+          applyLocalFlagOp(activeId, event.op);
+          return;
+        }
+        if (event.kind === 'mail') {
+          if (document.hidden) reloadWhenVisible = true;
+          else void refreshActiveDetail(false);
+        }
+        return;
+      }
+      if (event.op === 'receipt') {
+        if (detail && (!event.mailboxId || detail.message.mailboxId === event.mailboxId)) {
+          if (document.hidden) reloadWhenVisible = true;
+          else void refreshActiveDetail(false);
+        }
+        return;
+      }
+      if (event.mailboxId && detail?.message.mailboxId === event.mailboxId) scheduleCalibrateActive();
     }
   }
 
@@ -467,26 +731,22 @@
   }
 
   async function refreshViewer() {
-    if (!detail) return;
-    const id = detail.message.id;
-    try {
-      const fresh = normalizeDetail(await api.messages.get(id));
-      if (detail && detail.message.id === id) {
-        const keepMode = contentMode;
-        detail = fresh;
-        contentMode = keepMode;
-      }
-    } catch (err) {
-      app.toast({ title: localizeError(err), variant: 'destructive' });
-    }
+    await refreshActiveDetail(true);
   }
 
   function applyGrantResponse(res: unknown) {
     if (!detail) return;
-    const raw = res as Record<string, unknown>;
+    const id = detail.message.id;
+    getGrantState(id).maybe = true;
+    invalidateCachedMessage(id);
+    const raw = (res && typeof res === 'object' ? res : {}) as Record<string, unknown>;
     const maybeViewer = (raw?.viewer ?? (raw && ('html' in raw || 'remote' in raw) ? raw : null)) as MessageViewer | null;
     if (maybeViewer) {
-      detail = { ...detail, viewer: normalizeViewer(maybeViewer) };
+      detail = {
+        ...detail,
+        viewer: normalizeViewer(maybeViewer),
+        temporaryGrant: typeof raw.temporaryGrant === 'boolean' ? raw.temporaryGrant : true
+      };
     } else {
       void refreshViewer();
     }
@@ -498,10 +758,16 @@
     const prev = activeId;
     activeId = id;
     clearMarkTimer();
+    clearCalibrateTimer();
+    activeRefresh = null;
+    activeRefreshId = null;
+    activeRefreshMarker = null;
     revokeFrameBlobs();
-    if (prev) {
-      api.messages.remoteRevoke(prev).catch(() => {});
+    if (id) {
+      const state = grantStates.get(id);
+      if (state && state.pending > 0) state.revokeRequested = false;
     }
+    if (prev) requestRevoke(prev);
     if (id) {
       void loadDetail(id);
     } else {
@@ -512,11 +778,16 @@
     }
   });
 
+  $effect(() => resources.subscribe(onResourceEvent));
+
   onDestroy(() => {
+    destroyed = true;
+    seq += 1;
     clearMarkTimer();
+    clearCalibrateTimer();
     if (hoverTimer) clearTimeout(hoverTimer);
     revokeFrameBlobs();
-    if (activeId) api.messages.remoteRevoke(activeId).catch(() => {});
+    requestRevoke(activeId);
   });
 
   $effect(() => {
@@ -539,37 +810,63 @@
   });
 
   // ---------------- Mutations ----------------
+  type FlagMutationOp = 'read' | 'unread' | 'flag' | 'unflag';
+
+  function applyLocalFlagOp(id: string, op: FlagMutationOp): void {
+    if (!detail || detail.message.id !== id) return;
+    if (op === 'read') detail = { ...detail, message: { ...detail.message, unread: false } };
+    else if (op === 'unread') detail = { ...detail, message: { ...detail.message, unread: true } };
+    else if (op === 'flag') detail = { ...detail, message: { ...detail.message, flagged: true } };
+    else detail = { ...detail, message: { ...detail.message, flagged: false } };
+  }
+
+  function rollbackLocalFlagOp(id: string, op: FlagMutationOp, prevUnread: boolean, prevFlagged: boolean): void {
+    if (!detail || detail.message.id !== id) return;
+    const message = detail.message;
+    if (op === 'read' || op === 'unread') {
+      const applied = op === 'unread';
+      if (message.unread === applied) detail = { ...detail, message: { ...message, unread: prevUnread } };
+      return;
+    }
+    const applied = op === 'flag';
+    if (message.flagged === applied) detail = { ...detail, message: { ...message, flagged: prevFlagged } };
+  }
+
   async function mutateOne(op: 'read' | 'unread' | 'flag' | 'unflag' | 'archive' | 'trash' | 'move' | 'add_label' | 'remove_label', folderId?: string, silent = false) {
     if (!detail || actionBusy) return false;
     const id = detail.message.id;
-    const current = detail;
+    const prevUnread = detail.message.unread;
+    const prevFlagged = detail.message.flagged;
+    const optimisticOp: FlagMutationOp | null =
+      op === 'read' || op === 'unread' || op === 'flag' || op === 'unflag' ? op : null;
     actionBusy = op;
+    const handle = optimisticOp ? onoptimistic?.(id, optimisticOp) : null;
+    if (optimisticOp) applyLocalFlagOp(id, optimisticOp);
     try {
-      const res = await api.messages.mutate({ ids: [id], op, folderId });
+      const res = await api.messages.mutate({ ids: [id], op, folderId }, detail.message.mailboxId);
       const r = res.results?.find((x) => x.id === id) ?? res.results?.[0];
       if (!r || !r.ok) {
+        handle?.rollback();
+        if (optimisticOp) rollbackLocalFlagOp(id, optimisticOp, prevUnread, prevFlagged);
         const reason = r?.error || (r?.unsupported ? t('error.unsupported') : t('error.generic'));
         if (op === 'read' && silent) app.toast({ title: t('reader.markReadFailed', { reason }), variant: 'destructive' });
         else app.toast({ title: t('reader.actionFailed', { reason }), variant: 'destructive' });
         return false;
       }
-      if (detail && detail.message.id === id) {
-        if (op === 'read') detail = { ...current, message: { ...current.message, unread: false } };
-        else if (op === 'unread') detail = { ...current, message: { ...current.message, unread: true } };
-        else if (op === 'flag') detail = { ...current, message: { ...current.message, flagged: true } };
-        else if (op === 'unflag') detail = { ...current, message: { ...current.message, flagged: false } };
-      }
+      handle?.commit();
       onchanged?.({ id, op, folderId });
       if (!silent) {
         if (op === 'read') app.toast({ title: t('reader.markedRead'), duration: 2200 });
         else if (op === 'unread') app.toast({ title: t('reader.markedUnread'), duration: 2200 });
         else if (op === 'archive') app.toast({ title: t('reader.archiveDone'), duration: 2200 });
       }
-      if (op === 'archive' || op === 'trash' || op === 'move') {
+      if (isActiveMessage(id) && (op === 'archive' || op === 'trash' || op === 'move')) {
         onclose?.();
       }
       return true;
     } catch (err) {
+      handle?.rollback();
+      if (optimisticOp) rollbackLocalFlagOp(id, optimisticOp, prevUnread, prevFlagged);
       const reason = localizeError(err);
       app.toast({ title: op === 'read' && silent ? t('reader.markReadFailed', { reason }) : t('reader.actionFailed', { reason }), variant: 'destructive' });
       return false;
@@ -641,13 +938,14 @@
     moveError = '';
     moveFolders = [];
     moveLoading = true;
+    const id = detail.message.id;
     try {
-      const res = await api.mailboxes.folders(detail.message.mailboxId);
-      moveFolders = res.folders || [];
+      const folders = await resources.getFolders(detail.message.mailboxId);
+      if (isActiveMessage(id)) moveFolders = folders;
     } catch (err) {
-      moveError = localizeError(err);
+      if (isActiveMessage(id)) moveError = localizeError(err);
     } finally {
-      moveLoading = false;
+      if (isActiveMessage(id)) moveLoading = false;
     }
   }
 
@@ -670,9 +968,11 @@
       return;
     }
     junkBusy = true;
+    const id = detail.message.id;
     try {
-      const res = await api.mailboxes.folders(detail.message.mailboxId);
-      const junk = (res.folders || []).find((f) => f.role === 'junk');
+      const folders = await resources.getFolders(detail.message.mailboxId);
+      if (!isActiveMessage(id)) return;
+      const junk = folders.find((f) => f.role === 'junk');
       if (!junk) {
         app.toast({ title: t('reader.noDestinationFolders'), variant: 'warning' });
         return;
@@ -792,19 +1092,35 @@
       return;
     }
     const id = detail.message.id;
+    const grantSession = resources.epoch;
     const busyKey = `site:${origin}`;
     if (actionBusy) return;
     actionBusy = busyKey;
+    beginGrantAttempt(id);
+    let res: unknown = null;
+    let failure: unknown = null;
     try {
-      const res = await api.messages.remoteGrant(id, { type: 'origin', origin });
+      res = await api.messages.remoteGrant(id, { type: 'origin', origin });
+    } catch (err) {
+      failure = err;
+    } finally {
+      endGrantAttempt(id);
+      actionBusy = '';
+    }
+    if (failure) {
+      if (isCurrentGrantView(id, grantSession)) app.toast({ title: t('remote.loadFailed', { reason: localizeError(failure) }), variant: 'destructive' });
+      return;
+    }
+    if (isCurrentGrantView(id, grantSession)) {
       if (detail?.message.id === id) {
         applyGrantResponse(res);
         app.toast({ title: t('remote.loaded', { host: origin.replace(/^https?:\/\//, '') }), variant: 'success', duration: 2500 });
+      } else {
+        getGrantState(id).maybe = true;
+        invalidateCachedMessage(id);
       }
-    } catch (err) {
-      app.toast({ title: t('remote.loadFailed', { reason: localizeError(err) }), variant: 'destructive' });
-    } finally {
-      actionBusy = '';
+    } else if (grantSession === resources.epoch) {
+      requestRevoke(id);
     }
   }
 
@@ -817,18 +1133,45 @@
     const origins = [...new Set(detail.viewer.remote.sites.filter((s) => s.eligible && !s.oneTimeGranted).map((s) => s.origin))];
     if (!origins.length) return;
     const id = detail.message.id;
+    const grantSession = resources.epoch;
     actionBusy = 'all-sites';
     let failures = 0;
     let lastErr = '';
     try {
       for (const origin of origins) {
+        if (!isCurrentGrantView(id, grantSession)) break;
+        beginGrantAttempt(id);
+        let res: unknown = null;
+        let failure: unknown = null;
         try {
-          const res = await api.messages.remoteGrant(id, { type: 'origin', origin });
-          if (detail?.message.id === id) applyGrantResponse(res);
+          res = await api.messages.remoteGrant(id, { type: 'origin', origin });
         } catch (err) {
-          failures += 1;
-          lastErr = localizeError(err);
+          failure = err;
+        } finally {
+          endGrantAttempt(id);
         }
+        if (failure) {
+          failures += 1;
+          lastErr = localizeError(failure);
+          continue;
+        }
+        if (isCurrentGrantView(id, grantSession)) {
+          if (detail?.message.id === id) {
+            applyGrantResponse(res);
+          } else {
+            getGrantState(id).maybe = true;
+            invalidateCachedMessage(id);
+          }
+        } else if (grantSession === resources.epoch) {
+          requestRevoke(id);
+          break;
+        } else {
+          break;
+        }
+      }
+      if (!isCurrentGrantView(id, grantSession)) {
+        if (grantSession === resources.epoch) requestRevoke(id);
+        return;
       }
       if (detail?.message.id === id) await refreshViewer();
       if (failures > 0) {
@@ -876,7 +1219,6 @@
       });
       ruleDlg.open = false;
       app.toast({ title: t('remote.ruleSaved'), variant: 'success' });
-      await refreshViewer();
     } catch (err) {
       const reason = err instanceof ApiError ? localizeError(err, 'remote.ruleSaveFailed') : localizeError(err);
       ruleDlg.error = reason;
@@ -1098,7 +1440,7 @@
     try {
       let mailboxes: { mailboxId: string; mailboxName: string }[];
       if (relatedWiden) {
-        const list = await api.mailboxes.list();
+        const list = await resources.getMailboxes();
         mailboxes = list.map((m) => ({ mailboxId: m.id, mailboxName: m.name }));
       } else {
         mailboxes = [{ mailboxId: detail.message.mailboxId, mailboxName: detail.message.mailboxName || '' }];
@@ -1139,12 +1481,14 @@
   }
 
   async function archiveRelated() {
-    const ids = relatedMessages.filter((m) => relatedSelected[m.msg.id]).map((m) => m.msg.id);
+    const selected = relatedMessages.filter((m) => relatedSelected[m.msg.id]);
+    const ids = selected.map((m) => m.msg.id);
+    const scopes = new Set(selected.map((m) => m.msg.mailboxId));
     if (!ids.length || relatedArchiving) return;
     relatedArchiving = true;
     relatedResult = null;
     try {
-      const res = await api.messages.mutate({ ids, op: 'archive' });
+      const res = await api.messages.mutate({ ids, op: 'archive' }, scopes.size === 1 ? selected[0].msg.mailboxId : undefined);
       const results = res.results || [];
       let ok = 0;
       const failed: { id: string; label: string; reason: string }[] = [];
@@ -1309,8 +1653,10 @@
     if (!detail || receiptBusy) return;
     receiptBusy = true;
     receiptError = '';
+    const id = detail.message.id;
     try {
-      const res = await api.receipts.decide(detail.message.id, decision);
+      const res = await api.receipts.decide(id, decision);
+      if (!isActiveMessage(id)) return;
       receiptResult = res;
       if (decision === 'decline') {
         app.toast({ title: t('receipt.declined'), duration: 2400 });
@@ -1325,7 +1671,7 @@
         app.toast({ title: t('receipt.alreadySent'), variant: 'warning' });
       }
     } catch (err) {
-      receiptResult = { status: 'failed', detail: localizeError(err) };
+      if (isActiveMessage(id)) receiptResult = { status: 'failed', detail: localizeError(err) };
     } finally {
       receiptBusy = false;
     }

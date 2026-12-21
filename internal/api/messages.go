@@ -564,8 +564,16 @@ type messageDetailInput struct {
 	Mode    string `query:"mode"`
 }
 
+// messageDetailBody adds Web-only reader preferences and temporary-grant
+// metadata without changing the shared reader.Detail used by MCP.
+type messageDetailBody struct {
+	reader.Detail
+	ReaderSettings *readerSettings `json:"readerSettings,omitempty"`
+	TemporaryGrant bool            `json:"temporaryGrant,omitempty"`
+}
+
 type messageDetailOutput struct {
-	Body *reader.Detail
+	Body messageDetailBody
 }
 
 func (s *Server) handleMessageDetail(ctx context.Context, in *messageDetailInput) (*messageDetailOutput, error) {
@@ -577,9 +585,12 @@ func (s *Server) handleMessageDetail(ctx context.Context, in *messageDetailInput
 	if err != nil {
 		return nil, err
 	}
-	out := &messageDetailOutput{}
-	out.Body = detail
-	return out, nil
+	activeGrant := core.Reader != nil && core.Reader.HasTemporaryGrant(sess.ID, in.ID)
+	return &messageDetailOutput{Body: messageDetailBody{
+		Detail:         *detail,
+		ReaderSettings: loadReaderSettings(ctx, core, detail.Message.MailboxID),
+		TemporaryGrant: hasTemporaryGrant(detail, activeGrant),
+	}}, nil
 }
 
 // messageDetail is the shared sanitized viewer read used by the HTTP handler

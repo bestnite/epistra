@@ -1,4 +1,5 @@
-import { apiFetchBlob, apiRequest, enc, uploadMultipart, type QueryParams } from './client';
+import { apiFetchBlob, apiRequest, enc, uploadMultipart, withQuery, type QueryParams } from './client';
+import { apiHooks, type ResourceChange } from './runtime';
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from '@simplewebauthn/browser';
 import type {
   ConnectionsResponse,
@@ -45,6 +46,7 @@ import type {
   SetupValidateResult,
   SignatureValue,
   StatusResponse,
+  StatusSummary,
   TotpSetupResponse,
   UnsubscribeAttempt,
   UnsubscribeConfirmResult,
@@ -87,6 +89,41 @@ const POST = <T>(path: string, body?: unknown, query?: QueryParams) => apiReques
 const PUT = <T>(path: string, body?: unknown) => apiRequest<T>('PUT', path, { body });
 const PATCH = <T>(path: string, body?: unknown) => apiRequest<T>('PATCH', path, { body });
 const DELETE = <T>(path: string, query?: QueryParams) => apiRequest<T>('DELETE', path, { query });
+
+// Only successful writes invalidate reads. Writes are never coalesced or replayed.
+async function changed<T>(request: Promise<T>, change: ResourceChange | ((data: T) => ResourceChange | void)): Promise<T> {
+  const epoch = apiHooks.sessionEpoch();
+  const result = await request;
+  if (epoch === apiHooks.sessionEpoch()) {
+    const event = typeof change === 'function' ? change(result) : change;
+    if (event) apiHooks.onChange(event);
+  }
+  return result;
+}
+
+function savedSettings(settings: SettingsResponse): ResourceChange {
+  return { kind: 'settings', mailboxId: settings.mailboxId || undefined, settings };
+}
+
+function sent({ attempt }: SendResultResponse): ResourceChange | void {
+  if (attempt?.status === 'accepted') return { kind: 'drafts', draftDelta: -1, op: 'sent' };
+}
+
+const pages = new Map<string, Promise<MessagePage>>();
+export function invalidatePageRequests() {
+  pages.clear();
+}
+
+function messagePage(query: QueryParams) {
+  const key = withQuery('/api/messages', query);
+  const pending = pages.get(key);
+  if (pending) return pending;
+  const request = GET<MessagePage>(key).finally(() => {
+    if (pages.get(key) === request) pages.delete(key);
+  });
+  pages.set(key, request);
+  return request;
+}
 
 export const api = {
   setup: {
@@ -146,14 +183,14 @@ export const api = {
     get: (id: string) => GET<MailboxView>(`/api/mailboxes/${enc(id)}`),
     test: (input: MailboxCreateInput | Record<string, unknown>) => POST<MailboxTestResult>('/api/mailboxes/test', input),
     discover: (email: string) => POST<MailboxDiscovery>('/api/mailboxes/discover', { email }),
-    create: (input: MailboxCreateInput) => POST<MailboxView>('/api/mailboxes', input),
-    patch: (id: string, input: Record<string, unknown>) => PATCH<MailboxView>(`/api/mailboxes/${enc(id)}`, input),
+    create: (input: MailboxCreateInput) => changed(POST<MailboxView>('/api/mailboxes', input), { kind: 'mailboxes' }),
+    patch: (id: string, input: Record<string, unknown>) => changed(PATCH<MailboxView>(`/api/mailboxes/${enc(id)}`, input), { kind: 'mailboxes', mailboxId: id }),
     remove: (id: string, opts?: { force?: boolean; discard?: boolean }) =>
-      DELETE<{ ok?: boolean; unresolvedAttempts?: number; draftCount?: number } & Record<string, unknown>>(`/api/mailboxes/${enc(id)}`, opts),
-    pause: (id: string) => POST<{ ok?: boolean }>(`/api/mailboxes/${enc(id)}/pause`),
-    resume: (id: string) => POST<{ ok?: boolean }>(`/api/mailboxes/${enc(id)}/resume`),
-    reconnect: (id: string) => POST<{ authorizeUrl?: string; ok?: boolean }>(`/api/mailboxes/${enc(id)}/reconnect`),
-    clearCache: (id: string) => POST<{ cleared?: number; ok?: boolean }>(`/api/mailboxes/${enc(id)}/clear-cache`),
+      changed(DELETE<{ ok?: boolean; unresolvedAttempts?: number; draftCount?: number } & Record<string, unknown>>(`/api/mailboxes/${enc(id)}`, opts), { kind: 'purge', mailboxId: id, op: 'remove' }),
+    pause: (id: string) => changed(POST<{ ok?: boolean }>(`/api/mailboxes/${enc(id)}/pause`), { kind: 'mailboxes', mailboxId: id }),
+    resume: (id: string) => changed(POST<{ ok?: boolean }>(`/api/mailboxes/${enc(id)}/resume`), { kind: 'mailboxes', mailboxId: id }),
+    reconnect: (id: string) => changed(POST<{ authorizeUrl?: string; ok?: boolean }>(`/api/mailboxes/${enc(id)}/reconnect`), { kind: 'mailboxes', mailboxId: id }),
+    clearCache: (id: string) => changed(POST<{ cleared?: number; ok?: boolean }>(`/api/mailboxes/${enc(id)}/clear-cache`), { kind: 'purge', mailboxId: id }),
     refresh: (id: string) => POST<{ started: boolean; coalesced?: boolean; skipped?: boolean; reason?: string }>(`/api/mailboxes/${enc(id)}/refresh`),
     archiveStart: (id: string, body: { mode: 'all' } | { mode: 'since'; since: string }) =>
       POST<{ progress?: import('./types').ArchiveProgress | null }>(`/api/mailboxes/${enc(id)}/archive/start`, body),
@@ -188,13 +225,16 @@ export const api = {
       limit?: number;
       fallback?: boolean;
       threaded?: boolean;
-    }) => GET<MessagePage>('/api/messages', query),
+    }) => messagePage(query),
     get: (id: string) => GET<MessageDetail>(`/api/messages/${enc(id)}`),
     mutate: (input: {
       ids: string[];
       op: 'read' | 'unread' | 'flag' | 'unflag' | 'archive' | 'trash' | 'junk' | 'not_junk' | 'move' | 'add_label' | 'remove_label';
       folderId?: string;
-    }) => POST<{ results: import('./types').MutationResult[] }>('/api/messages/mutate', input),
+    }, mailboxId?: string) => changed(POST<{ results: import('./types').MutationResult[] }>('/api/messages/mutate', input), ({ results }) => {
+      const ids = results.filter((r) => r.ok).map((r) => r.id);
+      if (ids.length) return { kind: 'messages', mailboxId, ids, op: input.op };
+    }),
     eml: (id: string) => apiFetchBlob(`/api/messages/${enc(id)}/eml`),
     attachment: (id: string, partId: string) => apiFetchBlob(`/api/messages/${enc(id)}/attachments/${enc(partId)}`),
     remoteImage: (id: string, imageId: string | number) =>
@@ -222,11 +262,11 @@ export const api = {
       value: string;
       decision: 'allow' | 'block';
       confirmBroadDomain?: boolean;
-    }) => PUT<PrivacyExceptionsResponse>('/api/privacy/exceptions', input),
+    }) => changed(PUT<PrivacyExceptionsResponse>('/api/privacy/exceptions', input), { kind: 'settings', mailboxId: input.mailboxId, op: 'privacy' }),
     deleteException: (query: { scope: string; mailboxId?: string; type: string; value: string }) =>
-      DELETE<PrivacyExceptionsResponse>('/api/privacy/exceptions', query),
+      changed(DELETE<PrivacyExceptionsResponse>('/api/privacy/exceptions', query), { kind: 'settings', mailboxId: query.mailboxId, op: 'privacy' }),
     clearExceptions: (input: { scope: 'global' | 'mailbox'; mailboxId?: string; type?: string }) =>
-      POST<PrivacyExceptionsResponse>('/api/privacy/exceptions/clear', input)
+      changed(POST<PrivacyExceptionsResponse>('/api/privacy/exceptions/clear', input), { kind: 'settings', mailboxId: input.mailboxId, op: 'privacy' })
   },
   search: {
     local: (query: {
@@ -276,28 +316,30 @@ export const api = {
   },
   unsubscribe: {
     prepare: (messageId: string, method: 'one_click' | 'https' | 'mailto', uriIndex?: number) =>
-      POST<UnsubscribePrepareResult>(`/api/messages/${enc(messageId)}/unsubscribe/prepare`, uriIndex === undefined ? { method } : { method, uriIndex }),
+      changed(POST<UnsubscribePrepareResult>(`/api/messages/${enc(messageId)}/unsubscribe/prepare`, uriIndex === undefined ? { method } : { method, uriIndex }),
+        (result) => result.kind === 'draft' ? { kind: 'drafts', draftDelta: 1 } : undefined),
     confirm: (actionId: string) => POST<UnsubscribeConfirmResult>(`/api/unsubscribe/${enc(actionId)}/confirm`),
     attempts: (messageId: string) => GET<{ attempts: UnsubscribeAttempt[] }>(`/api/messages/${enc(messageId)}/unsubscribe/attempts`)
   },
   receipts: {
     decide: (messageId: string, decision: 'send' | 'decline') =>
-      POST<ReceiptResult>(`/api/messages/${enc(messageId)}/receipt`, { decision })
+      changed(POST<ReceiptResult>(`/api/messages/${enc(messageId)}/receipt`, { decision }), { kind: 'messages', ids: [messageId], op: 'receipt' })
   },
   drafts: {
     list: (mailboxId?: string) => GET<{ drafts: Draft[] }>('/api/drafts', { mailboxId }),
-    create: (input: DraftCreateInput) => POST<Draft>('/api/drafts', input),
+    count: (mailboxId?: string) => GET<{ count: number }>('/api/drafts/count', { mailboxId }),
+    create: (input: DraftCreateInput) => changed(POST<Draft & { uploads?: Upload[]; signature?: { html: string; text: string } }>('/api/drafts', input), { kind: 'drafts', draftDelta: 1 }),
     createFromMessage: (messageId: string, action: 'reply' | 'reply_all' | 'forward' | 'new', mailboxId?: string, mode?: string) =>
-      POST<Draft>(`/api/messages/${enc(messageId)}/drafts`, { action, mailboxId, mode }),
+      changed(POST<Draft>(`/api/messages/${enc(messageId)}/drafts`, { action, mailboxId, mode }), { kind: 'drafts', draftDelta: 1 }),
     get: (id: string) => GET<{ draft: Draft; uploads: Upload[] }>(`/api/drafts/${enc(id)}`),
     update: (id: string, input: DraftUpdateInput) => PUT<Draft>(`/api/drafts/${enc(id)}`, input),
-    duplicate: (id: string, expectedVersion?: number) => POST<{ draft: Draft }>(`/api/drafts/${enc(id)}/duplicate`, { expectedVersion }),
+    duplicate: (id: string, expectedVersion?: number) => changed(POST<{ draft: Draft }>(`/api/drafts/${enc(id)}/duplicate`, { expectedVersion }), { kind: 'drafts', draftDelta: 1 }),
     move: (id: string, input: { expectedVersion: number; mailboxId: string }) =>
       POST<DraftMoveResult>(`/api/drafts/${enc(id)}/move`, input),
-    remove: (id: string) => DELETE<{ ok: boolean }>(`/api/drafts/${enc(id)}`),
+    remove: (id: string) => changed(DELETE<{ ok: boolean }>(`/api/drafts/${enc(id)}`), { kind: 'drafts', draftDelta: -1 }),
     convertPreview: (id: string, to: 'plain' | 'rich') => POST<ConvertPreview>(`/api/drafts/${enc(id)}/convert-preview`, { to }),
     send: (id: string, expectedVersion: number, idempotencyKey: string) =>
-      POST<SendResultResponse>(`/api/drafts/${enc(id)}/send`, { expectedVersion, idempotencyKey })
+      changed(POST<SendResultResponse>(`/api/drafts/${enc(id)}/send`, { expectedVersion, idempotencyKey }), sent)
   },
   uploads: {
     upload: (
@@ -326,23 +368,24 @@ export const api = {
   attempts: {
     list: (query: { mailboxId?: string; draftId?: string; unresolved?: boolean; limit?: number }) =>
       GET<{ attempts: SendAttempt[] }>('/api/attempts', query),
-    get: (id: string) => GET<{ attempt: SendAttempt }>(`/api/attempts/${enc(id)}`),
+    get: (id: string) => changed(GET<{ attempt: SendAttempt }>(`/api/attempts/${enc(id)}`), ({ attempt }) =>
+      attempt?.status === 'accepted' ? { kind: 'drafts', op: 'sent' } : undefined),
     retry: (id: string, idempotencyKey: string, confirmUnknown = false) =>
-      POST<SendResultResponse>(`/api/attempts/${enc(id)}/retry`, { idempotencyKey, confirmUnknown })
+      changed(POST<SendResultResponse>(`/api/attempts/${enc(id)}/retry`, { idempotencyKey, confirmUnknown }), sent)
   },
   settings: {
     get: (mailboxId?: string) => GET<SettingsResponse>('/api/settings', { mailboxId }),
     put: (input: { scope: 'global' | 'mailbox'; ownerId?: string; mailboxId?: string; values: Record<string, unknown> }) =>
-      PUT<SettingsResponse>('/api/settings', input),
+      changed(PUT<SettingsResponse>('/api/settings', input), savedSettings),
     deleteOverride: (scope: 'global' | 'mailbox', ownerId: string, key: string) =>
-      DELETE<SettingsResponse>(`/api/settings/${enc(scope)}/${enc(ownerId)}/${enc(key)}`),
+      changed(DELETE<SettingsResponse>(`/api/settings/${enc(scope)}/${enc(ownerId)}/${enc(key)}`), savedSettings),
     reset: (input: { scope: 'global' | 'mailbox'; ownerId: string; keys?: string[] }) =>
-      POST<SettingsResponse>('/api/settings/reset', input),
+      changed(POST<SettingsResponse>('/api/settings/reset', input), savedSettings),
     exportData: (includeExceptions: boolean) => GET<Record<string, unknown>>('/api/settings/export', { includeExceptions }),
     importPreview: (document: unknown, options: Record<string, unknown>) =>
       POST<ImportPreview>('/api/settings/import/preview', { document, options }),
     importApply: (document: unknown, options: Record<string, unknown>) =>
-      POST<ImportPreview>('/api/settings/import', { document, options })
+      changed(POST<ImportPreview>('/api/settings/import', { document, options }), { kind: 'settings' })
   },
   notifications: {
     destinations: () => GET<{ destinations: Destination[] }>('/api/notifications/destinations'),
@@ -368,12 +411,13 @@ export const api = {
     events: (query: { mailboxId?: string; limit?: number }) => GET<{ events: unknown[] }>('/api/notifications/events', query)
   },
   status: () => GET<StatusResponse>('/api/status'),
+  statusSummary: () => GET<StatusSummary>('/api/status/summary'),
   maintenance: {
     pauseWorkers: () => POST<{ workersPaused: boolean }>('/api/maintenance/pause-workers'),
     resumeWorkers: () => POST<{ workersPaused: boolean }>('/api/maintenance/resume-workers'),
-    clearCache: (mailboxId?: string) => POST<{ cleared: number }>('/api/maintenance/clear-cache', mailboxId ? { mailboxId } : {}),
-    rebuildCache: (mailboxId?: string) => POST<{ rebuilding: boolean; started?: number; coalesced?: string[] }>('/api/maintenance/rebuild-cache', mailboxId ? { mailboxId } : {}),
-    clearBodyCache: (mailboxId?: string) => POST<{ cleared: number }>('/api/maintenance/clear-body-cache', mailboxId ? { mailboxId } : {})
+    clearCache: (mailboxId?: string) => changed(POST<{ cleared: number }>('/api/maintenance/clear-cache', mailboxId ? { mailboxId } : {}), { kind: 'purge', mailboxId }),
+    rebuildCache: (mailboxId?: string) => changed(POST<{ rebuilding: boolean; started?: number; coalesced?: string[] }>('/api/maintenance/rebuild-cache', mailboxId ? { mailboxId } : {}), { kind: 'purge', mailboxId }),
+    clearBodyCache: (mailboxId?: string) => changed(POST<{ cleared: number }>('/api/maintenance/clear-body-cache', mailboxId ? { mailboxId } : {}), { kind: 'purge', mailboxId, op: 'body' })
   },
   instance: {
     get: () => GET<InstanceResponse>('/api/instance'),

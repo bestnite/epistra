@@ -619,16 +619,7 @@ func (s *Service) Progress(ctx context.Context, mailboxID string) (*domain.Archi
 	if err != nil {
 		return nil, err
 	}
-	progress := &domain.ArchiveProgress{
-		Status: st.Status, EnumerationDone: st.EnumerationDone,
-		Total: counts.Total, Processed: counts.Done, Failed: counts.Failed,
-		Pending: counts.Pending, Bytes: counts.Bytes, LastError: st.LastError,
-		StartedAt: st.StartedAt, UpdatedAt: st.UpdatedAt, FinishedAt: st.FinishedAt,
-	}
-	if !st.Since.IsZero() {
-		since := st.Since
-		progress.Since = &since
-	}
+	progress := archiveProgressBase(st, counts)
 	if folders, ferr := cq.ArchiveFolderCounts(ctx, mailboxID, domain.ContentSourceArchive); ferr == nil {
 		names := map[string]string{}
 		if list, lerr := s.opts.Store.Folders().ListFolders(ctx, mailboxID); lerr == nil {
@@ -652,6 +643,38 @@ func (s *Service) Progress(ctx context.Context, mailboxID string) (*domain.Archi
 		}
 	}
 	return progress, nil
+}
+
+// ProgressSummary returns the aggregate archive status and counters without
+// folder or failed-job details. Status polling uses this lighter snapshot.
+func (s *Service) ProgressSummary(ctx context.Context, mailboxID string) (*domain.ArchiveProgress, error) {
+	st, err := s.loadState(ctx, mailboxID)
+	if err != nil || st == nil {
+		return nil, err
+	}
+	cq := s.queue(s.opts.Store)
+	if cq == nil {
+		return nil, nil
+	}
+	counts, err := cq.CountContentJobs(ctx, mailboxID, domain.ContentSourceArchive)
+	if err != nil {
+		return nil, err
+	}
+	return archiveProgressBase(st, counts), nil
+}
+
+func archiveProgressBase(st *domain.ArchiveState, counts domain.ContentJobCounts) *domain.ArchiveProgress {
+	progress := &domain.ArchiveProgress{
+		Status: st.Status, EnumerationDone: st.EnumerationDone,
+		Total: counts.Total, Processed: counts.Done, Failed: counts.Failed,
+		Pending: counts.Pending, Bytes: counts.Bytes, LastError: st.LastError,
+		StartedAt: st.StartedAt, UpdatedAt: st.UpdatedAt, FinishedAt: st.FinishedAt,
+	}
+	if !st.Since.IsZero() {
+		since := st.Since
+		progress.Since = &since
+	}
+	return progress
 }
 
 // Start begins or retries the history download for one active mailbox.

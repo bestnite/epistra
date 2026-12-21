@@ -716,6 +716,9 @@ opaque notification token and redirect to a validated local SPA route
 
 ### 6.4 Drafts, uploads, sends
 
+- `GET /api/drafts/count?mailboxId=` → `{count}`. The optional mailbox filter scopes the SQL count of editable (`draft`) rows; no bodies or uploads are read.
+- `POST /api/drafts` keeps its flat response and may also include `uploads` and `signature:{html,text}`. These fields let the composer initialize a newly created draft without reading it back or checking send history. Opening an existing draft still checks previous attempts.
+
 - `GET /api/drafts?mailboxId=` → `{drafts:[Draft + referencedUploads?]}` (exclude status `sent`/`discarded`; default draft list = editable drafts).
 - `POST /api/drafts` `{mailboxId, mode?, to?, cc?, bcc?, fromName?, fromEmail?, subject?, replyTo?, priority?:"normal"|"high"|"low"|"", requestReceipt?:bool, inReplyTo?, references?, bodyHtml?, bodyText?, quoteHtml?, quoteText?, inlineUploadIds?, attachmentIds?, signatureAuto?, unsubscribeDraft?}` → Draft (version 1). `mailboxId` selects the sending account; `fromName`/`fromEmail` independently override the From identity (empty fields inherit the mailbox default). Validates mailbox, addresses, uploads ownership/references; in plain mode html is ignored/rejected. The sending mailbox's effective signature is inserted server-side exactly once as the last body section (`signatureAuto:true`), sharing the same insertion and inline-image snapshot logic as prefilled drafts; unsubscribe drafts are never signed.
 - `POST /api/messages/{id}/drafts` `{action:"reply"|"reply_all"|"forward"|"new", mailboxId?, mode?}` → Draft prefilled by server: Reply-To respected for reply; reply-all removes duplicates and all known own addresses (every connected mailbox email); references preserved; forward includes original attachments as draft uploads and shows them in composer; rich mode imports supported formatting/links/lists/tables and only safe embedded images (copied to draft uploads), remote/missing images replaced by alt text, fallback to readable quoted text if import unsafe; plain mode prefixes `> `; signature inserted once before quoted content with `signatureAuto:true`; unsubscribe drafts never get signatures. `new` uses mailboxId or configured default; ambiguous/missing → 422 requiring selection.
@@ -753,6 +756,7 @@ opaque notification token and redirect to a validated local SPA route
 - `POST /api/notifications/rules/preview` `{rule?: RuleInput, event:{mailboxId, from?, listId?, subject?, receivedAt?, unread?}, destinationIds?}` → `{decision, decidingRule?, wouldBeOverriddenBy?, selectedDestinations:[{id,name,privacyMax,allowedFields,title,body}], skippedTargets:[{id,name,reason}], payloadPreview}`. Dry run only; no delivery/job/ledger writes.
 - `GET /api/notifications/jobs?mailboxId=&destinationId=&status=&limit=` → `{jobs:[JobView]}` (sanitized errors/payload); `POST /api/notifications/jobs/{id}/replay` `{confirm:true}` → revalidates current destination/permissions and re-queues terminal failed/canceled job to the same destination (creates/reuses same event+destination; if destination config changed, privacy intersected; never to a different endpoint). `POST /api/notifications/jobs/{id}/cancel` optional. `GET /api/notifications/events?mailboxId=&limit=` → arrival ledger.
 - `GET /api/status` → `{version, startedAt, setupComplete, database:{engine,healthy}, workersPaused, mailboxes:[{id,name,provider,email,state,lastSuccessAt,lastAttemptAt,nextRunAt,lastError,possibleGap,gapNote,initialSync,running,progress?,archive?,headerIndex?,realtime?}], syncStates:[...], cache:CacheStats, notifications:{pendingJobs,failedJobs}, pendingListener?}`. `headerIndex` is `HeaderIndexProgress`; `cache` includes `messageImages` and `messageImageBytes` for the durable image cache; `realtime` reports `{state,lastError}` for push channels.
+- `GET /api/status/summary` → `{workersPaused, mailboxes, pendingListener?, editableDraftCount}`. Shares the full status mailbox logic but skips cache usage, notification job counts, detailed archive folders/failures and the sync checkpoint response. Full status remains available to maintenance, detailed views and MCP.
 - `GET /api/events` (session cookie, SSE) → long-lived `text/event-stream` carrying coarse JSON hints `{kind,id,mailboxId?,reason?}` such as `mailbox-changed`, never message content or credentials. The stream sends heartbeat comments every 20 seconds and is excluded from the runtime request gate. UI clients share one EventSource and refresh authoritative state from the API; polling remains the fallback.
 - `POST /api/providers/graph/notifications` (public raw route, no session or CSRF) → Microsoft Graph validation handshake (`?validationToken=`) echoes the URL-decoded token as `text/plain` 200; change/lifecycle notifications verify `subscriptionId` and constant-time SHA-256 `clientState`, return 202 promptly, and only wake Inbox sync or renew subscription state. Request body is capped at 1 MiB.
 - `POST /api/maintenance/pause-workers` / `POST /api/maintenance/resume-workers` → pause/resume background sync, header indexing and notification dispatch (and outbound work). `{workersPaused:true}`; UI disables/indicates paused.
@@ -1043,6 +1047,23 @@ This is getting long; let's continue but avoid overanalyzing inside doc. Worker 
 - Routes (client-side): `/setup`, `/login`, `/recovery`, `/` (three-pane client;
   single-pane on narrow with Back restoring search/selection/scroll), `/search`,
   `/compose` (or modal + full page route), `/settings/*` sections.
+- Session resources: coalesce equivalent reads in memory, never writes. Settings
+  (5 minutes by scope), mailbox views (60 seconds) and lists (30 seconds) keep
+  their last successful values while refreshing. Lists retain cursors and empty
+  results by mailbox, folder or role, and filter. Evict inactive contexts first
+  at 20 lists or about 5,000 messages, without truncating the visible page.
+  Only read/unread and star changes are optimistic. Confirm moves, deletions and
+  archives per message before removing rows. Session changes fence late responses;
+  cross-tab invalidations carry no bodies, settings values or credentials.
+- `GET /api/messages/{id}` can include effective `readerSettings` and a
+  `temporaryGrant` indicator. The browser keeps defensive copies of up to 50
+  details (32 MiB serialized budget, 60 seconds fresh), separate from the server
+  MIME cache. Never store one-time grants, junk/phishing views or attachment
+  binaries in the browser cache. Invalidate affected views on privacy changes.
+- One foreground scheduler merges SSE hints and focus/visibility changes. Poll
+  the summary every 2 seconds during work, 60 seconds when idle with SSE, or
+  15 seconds when disconnected. Progress alone does not reload message lists.
+  Hidden tabs suspend polling; inactive lists stay dirty until revisited.
 - Main client:
   - Sidebar: mailbox list + folders (Inbox, folders with counts labelled known vs
     recent), unread/flagged filters, manual refresh, compose button, settings link,
@@ -1161,6 +1182,9 @@ This is getting long; let's continue but avoid overanalyzing inside doc. Worker 
 - `scripts/check.sh`: `CGO_ENABLED=0 go build ./...`, `CGO_ENABLED=0 go vet ./...`,
   `CGO_ENABLED=0 go test ./...`; frontend `pnpm install --frozen-lockfile` (or
   `pnpm install`), `pnpm check`, `pnpm build`; OpenAPI drift check.
+- `node --test web/test/*.test.mjs` (Node with TypeScript stripping and
+  `module.registerHooks`): session isolation, concurrent reads, pagination,
+  partial mutation rollback, reader safety and cache budgets.
 - `scripts/test-pg.sh`: starts an ephemeral PostgreSQL podman container on a random
   local port, runs Go tests with `MAIL_TEST_PG_DSN`, stops/removes container. Cleanup
   is automatic (trap).

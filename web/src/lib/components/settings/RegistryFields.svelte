@@ -5,6 +5,7 @@
     settingUnit
   } from '$lib/i18n/index.svelte';
   import { app } from '$lib/state.svelte';
+  import { resources } from '$lib/resources.svelte';
   import { cn, formatMailboxLabel, jsonEqual } from '$lib/utils';
   import Button from '$lib/components/ui/Button.svelte';
   import Input from '$lib/components/ui/Input.svelte';
@@ -227,7 +228,7 @@
 
   async function reloadSettings() {
     try {
-      const resp = await api.settings.get(isMailboxScope ? mailboxId : undefined);
+      const resp = await resources.getSettings(isMailboxScope ? mailboxId : undefined, true);
       edits = {};
       serverFieldErrors = {};
       clientErrors = {};

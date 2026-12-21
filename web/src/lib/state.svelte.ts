@@ -4,6 +4,7 @@ import { apiHooks } from '$lib/api/runtime';
 import type { AuthMethods, SessionInfo } from '$lib/api/types';
 import { i18n, t, localizeError } from '$lib/i18n/index.svelte';
 import { router } from '$lib/router.svelte';
+import { resources } from '$lib/resources.svelte';
 
 export interface Toast {
   id: string;
@@ -60,12 +61,13 @@ class AppState {
     apiHooks.requireReauth = () => this.requireReauth();
   }
 
-  async init(): Promise<void> {
+  async init(): Promise<SessionInfo | undefined> {
     this.applyStoredAppearance();
     this.bindSystemTheme();
     try {
       const s = await api.auth.session();
       this.applySessionInfo(s);
+      return s;
     } catch {
       // The SPA still renders login when the session endpoint fails.
     } finally {
@@ -75,9 +77,15 @@ class AppState {
 
   applySessionInfo(s: SessionInfo | null | undefined): void {
     if (!s) return;
+    const sessionId = s.session?.id || s.sessionId || '';
+    if (this.session.sessionId !== sessionId || this.session.authenticated !== Boolean(s.authenticated)) {
+      if (this.session.authenticated) this.clearNavigationState();
+      resources.reset();
+      if (s.authenticated) resources.connect(() => this.handleUnauthorized('other-tab'));
+    }
     this.session.authenticated = Boolean(s.authenticated);
     this.session.csrfToken = s.csrfToken || '';
-    this.session.sessionId = s.session?.id || s.sessionId || '';
+    this.session.sessionId = sessionId;
     this.session.expiresAt = s.session?.expiresAt || s.expiresAt || '';
     this.session.user = s.user?.name || '';
     if (typeof s.needsSetup === 'boolean') this.session.needsSetup = s.needsSetup;
@@ -91,7 +99,22 @@ class AppState {
     if (s.authenticated) this.session.expiredNotice = false;
   }
 
-  markLoggedOut(): void {
+  private clearNavigationState() {
+    router.forgetMainHref();
+    try {
+      sessionStorage.removeItem('mail.scroll');
+      sessionStorage.removeItem('mail.expandedThreads.v1');
+      sessionStorage.removeItem('mail.expandedMailboxes.v1');
+    } catch { /* Session storage may be restricted. */ }
+  }
+
+  markLoggedOut(notify = false): void {
+    this.clearNavigationState();
+    resources.reset(notify);
+    this.session.user = '';
+    this.reauth.pending = false;
+    this.reauth.password = '';
+    this.cancelReauth();
     this.session.authenticated = false;
     this.session.csrfToken = '';
     this.session.sessionId = '';
@@ -101,7 +124,7 @@ class AppState {
 
   handleUnauthorized(_path: string): void {
     const wasAuthed = this.session.authenticated;
-    this.markLoggedOut();
+    this.markLoggedOut(_path !== 'other-tab');
     const path = router.route.path;
     if (path === '/login' || path === '/setup' || path === '/recovery') return;
     this.session.expiredNotice = wasAuthed;
@@ -115,7 +138,7 @@ class AppState {
     } catch {
       // Local state is cleared regardless.
     }
-    this.markLoggedOut();
+    this.markLoggedOut(true);
     router.navigate('/login', { replace: true });
   }
 

@@ -475,27 +475,7 @@ type mailboxDeleteOutput struct {
 }
 
 func countEditableDrafts(ctx context.Context, core *app.Core, mailboxID string) (int, error) {
-	total := 0
-	const page = 500
-	for offset := 0; ; {
-		drafts, err := core.Store.Drafts().ListDrafts(ctx, mailboxID, page, offset)
-		if err != nil {
-			return 0, err
-		}
-		for _, d := range drafts {
-			if d.MailboxID == mailboxID && d.Status == "draft" {
-				total++
-			}
-		}
-		if len(drafts) < page {
-			break
-		}
-		offset += len(drafts)
-		if offset > 100000 {
-			break
-		}
-	}
-	return total, nil
+	return core.Store.Drafts().CountEditableDrafts(ctx, mailboxID)
 }
 
 func listAllDraftIDs(ctx context.Context, drafts domain.DraftRepo, mailboxID string) ([]string, error) {

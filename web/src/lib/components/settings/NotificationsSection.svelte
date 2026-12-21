@@ -53,7 +53,7 @@
   let destinations = $state<Destination[]>([]);
   let loading = $state(true);
   let loadError = $state('');
-  const status = $derived(statusStore.current);
+  const status = $derived(statusStore.summary);
   let testingId = $state('');
   let testResults = $state<Record<string, { ok: boolean; message: string }>>({});
   let revokeTarget = $state<Destination | null>(null);
@@ -141,7 +141,6 @@
 
   $effect(() => {
     void loadDestinations(true);
-    void statusStore.refresh().catch(() => {});
   });
 
   $effect(() => {

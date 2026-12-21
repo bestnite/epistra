@@ -1,12 +1,29 @@
+<script module lang="ts">
+  import { api as listApi } from '$lib/api';
+  import { resources as resourceStore } from '$lib/resources.svelte';
+  import { InboxCache, inboxContextKey } from '$lib/inbox-cache';
+  import { readScroll, saveScroll } from '$lib/state.svelte';
+
+  // Module-level list cache subscribed to the shared resource events so
+  // reset/purge clear cached lists immediately even between page mounts.
+  const inboxCache = new InboxCache({
+    list: (query) => listApi.messages.list(query),
+    subscribe: (handler) => resourceStore.subscribe(handler),
+    readScroll,
+    writeScroll: saveScroll
+  });
+</script>
+
 <script lang="ts">
-  import { onMount, onDestroy, tick } from 'svelte';
-  import { api, type Folder, type MailboxView, type MessageRow } from '$lib/api';
+  import { onMount, tick, untrack } from 'svelte';
+  import { api, type Folder, type MailboxView, type MessageRow, type SettingsResponse } from '$lib/api';
   import { t, localizeError, folderRoleLabel, currentLocale, providerName } from '$lib/i18n/index.svelte';
-  import { app, saveScroll, readScroll } from '$lib/state.svelte';
+  import { app } from '$lib/state.svelte';
   import { router } from '$lib/router.svelte';
-  import { announceSyncStarted, onSyncStarted } from '$lib/sync-bus';
-  import { onLiveEvent } from '$lib/live';
+  import { announceSyncStarted } from '$lib/sync-bus';
   import { statusStore } from '$lib/status.svelte';
+  import { resources, type ResourceEvent } from '$lib/resources.svelte';
+  import type { InboxContext, InboxSnapshot } from '$lib/inbox-cache';
   import { cn, formatDate, formatMessageDate } from '$lib/utils';
   import { clock } from '$lib/clock.svelte';
   import MailSidebar from '$lib/components/MailSidebar.svelte';
@@ -50,24 +67,22 @@
     flaggedCount: number;
     hasAttachments: boolean;
   };
-  const NORMAL_REFRESH_MS = 30000;
-  const SYNC_ACTIVE_REFRESH_MS = 2000;
-
-  let mailboxes = $state<MailboxView[]>([]);
-  const status = $derived(statusStore.current);
-  let messages = $state<MessageRow[]>([]);
-  let nextCursor = $state<{ beforeTime: string; beforeId: string } | null>(null);
+  const mailboxes = $derived(resources.mailboxes ?? []);
+  let mailboxesFailed = $state(false);
+  const mailboxesLoading = $derived(resources.mailboxes === null && !mailboxesFailed);
+  const draftCount = $derived(resources.draftCount);
+  const status = $derived(statusStore.summary);
+  const statusMailboxes = $derived(status?.mailboxes ?? []);
+  let messages = $state.raw<MessageRow[]>([]);
   let expandedThreads = $state<Set<string>>(new Set());
   let listLoading = $state(true);
-  let listLoaded = $state(false);
   let listError = $state('');
   let loadingMore = $state(false);
   let exhausted = $state(false);
   let moreError = $state('');
   let providerErrors = $state<{ mailboxId: string; mailboxName?: string; mailboxEmail?: string; error: string }[]>([]);
-  let moreSeq = 0;
-  let mailboxesLoading = $state(true);
   let refreshing = $state(false);
+  let activeStalled = $state(false);
 
   let selectedIds = $state<Set<string>>(new Set());
   let selectMode = $state(false);
@@ -112,20 +127,16 @@
 
   let layout = $state<'auto' | 'split' | 'single'>('auto');
   let pageSize = $state(50);
+  let pageSizeReady = $state(false);
   let dateFormat = $state('yyyy-MM-dd HH:mm');
   let relativeDates = $state(true);
   let timeZone = $state('');
-  let draftCount = $state(0);
 
-  let listSeq = 0;
-  let mailSeq = 0;
   let lastContextKey = '';
+  let currentKey = '';
   let lastMenuHref = '';
   let restorePending: number | null = null;
   let prevSelected: string | null = null;
-  let refreshTimer: ReturnType<typeof setTimeout> | null = null;
-  let liveTimer: ReturnType<typeof setTimeout> | null = null;
-  let refreshDisposed = false;
   let mediaQuery: MediaQueryList | null = null;
   let noticeDismissed = $state(false);
 
@@ -140,7 +151,7 @@
 
   const unified = $derived(!mailboxId && !folderId);
   const singlePane = $derived(isNarrow || layout === 'single');
-  const contextKey = $derived(`${mailboxId || 'all'}|${folderId || folderRole}|${filter}`);
+  const contextKey = $derived(inboxContextKey({ mailboxId, folderId, folderRole, filter }));
   const threadGroups = $derived.by<ThreadGroup[]>(() => {
     const map = new Map<string, MessageRow[]>();
     for (const m of messages) {
@@ -213,20 +224,21 @@
   );
   const maxListWidth = $derived(Math.max(LIST_MIN, viewportW - sidebarReservedWidth - READER_MIN));
   const effectiveListWidth = $derived(clampWidth(listWidth, LIST_MIN, maxListWidth));
-  const activeSync = $derived(mailboxes.filter((m) => Boolean(m.progress) || Boolean(m.running)));
+  const activeSync = $derived(statusMailboxes.filter((m) => Boolean(m.progress) || Boolean(m.running)));
   const pendingInitial = $derived(
     status?.workersPaused
       ? []
-      : mailboxes.filter((m) => m.state === 'active' && !m.lastError && (m.initialSync || !m.lastSuccessAt))
+      : statusMailboxes.filter((m) => m.state === 'active' && !m.lastError && (m.initialSync || !m.lastSuccessAt))
   );
+  const selectedStatus = $derived(statusMailboxes.find((m) => m.id === mailboxId) || null);
   const listSyncing = $derived(
-    selectedMailbox
-      ? Boolean(selectedMailbox.progress) || Boolean(selectedMailbox.running) || pendingInitial.some((m) => m.id === selectedMailbox.id)
-      : activeSync.length > 0 || pendingInitial.length > 0
+    selectedStatus
+      ? Boolean(selectedStatus.progress) || Boolean(selectedStatus.running)
+      : activeSync.length > 0
   );
   const syncBusy = $derived(refreshing || listSyncing);
   const syncNotices = $derived.by(() => {
-    const scoped = selectedMailbox ? [selectedMailbox] : mailboxes;
+    const scoped = mailboxId ? (selectedStatus ? [selectedStatus] : []) : statusMailboxes;
     return scoped.filter((m) => Boolean(m.progress) || Boolean(m.running) || pendingInitial.some((p) => p.id === m.id));
   });
 
@@ -326,12 +338,6 @@
     return f.name;
   }
 
-  function matchesFilter(m: MessageRow, f: Filter): boolean {
-    if (f === 'unread') return m.unread;
-    if (f === 'flagged') return m.flagged;
-    return true;
-  }
-
   function providerNames(): string {
     const separator = String(currentLocale()).startsWith('zh') ? '、' : ', ';
     return providerErrors.map((e) => e.mailboxName || e.mailboxEmail || e.mailboxId).join(separator);
@@ -360,6 +366,9 @@
     return s ? `/?${s}` : '/';
   }
 
+  const peekedSettings = resources.peekSettings();
+  if (peekedSettings) applySettings(peekedSettings);
+
   onMount(() => {
     const releaseStatus = statusStore.retain();
     viewportWidth = window.innerWidth;
@@ -383,34 +392,9 @@
     } catch { /* ignore */ }
 
     void loadGlobalSettings();
-    void loadDraftCount();
-    void loadMailboxesState(true).then(() => {
-      if (!refreshDisposed) scheduleRefresh();
-    });
-
-    const onFocus = () => { if (!document.hidden) { void loadDraftCount(); void silentRefresh().then(scheduleRefresh); } };
-    const onVis = () => { if (!document.hidden) { void loadDraftCount(); void silentRefresh().then(scheduleRefresh); } };
-    window.addEventListener('focus', onFocus);
-    document.addEventListener('visibilitychange', onVis);
-    const stopSyncEvents = onSyncStarted(() => {
-      if (refreshDisposed) return;
-      void loadMailboxesState(false).then(() => {
-        if (!refreshDisposed) scheduleRefresh();
-      });
-    });
-    const stopLiveEvents = onLiveEvent((ev) => {
-      if (refreshDisposed || ev.kind !== 'mailbox-changed') return;
-      const reason = String(ev.reason || '');
-      if (!['push', 'sync-finished'].includes(reason)) return;
-      if (liveTimer) clearTimeout(liveTimer);
-      liveTimer = setTimeout(async () => {
-        liveTimer = null;
-        if (refreshDisposed || document.hidden) return;
-        await loadMailboxesState(false);
-        if (refreshDisposed || needsSyncPolling()) return;
-        await loadMessages(true);
-      }, 350);
-    });
+    refreshMailboxes();
+    const stopResources = resources.subscribe(handleResourceEvent);
+    const stopCache = inboxCache.subscribe(handleCacheChange);
 
     const onKey = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
@@ -444,154 +428,78 @@
       mediaQuery?.removeEventListener('change', onMq);
       drawerQuery?.removeEventListener('change', onDrawerMq);
       window.removeEventListener('resize', onWinResize);
-      window.removeEventListener('focus', onFocus);
-      document.removeEventListener('visibilitychange', onVis);
       window.removeEventListener('keydown', onKey);
-      stopSyncEvents();
-      stopLiveEvents();
+      stopResources();
+      stopCache();
+      inboxCache.deactivate();
       releaseStatus();
-      refreshDisposed = true;
-      if (liveTimer) clearTimeout(liveTimer);
-      liveTimer = null;
-      if (refreshTimer) clearTimeout(refreshTimer);
-      refreshTimer = null;
     };
   });
 
-  onDestroy(() => {
-    listSeq += 1;
-    mailSeq += 1;
-  });
+  function settingsValue(resp: SettingsResponse, key: string, fallback: unknown): unknown {
+    const item = resp.snapshot?.items?.[key];
+    if (item && item.value !== undefined) return item.value;
+    const def = resp.definitions?.find((d) => d.key === key);
+    return def?.value !== undefined ? def.value : fallback;
+  }
+
+  function applySettings(resp: SettingsResponse | undefined) {
+    if (!resp) return;
+    const get = (key: string, fallback: unknown) => settingsValue(resp, key, fallback);
+    const lang = String(get('appearance.language', 'zh-CN'));
+    const theme = String(get('appearance.theme', 'system'));
+    const density = String(get('appearance.density', 'comfortable'));
+    app.applyAppearance({ language: lang, theme, density });
+    const l = String(get('appearance.layout', 'auto'));
+    layout = l === 'split' || l === 'single' ? l : 'auto';
+    const ps = Number(get('appearance.pageSize', 50));
+    const nextPageSize = Number.isFinite(ps) ? Math.max(10, Math.min(200, ps)) : 50;
+    const changed = !pageSizeReady || nextPageSize !== pageSize;
+    pageSize = nextPageSize;
+    pageSizeReady = true;
+    if (changed) inboxCache.setLimit(nextPageSize);
+    dateFormat = String(get('appearance.dateFormat', 'yyyy-MM-dd HH:mm'));
+    relativeDates = Boolean(get('appearance.relativeDates', true));
+    timeZone = String(get('appearance.timeZone', ''));
+    composeDefaultMailboxId = String(get('compose.defaultMailboxId', '') || '');
+  }
 
   async function loadGlobalSettings() {
     try {
-      const resp = await api.settings.get();
-      const get = (key: string, fallback: unknown) => {
-        const item = resp.snapshot?.items?.[key];
-        if (item && item.value !== undefined) return item.value;
-        const def = resp.definitions?.find((d) => d.key === key);
-        return def?.value !== undefined ? def.value : fallback;
-      };
-      const lang = String(get('appearance.language', 'zh-CN'));
-      const theme = String(get('appearance.theme', 'system'));
-      const density = String(get('appearance.density', 'comfortable'));
-      app.applyAppearance({ language: lang, theme, density });
-      const l = String(get('appearance.layout', 'auto'));
-      layout = l === 'split' || l === 'single' ? l : 'auto';
-      const ps = Number(get('appearance.pageSize', 50));
-      pageSize = Number.isFinite(ps) ? Math.max(10, Math.min(200, ps)) : 50;
-      dateFormat = String(get('appearance.dateFormat', 'yyyy-MM-dd HH:mm'));
-      relativeDates = Boolean(get('appearance.relativeDates', true));
-      timeZone = String(get('appearance.timeZone', ''));
-      composeDefaultMailboxId = String(get('compose.defaultMailboxId', '') || '');
+      const resp = await resources.getSettings();
+      applySettings(resp);
     } catch {
-      // defaults suffice
+      // Defaults suffice when settings are unavailable.
     }
   }
 
-  async function loadDraftCount() {
-    try {
-      const resp = await api.drafts.list();
-      draftCount = (resp.drafts || []).length;
-    } catch {
-      // Keep the last known count when the draft list is unavailable.
-    }
+  function currentContext(): InboxContext {
+    return {
+      mailboxId,
+      folderId,
+      folderRole,
+      filter,
+      mailboxName: selectedMailbox?.name || '',
+      mailboxEmail: selectedMailbox?.email || ''
+    };
   }
 
-  async function loadMailboxesState(showLoading = false) {
-    const token = ++mailSeq;
-    if (showLoading) mailboxesLoading = true;
-    try {
-      const list = await api.mailboxes.list().catch(() => null);
-      if (token !== mailSeq) return;
-      if (list) {
-        const hydrated: MailboxView[] = [];
-        for (const m of list) {
-          if (!m.folders) {
-            try {
-              const f = await api.mailboxes.folders(m.id);
-              hydrated.push({ ...m, folders: f.folders || [] });
-            } catch {
-              hydrated.push({ ...m, folders: [] });
-            }
-          } else {
-            hydrated.push(m);
-          }
-        }
-        if (token !== mailSeq) return;
-        mailboxes = hydrated.sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0));
-      }
-    } finally {
-      if (token === mailSeq) mailboxesLoading = false;
-    }
+  function refreshMailboxes() {
+    mailboxesFailed = false;
+    void resources.getMailboxes().then(
+      () => { mailboxesFailed = false; },
+      () => { if (resources.mailboxes === null) mailboxesFailed = true; }
+    );
   }
 
-  async function silentRefresh() {
-    if (loadingMore) return;
-    await loadMailboxesState(false);
-    if (loadingMore) return;
-    // Automatic refresh keeps older pages already loaded; manual refresh still resets the list.
-    await loadMessages(true, true);
-  }
-
-  function hasPendingInitialSync(): boolean {
-    return pendingInitial.length > 0;
-  }
-
-  function hasActiveSync(): boolean {
-    return mailboxes.some((m) => Boolean(m.progress) || Boolean(m.running));
-  }
-
-  function needsSyncPolling(): boolean {
-    return hasActiveSync() || hasPendingInitialSync();
-  }
-
-  async function scheduledRefresh() {
-    if (loadingMore) return;
-    if (!needsSyncPolling()) {
-      await silentRefresh();
-      return;
-    }
-    // While a sync is running, only poll mailbox state; don't reload the
-    // message list every couple of seconds.
-    await loadMailboxesState(false);
-    if (needsSyncPolling()) return;
-    // The sync just completed: refresh folders and the message list once so
-    // newly synced data appears without waiting for the 30s cadence.
-    await loadMailboxesState(false);
-    await loadMessages(true);
-  }
-
-  function scheduleRefresh() {
-    if (refreshDisposed) return;
-    if (refreshTimer) clearTimeout(refreshTimer);
-    const delay = needsSyncPolling() ? SYNC_ACTIVE_REFRESH_MS : NORMAL_REFRESH_MS;
-    refreshTimer = setTimeout(async () => {
-      refreshTimer = null;
-      if (!document.hidden) await scheduledRefresh();
-      scheduleRefresh();
-    }, delay);
-  }
-
-  // Context switches load a fresh list.
-  $effect(() => {
-    const key = contextKey;
-    if (key === lastContextKey) return;
-    lastContextKey = key;
-    // Drop the previous view immediately so the new context never shows stale
-    // messages while its request is in flight.
-    listSeq += 1;
-    moreSeq += 1;
+  function resetListView() {
     messages = [];
-    nextCursor = null;
-    restoreThreadExpansion(key);
-    listError = '';
-    listLoaded = false;
-    listLoading = true;
-    loadingMore = false;
     exhausted = false;
+    loadingMore = false;
     moreError = '';
     providerErrors = [];
+    listError = '';
+    activeStalled = false;
     selectedIds = new Set();
     selectMode = false;
     if (menuOpen) {
@@ -599,8 +507,123 @@
       menuMessage = null;
       menuTrigger = null;
     }
-    restorePending = readScroll(key);
-    void loadMessages(false);
+  }
+
+  function activateContext() {
+    resetListView();
+    restoreThreadExpansion(contextKey);
+    const limit = pageSizeReady ? pageSize : undefined;
+    const snap = inboxCache.activate(currentContext(), limit);
+    currentKey = snap.key;
+    restorePending = snap.scrollTop;
+    applySnapshot(snap);
+    void inboxCache.revalidateActive();
+  }
+
+  function applyPendingScroll() {
+    if (restorePending === null || !listViewport) return;
+    listViewport.scrollTop = restorePending;
+    restorePending = null;
+  }
+
+  function nearListBottom(): boolean {
+    const el = listViewport;
+    if (!el) return false;
+    return el.scrollHeight - el.scrollTop - el.clientHeight < 240;
+  }
+
+  function maybeAutoLoad() {
+    if (document.hidden || listLoading || loadingMore || exhausted || listError || moreError || providerErrors.length > 0 || activeStalled) return;
+    if (!nearListBottom()) return;
+    void loadMore(true);
+  }
+
+  function applySnapshot(snap: InboxSnapshot) {
+    if (snap.key !== currentKey) return;
+    const active = document.activeElement as HTMLElement | null;
+    const focusedId = active?.getAttribute('data-message-row') || '';
+    messages = snap.rows;
+    exhausted = snap.exhausted;
+    providerErrors = snap.providerErrors;
+    loadingMore = snap.loadingMore;
+    listLoading = snap.loading;
+    listError = snap.error != null ? localizeError(snap.error) : '';
+    moreError = snap.moreError != null ? localizeError(snap.moreError) : '';
+    activeStalled = snap.stalled || snap.refreshing;
+    if (selectedIds.size > 0) {
+      const valid = new Set(snap.rows.map((m) => m.id));
+      const nextSel = new Set([...selectedIds].filter((id) => valid.has(id)));
+      if (nextSel.size !== selectedIds.size) selectedIds = nextSel;
+    }
+    void tick().then(() => {
+      if (currentKey !== snap.key || currentKey !== inboxCache.activeContextKey) return;
+      if (restorePending !== null && snap.loaded) applyPendingScroll();
+      if (focusedId) {
+        const row = document.querySelector<HTMLElement>(`[data-message-row="${CSS.escape(focusedId)}"]`);
+        row?.focus({ preventScroll: true });
+      }
+      maybeAutoLoad();
+    });
+  }
+
+  function retryList() {
+    void inboxCache.revalidateActive({ force: true });
+  }
+
+  function clearVisibleList() {
+    resetListView();
+    listLoading = false;
+  }
+
+  function handleCacheChange(key: string, reason: string) {
+    if (key !== currentKey || reason === 'reset' || reason === 'purge') return;
+    const snap = inboxCache.snapshot(key);
+    if (snap) applySnapshot(snap);
+  }
+
+  function handleResourceEvent(ev: ResourceEvent) {
+    switch (ev.kind) {
+      case 'reset':
+        clearVisibleList();
+        break;
+      case 'purge':
+        if (ev.op === 'body') return;
+        if (ev.op === 'remove' && mailboxId === ev.mailboxId) {
+          clearVisibleList();
+          router.navigate('/', { replace: true });
+        } else if (!ev.mailboxId || !mailboxId || mailboxId === ev.mailboxId) {
+          if (document.hidden) clearVisibleList();
+          else activateContext();
+        }
+        if (!document.hidden) refreshMailboxes();
+        break;
+      case 'mail':
+      case 'mailboxes':
+      case 'resume':
+        if (document.hidden) return;
+        refreshMailboxes();
+        if (ev.kind === 'resume') {
+          void loadGlobalSettings();
+          if (!inboxCache.activeSnapshot()) activateContext();
+          else maybeAutoLoad();
+        }
+        if (!ev.mailboxId || !mailboxId || ev.mailboxId === mailboxId) void inboxCache.revalidateActive();
+        break;
+      case 'settings':
+        if (!document.hidden && !ev.mailboxId && ev.op !== 'privacy') void loadGlobalSettings();
+        break;
+      default:
+        break;
+    }
+  }
+
+  // Context switches load the cached list synchronously, then revalidate it
+  // only when it is stale or dirty.
+  $effect(() => {
+    const key = contextKey;
+    if (key === lastContextKey) return;
+    lastContextKey = key;
+    untrack(() => activateContext());
   });
 
   // Any route change (including browser back/forward) closes the context menu.
@@ -619,204 +642,57 @@
   $effect(() => {
     const id = selectedId;
     if (prevSelected && !id) {
-      const pos = readScroll(contextKey);
+      const pos = inboxCache.getScroll(contextKey);
       restorePending = pos;
-      void tick().then(() => applyPendingScroll());
+      void tick().then(() => {
+        applyPendingScroll();
+        maybeAutoLoad();
+      });
     }
     prevSelected = id;
   });
 
-  function applyPendingScroll() {
-    if (restorePending === null || !listViewport) return;
-    listViewport.scrollTop = restorePending;
-    restorePending = null;
-  }
-
-  function nearListBottom(): boolean {
-    const el = listViewport;
-    if (!el) return false;
-    return el.scrollHeight - el.scrollTop - el.clientHeight < 240;
-  }
-
-  function maybeAutoLoad() {
-    if (listLoading || loadingMore || exhausted || listError || moreError || providerErrors.length > 0) return;
-    if (!nearListBottom()) return;
-    void loadMore(true);
-  }
-
-  async function loadMessages(silent: boolean, merge = false) {
-    const token = ++listSeq;
-    const ctx = { mailboxId, folderId, folderRole, filter };
-    const ctxKey = `${ctx.mailboxId || 'all'}|${ctx.folderId || ctx.folderRole}|${ctx.filter}`;
-    const focusedId = (document.activeElement as HTMLElement | null)?.getAttribute('data-message-row') || '';
-    if (!silent) {
-      listLoading = true;
-      listError = '';
-    }
-    try {
-      const params: Parameters<typeof api.messages.list>[0] = {
-        limit: pageSize,
-        filter: ctx.filter === 'all' ? undefined : ctx.filter,
-        mailboxId: ctx.mailboxId || undefined,
-        threaded: true
-      };
-      if (ctx.folderId) params.folderId = ctx.folderId;
-      else params.folderRole = 'inbox';
-      const res = await api.messages.list(params);
-      if (token !== listSeq || ctxKey !== contextKey) return;
-      const rawRows = res.threads?.length
-        ? res.threads.flatMap((thread) => thread.messages || [])
-        : (res.messages || []);
-      const rows = rawRows.map((m) => ({
-        ...m,
-        mailboxName: m.mailboxName || '',
-        mailboxEmail: m.mailboxEmail || ''
-      }));
-      if (merge) {
-        const seen = new Set<string>();
-        const merged: MessageRow[] = [];
-        for (const m of rows) {
-          if (seen.has(m.id)) continue;
-          seen.add(m.id);
-          merged.push(m);
-        }
-        for (const m of messages) {
-          if (seen.has(m.id) || !matchesFilter(m, ctx.filter)) continue;
-          seen.add(m.id);
-          merged.push(m);
-        }
-        messages = merged;
-      } else {
-        messages = rows;
-        nextCursor = res.nextCursor ?? null;
-        exhausted = Boolean(res.exhausted);
-        moreError = '';
-        providerErrors = [];
-        moreSeq += 1;
-        loadingMore = false;
-      }
-      if (merge && !nextCursor) nextCursor = res.nextCursor ?? null;
-      listError = '';
-      listLoaded = true;
-      listLoading = false;
-      // Drop stale selections.
-      const valid = new Set(messages.map((m) => m.id));
-      const nextSel = new Set([...selectedIds].filter((id) => valid.has(id)));
-      if (nextSel.size !== selectedIds.size) selectedIds = nextSel;
-      await tick();
-      if (focusedId) {
-        const row = document.querySelector<HTMLElement>(`[data-message-row="${CSS.escape(focusedId)}"]`);
-        row?.focus({ preventScroll: true });
-      }
-      if (!merge) applyPendingScroll();
-      maybeAutoLoad();
-    } catch (err) {
-      if (token !== listSeq || ctxKey !== contextKey) return;
-      listLoading = false;
-      listError = localizeError(err);
-    }
-  }
-
-  // Load the next page of the current list. The server serves it from the
-  // local cache first and only reaches out to providers when the cache has no
-  // older rows for this scope.
   async function loadMore(auto = false) {
     if (loadingMore || listLoading || listError || exhausted) return;
-    if (auto && (moreError || providerErrors.length > 0)) return;
-    const token = listSeq;
-    const seq = ++moreSeq;
-    const ctxKey = contextKey;
-    const ctxFilter = filter;
-    const ctxMailboxId = mailboxId;
-    const ctxFolderId = folderId;
-    const ctxMailboxName = selectedMailbox?.name || '';
-    const ctxMailboxEmail = selectedMailbox?.email || '';
-    const last = messages[messages.length - 1];
-    const cursor = nextCursor;
-    loadingMore = true;
-    moreError = '';
-    providerErrors = [];
-    let added = 0;
-    let canContinue = false;
-    try {
-      const params: Parameters<typeof api.messages.list>[0] = {
-        limit: pageSize,
-        filter: ctxFilter === 'all' ? undefined : ctxFilter,
-        mailboxId: ctxMailboxId || undefined,
-        fallback: true,
-        threaded: true
-      };
-      if (ctxFolderId) params.folderId = ctxFolderId;
-      else params.folderRole = 'inbox';
-      if (cursor) {
-        params.beforeTime = cursor.beforeTime;
-        params.beforeId = cursor.beforeId;
-      } else if (last) {
-        params.beforeTime = last.receivedAt;
-        params.beforeId = last.id;
-      }
-      const res = await api.messages.list(params);
-      if (token !== listSeq || ctxKey !== contextKey || seq !== moreSeq) return;
-      const rawRows = res.threads?.length
-        ? res.threads.flatMap((thread) => thread.messages || [])
-        : (res.messages || []);
-      const rows = rawRows.map((m) => ({
-        ...m,
-        mailboxName: m.mailboxName || ctxMailboxName,
-        mailboxEmail: m.mailboxEmail || ctxMailboxEmail
-      }));
-      const seen = new Set(messages.map((m) => m.id));
-      const fresh = rows.filter((m) => !seen.has(m.id));
-      if (fresh.length > 0) messages = [...messages, ...fresh];
-      nextCursor = res.nextCursor ?? null;
-      added = fresh.length;
-      exhausted = Boolean(res.exhausted);
-      providerErrors = res.providerErrors || [];
-      canContinue = added > 0 && !exhausted && providerErrors.length === 0;
-    } catch (err) {
-      if (token !== listSeq || ctxKey !== contextKey || seq !== moreSeq) return;
-      moreError = localizeError(err);
-    } finally {
-      if (seq === moreSeq) loadingMore = false;
-    }
-    if (canContinue && token === listSeq && ctxKey === contextKey && seq === moreSeq) {
-      await tick();
-      maybeAutoLoad();
-    }
+    if (auto && (moreError || providerErrors.length > 0 || activeStalled)) return;
+    await inboxCache.loadMoreActive();
   }
 
   async function manualRefresh() {
     if (refreshing || listSyncing) return;
     refreshing = true;
+    const key = currentKey;
+    const revision = inboxCache.activeRevision;
+    const session = resources.epoch;
     try {
       const ids = mailboxId ? [mailboxId] : mailboxes.map((m) => m.id);
       const results = ids.length
         ? await Promise.allSettled(ids.map((id) => api.mailboxes.refresh(id)))
         : [];
+      if (session !== resources.epoch) return;
+      statusStore.flushSyncHints();
       const failed = results.filter((r) => r.status === 'rejected').length;
-      if (results.some((r) => r.status === 'fulfilled')) {
+      if (revision === inboxCache.activeRevision && results.some((r) => r.status === 'fulfilled')) {
         announceSyncStarted();
-        void statusStore.refresh({ fresh: true }).catch(() => {});
       }
-      await loadMailboxesState(false);
       if (failed > 0) {
         app.toast({ title: t('list.errorTitle'), description: `${failed}/${ids.length}`, variant: 'warning' });
       }
-      // The refresh endpoint starts the run and returns immediately; the
-      // message list is reloaded once polling sees the run finish.
-      if (!needsSyncPolling()) await loadMessages(true);
-      scheduleRefresh();
+      // A fast sync can deliver its completion event before the POST returns.
+      if (inboxCache.activeContextKey === key && revision === inboxCache.activeRevision && !document.hidden) {
+        await inboxCache.revalidateActive({ force: true });
+      }
     } finally {
       refreshing = false;
     }
   }
 
   function saveListScroll() {
-    if (listViewport) saveScroll(contextKey, listViewport.scrollTop);
+    if (listViewport) inboxCache.setScroll(contextKey, listViewport.scrollTop);
   }
 
   function onListScroll() {
-    if (listViewport) saveScroll(contextKey, listViewport.scrollTop);
+    saveListScroll();
     maybeAutoLoad();
   }
 
@@ -830,7 +706,7 @@
   }
 
   function closeMessage() {
-    const pos = readScroll(contextKey);
+    const pos = inboxCache.getScroll(contextKey);
     router.navigate(buildHref({ message: null }), { replace: true });
     restorePending = pos;
     void tick().then(() => applyPendingScroll());
@@ -935,8 +811,6 @@
     try {
       await api.mailboxes.refresh(m.id);
       announceSyncStarted();
-      await loadMailboxesState(false);
-      scheduleRefresh();
     } catch (err) {
       app.toast({
         title: t('actions.actionFailed', { reason: localizeError(err) }),
@@ -1090,49 +964,26 @@
     return raw;
   }
 
-  function applySingleMutation(id: string, op: SingleOp) {
-    const removes = op === 'archive' || op === 'trash' || op === 'move' || op === 'junk' || op === 'not_junk';
-    let next = messages.map((m) => {
-      if (m.id !== id) return m;
-      if (op === 'read') return { ...m, unread: false };
-      if (op === 'unread') return { ...m, unread: true };
-      if (op === 'flag') return { ...m, flagged: true };
-      if (op === 'unflag') return { ...m, flagged: false };
-      if (op === 'junk') return { ...m, junk: true };
-      if (op === 'not_junk') return { ...m, junk: false };
-      return m;
-    });
-    if (removes) next = next.filter((m) => m.id !== id);
-    else if (filter === 'unread' && op === 'read') next = next.filter((m) => m.id !== id);
-    else if (filter === 'flagged' && op === 'unflag') next = next.filter((m) => m.id !== id);
-    messages = next;
-    if (selectedIds.has(id)) {
-      const sel = new Set(selectedIds);
-      sel.delete(id);
-      selectedIds = sel;
-    }
-    if (selectedId === id && (op === 'archive' || op === 'trash')) closeMessage();
-  }
-
   async function mutateMessage(
     msg: MessageRow,
     op: SingleOp,
     folderId?: string,
     folderName?: string
   ): Promise<{ ok: boolean; reason: string }> {
-    const ctxKey = contextKey;
+    const handle = inboxCache.optimisticActive([msg.id], op);
     try {
       const res = await api.messages.mutate({
         ids: [msg.id],
         op,
         ...(op === 'move' && folderId ? { folderId } : {})
-      });
+      }, msg.mailboxId);
       const r = res.results?.find((x) => x.id === msg.id) ?? res.results?.[0];
       if (!r || !r.ok) {
+        handle?.rollback();
         return { ok: false, reason: mutationErrorReason(r) };
       }
-      if (ctxKey === contextKey) applySingleMutation(msg.id, op);
-      void loadMailboxesState(false);
+      handle?.commit();
+      if (selectedId === msg.id && (op === 'archive' || op === 'trash' || op === 'move' || op === 'junk' || op === 'not_junk')) closeMessage();
       if (op === 'junk') app.toast({ title: t('actions.markedJunk'), variant: 'success', duration: 2400 });
       else if (op === 'not_junk') app.toast({ title: t('actions.markedNotJunk'), variant: 'success', duration: 2400 });
       else if (op === 'archive') app.toast({ title: t('actions.archived'), variant: 'success', duration: 2400 });
@@ -1146,18 +997,19 @@
       }
       return { ok: true, reason: '' };
     } catch (err) {
+      handle?.rollback();
       return { ok: false, reason: localizeError(err) };
     }
   }
 
-  async function loadMoveFolders(msg: MessageRow) {
+  async function loadMoveFolders(msg: MessageRow, force = false) {
     const token = ++moveSeq;
     moveLoading = true;
     moveError = '';
     try {
-      const res = await api.mailboxes.folders(msg.mailboxId);
+      const folders = await resources.getFolders(msg.mailboxId, force);
       if (token !== moveSeq) return;
-      moveFolders = res.folders || [];
+      moveFolders = folders;
     } catch (err) {
       if (token !== moveSeq) return;
       moveError = localizeError(err);
@@ -1177,7 +1029,7 @@
 
   function retryMoveFolders() {
     if (!moveMessage) return;
-    void loadMoveFolders(moveMessage);
+    void loadMoveFolders(moveMessage, true);
   }
 
   async function chooseMoveFolder(f: Folder) {
@@ -1198,37 +1050,35 @@
   async function runBatch(op: BatchOp) {
     if (batchBusy || selectedIds.size === 0) return;
     const ids = [...selectedIds];
+    const selected = messages.filter((m) => selectedIds.has(m.id));
+    const labels = new Map(selected.map((m) => [m.id, m.subject || t('list.noSubject')]));
+    const scopes = new Set(selected.map((m) => m.mailboxId));
+    const handle = inboxCache.optimisticActive(ids, op);
     batchBusy = true;
     try {
-      const res = await api.messages.mutate({ ids, op });
+      const res = await api.messages.mutate({ ids, op }, scopes.size === 1 ? selected[0].mailboxId : undefined);
       const results = res.results || [];
       const okIds = new Set<string>();
+      const failedIds: string[] = [];
       const failed: { id: string; label: string; reason: string }[] = [];
       for (const id of ids) {
         const r = results.find((x) => x.id === id);
         if (r?.ok) {
           okIds.add(id);
         } else {
-          const row = messages.find((m) => m.id === id);
+          failedIds.push(id);
           failed.push({
             id,
-            label: row?.subject || t('list.noSubject'),
+            label: labels.get(id) || t('list.noSubject'),
             reason: r?.error || (r?.unsupported ? t('error.unsupported') : t('error.generic'))
           });
         }
       }
-      let nextRows = messages.map((m) => {
-        if (!okIds.has(m.id)) return m;
-        if (op === 'read') return { ...m, unread: false };
-        if (op === 'unread') return { ...m, unread: true };
-        if (op === 'flag') return { ...m, flagged: true };
-        if (op === 'unflag') return { ...m, flagged: false };
-        return m;
-      });
-      if (op === 'archive' || op === 'trash' || op === 'junk') nextRows = nextRows.filter((m) => !okIds.has(m.id));
-      if (filter === 'unread' && op === 'read') nextRows = nextRows.filter((m) => !okIds.has(m.id));
-      if (filter === 'flagged' && op === 'unflag') nextRows = nextRows.filter((m) => !okIds.has(m.id));
-      messages = nextRows;
+      if (failedIds.length === 0) handle?.commit();
+      else {
+        handle?.commit([...okIds]);
+        handle?.rollback(failedIds);
+      }
       selectedIds = new Set();
       selectMode = false;
       if (selectedId && okIds.has(selectedId) && (op === 'archive' || op === 'trash')) {
@@ -1239,41 +1089,25 @@
       } else {
         app.toast({ title: t('list.batchResultAllOk', { ok: okIds.size }), variant: 'success', duration: 2600 });
       }
-      void loadMailboxesState(false);
     } catch (err) {
+      handle?.rollback();
       app.toast({ title: localizeError(err), variant: 'destructive' });
     } finally {
       batchBusy = false;
     }
   }
 
-  function handleReaderChanged(ev: { id: string; op: string; folderId?: string }) {
+  function handleReaderChanged(ev: { id: string; op: string }) {
     if (ev.op === 'open') {
       openMessage(ev.id);
-      return;
     }
-    if (ev.op === 'archive' || ev.op === 'trash' || ev.op === 'move') {
-      messages = messages.filter((m) => m.id !== ev.id);
-    } else {
-      messages = messages.map((m) => {
-        if (m.id !== ev.id) return m;
-        if (ev.op === 'read') return { ...m, unread: false };
-        if (ev.op === 'unread') return { ...m, unread: true };
-        if (ev.op === 'flag') return { ...m, flagged: true };
-        if (ev.op === 'unflag') return { ...m, flagged: false };
-        return m;
-      });
-      if (filter === 'unread' && ev.op === 'read') messages = messages.filter((m) => m.id !== ev.id);
-      if (filter === 'flagged' && ev.op === 'unflag') messages = messages.filter((m) => m.id !== ev.id);
-    }
-    void loadMailboxesState(false);
   }
 
   async function resumeWorkers() {
     try {
       await api.maintenance.resumeWorkers();
-      await statusStore.refresh({ fresh: true }).catch(() => null);
-      await loadMailboxesState(false);
+      await statusStore.refreshSummary(true);
+      await resources.getMailboxes().catch(() => null);
       app.toast({ title: t('settings.maintenance.resumed'), variant: 'success' });
     } catch (err) {
       app.toast({ title: localizeError(err), variant: 'destructive' });
@@ -1314,6 +1148,9 @@
     <MailSidebar
       {mailboxes}
       {status}
+      loading={mailboxesLoading}
+      failed={mailboxesFailed}
+      onretry={refreshMailboxes}
       {mailboxId}
       {folderId}
       {folderRole}
@@ -1357,6 +1194,9 @@
         <MailSidebar
           {mailboxes}
           {status}
+          loading={mailboxesLoading}
+          failed={mailboxesFailed}
+          onretry={refreshMailboxes}
           {mailboxId}
           {folderId}
           {folderRole}
@@ -1487,7 +1327,7 @@
 
       {#if listError && messages.length > 0}
         <Banner variant="destructive" className="mx-3 mt-2">
-          {#snippet actions()}<Button variant="outline" size="sm" onclick={() => loadMessages(false)}>{t('list.retry')}</Button>{/snippet}
+          {#snippet actions()}<Button variant="outline" size="sm" onclick={retryList}>{t('list.retry')}</Button>{/snippet}
           <span class="min-w-0 flex-1">{listError}</span>
         </Banner>
       {/if}
@@ -1512,7 +1352,7 @@
             <span class="empty-icon"><WifiOff class="size-5" aria-hidden="true" /></span>
             <p class="empty-title">{t('list.errorTitle')}</p>
             <p class="empty-sub">{listError}</p>
-            <Button variant="outline" size="sm" className="mt-3" onclick={() => loadMessages(false)}>{t('list.retry')}</Button>
+            <Button variant="outline" size="sm" className="mt-3" onclick={retryList}>{t('list.retry')}</Button>
           </div>
         {:else if messages.length === 0}
           {#if moreError}
@@ -1529,7 +1369,7 @@
               <p class="empty-sub">{t('list.providerLoadFailed', { names: providerNames() })}</p>
               <Button variant="outline" size="sm" className="mt-3" onclick={() => loadMore(false)}>{t('list.retry')}</Button>
             </div>
-          {:else if !exhausted}
+          {:else if (!exhausted && !activeStalled) || loadingMore}
             <div class="flex items-center justify-center gap-2 py-6 text-xs text-muted-foreground" role="status" aria-live="polite">
               <LoaderCircle class="size-3.5 animate-spin" aria-hidden="true" />
               <span>{t('list.loadingMore')}</span>
@@ -1714,6 +1554,7 @@
         searchScopeMailboxId={mailboxId}
         showBack={singlePane && Boolean(selectedId)}
         onback={closeMessage}
+        onoptimistic={(id, op) => inboxCache.optimisticActive([id], op)}
         onchanged={handleReaderChanged}
         onclose={closeMessage}
       />

@@ -884,6 +884,47 @@ func testDrafts(t *testing.T, s *Store) {
 	if count != 0 {
 		t.Fatalf("draft count missing = %d", count)
 	}
+	// Editable counts ignore rows in other lifecycle states, while the
+	// mailbox maintenance count still includes every draft row.
+	sent := *d
+	sent.ID = "dr_sent"
+	sent.Status = "sent"
+	sent.UpdatedAt = at(31)
+	noErr(t, s.Drafts().CreateDraft(ctx, &sent))
+	discarded := *d
+	discarded.ID = "dr_discarded"
+	discarded.MailboxID = "mb2"
+	discarded.Status = "discarded"
+	discarded.UpdatedAt = at(32)
+	noErr(t, s.Drafts().CreateDraft(ctx, &discarded))
+	for _, tc := range []struct {
+		mailboxID string
+		want      int
+	}{
+		{"mb1", 3},
+		{"mb2", 2},
+	} {
+		got, err := s.Drafts().CountDraftsByMailbox(ctx, tc.mailboxID)
+		noErr(t, err)
+		if got != tc.want {
+			t.Fatalf("CountDraftsByMailbox(%q) = %d, want %d", tc.mailboxID, got, tc.want)
+		}
+	}
+	for _, tc := range []struct {
+		mailboxID string
+		want      int
+	}{
+		{"mb1", 2},
+		{"mb2", 1},
+		{"", 3},
+		{"missing", 0},
+	} {
+		got, err := s.Drafts().CountEditableDrafts(ctx, tc.mailboxID)
+		noErr(t, err)
+		if got != tc.want {
+			t.Fatalf("CountEditableDrafts(%q) = %d, want %d", tc.mailboxID, got, tc.want)
+		}
+	}
 	empty, err := s.Drafts().ListDrafts(ctx, "missing", 10, 0)
 	noErr(t, err)
 	if empty == nil || len(empty) != 0 {

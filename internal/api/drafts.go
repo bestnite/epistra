@@ -6,6 +6,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"mail/internal/app"
 	"mail/internal/compose"
 	"mail/internal/domain"
 )
@@ -58,7 +59,42 @@ type wrDraftOutput struct {
 	Body domain.Draft
 }
 
-func (s *Server) handleDraftCreate(ctx context.Context, in *wrDraftCreateInput) (*wrDraftOutput, error) {
+// wrDraftCreateBody keeps the historical flat draft fields and adds optional
+// enrichment. Nil enrichment fields are omitted when their query fails.
+type wrDraftCreateBody struct {
+	domain.Draft
+	Uploads   *[]domain.Upload  `json:"uploads,omitempty"`
+	Signature *wrDraftSignature `json:"signature,omitempty"`
+}
+
+type wrDraftCreateOutput struct {
+	Body wrDraftCreateBody
+}
+
+// enrichDraftCreate attaches upload metadata and the effective compose
+// signature after the draft has been created. Failures are swallowed so a
+// successful creation never returns an error that would trigger a duplicate
+// retry; omitted fields are the fallback for clients.
+func enrichDraftCreate(ctx context.Context, core *app.Core, body *wrDraftCreateBody) {
+	if body == nil || core == nil || ctx.Err() != nil {
+		return
+	}
+	if len(body.InlineUploadIDs)+len(body.AttachmentIDs) == 0 {
+		body.Uploads = &[]domain.Upload{}
+	} else if core.Compose != nil {
+		if _, uploads, err := core.Compose.GetDraft(ctx, body.ID); err == nil {
+			if uploads == nil {
+				uploads = []domain.Upload{}
+			}
+			body.Uploads = &uploads
+		}
+	}
+	if sig, ok := loadDraftSignature(ctx, core, body.MailboxID); ok {
+		body.Signature = &sig
+	}
+}
+
+func (s *Server) handleDraftCreate(ctx context.Context, in *wrDraftCreateInput) (*wrDraftCreateOutput, error) {
 	_, core, err := s.authWeb(ctx, in.Session, in.CSRF, true)
 	if err != nil {
 		return nil, err
@@ -74,7 +110,9 @@ func (s *Server) handleDraftCreate(ctx context.Context, in *wrDraftCreateInput) 
 	if nd == nil {
 		return nil, APIError(http.StatusInternalServerError, "internal_error", "internal server error")
 	}
-	return &wrDraftOutput{Body: *nd}, nil
+	body := wrDraftCreateBody{Draft: *nd}
+	enrichDraftCreate(ctx, core, &body)
+	return &wrDraftCreateOutput{Body: body}, nil
 }
 
 // --- GET /api/drafts/{id} ---

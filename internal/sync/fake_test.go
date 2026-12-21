@@ -378,11 +378,19 @@ func (r fSyncStates) PutSyncState(ctx context.Context, st *domain.SyncState) err
 }
 
 func (r fSyncStates) ListSyncStates(ctx context.Context, mailboxID string) ([]domain.SyncState, error) {
+	return r.listStates(mailboxID, "")
+}
+
+func (r fSyncStates) ListInboxStates(ctx context.Context) ([]domain.SyncState, error) {
+	return r.listStates("", "inbox")
+}
+
+func (r fSyncStates) listStates(mailboxID, scope string) ([]domain.SyncState, error) {
 	r.s.lock()
 	defer r.s.unlock()
 	out := []domain.SyncState{}
 	for _, st := range r.s.data.syncStates {
-		if st.MailboxID == mailboxID {
+		if (mailboxID == "" || st.MailboxID == mailboxID) && (scope == "" || st.Scope == scope) {
 			out = append(out, *cloneState(st))
 		}
 	}

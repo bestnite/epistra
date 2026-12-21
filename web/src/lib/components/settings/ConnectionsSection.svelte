@@ -2,14 +2,16 @@
   import { onDestroy, onMount } from 'svelte';
   import {
     ApiError, api,
-    type ConnectionsResponse, type ConnectionProvider, type Folder, type MailboxTestResult, type MailboxView
+    type ConnectionsResponse, type ConnectionProvider, type Folder, type MailboxTestResult, type MailboxView, type StatusMailbox
   } from '$lib/api';
   import {
     t, localizeError, localizeApiErrorWithCode, errorCategory, mailboxStateLabel, providerName, folderRoleLabel, hasKey
   } from '$lib/i18n/index.svelte';
   import { app } from '$lib/state.svelte';
   import { router } from '$lib/router.svelte';
-  import { announceSyncStarted, onSyncStarted } from '$lib/sync-bus';
+  import { announceSyncStarted } from '$lib/sync-bus';
+  import { resources } from '$lib/resources.svelte';
+  import { statusStore } from '$lib/status.svelte';
   import { copyText, formatDate as fmtDate } from '$lib/utils';
   import Button from '$lib/components/ui/Button.svelte';
   import IconButton from '$lib/components/ui/IconButton.svelte';
@@ -40,9 +42,11 @@
   let { mailboxes: propMailboxes = [], onChanged }: Props = $props();
 
   let providers = $state<ConnectionsResponse['providers'] | null>(null);
-  let mailboxes = $state<MailboxView[]>([]);
   let loading = $state(true);
   let loadError = $state('');
+  const summaryById = $derived(new Map((statusStore.summary?.mailboxes || []).map((m) => [m.id, m])));
+  const baseMailboxes = $derived(resources.mailboxes ?? propMailboxes);
+  const mailboxes = $derived(baseMailboxes.map((m) => mergeLiveStatus(m, summaryById.get(m.id))));
 
   // Provider client configuration
   let providerEdits = $state<Record<'gmail' | 'graph', { clientId: string; secret: string; saving: boolean; error: string }>>({
@@ -119,11 +123,13 @@
   });
 
   const MAPPABLE_ROLES = ['inbox', 'sent', 'drafts', 'trash', 'junk', 'archive'] as const;
-  const SYNC_POLL_INTERVAL_MS = 2000;
-  const SYNC_POLL_TIMEOUT_MS = 120000;
-  let syncPollTimer: ReturnType<typeof setTimeout> | undefined;
-  let syncPollSeq = 0;
-  let stopSyncEvents: (() => void) | undefined;
+  const SYNC_WATCH_TIMEOUT_MS = 120000;
+  let stopResources: (() => void) | undefined;
+  let syncWatch: {
+    mailboxId: string;
+    baseline?: { lastAttemptAt?: string; lastSuccessAt?: string; lastError?: string };
+    expiresAt: number;
+  } | null = null;
   const tlsOptions = $derived([
     { value: 'tls', label: t('settings.connections.tlsImplicit') },
     { value: 'starttls', label: t('settings.connections.tlsStarttls') }
@@ -170,10 +176,7 @@
     if (oauth || q.get('connected') || q.get('error')) router.replaceQuery({}, '/settings/connections');
     void (async () => {
       await loadAll();
-      if (!oauthSuccess) {
-        if (mailboxSyncBusy(mailboxes)) pollMailboxSync();
-        return;
-      }
+      if (!oauthSuccess) return;
       const target = oauthMailbox ? mailboxes.find((m) => m.id === oauthMailbox) : undefined;
       if (oauthSuccess && oauthMailbox && !oauthReconnected) {
         historyTarget = { id: oauthMailbox, name: target?.name || target?.email || providerName(provider) || '' };
@@ -184,27 +187,47 @@
         // reconnected mailbox already has a previous lastSuccessAt, so watch
         // for the immediate trigger to record a new attempt instead.
         const watchAttempt = Boolean(target && !target.initialSync && target.lastSuccessAt);
-        const since = watchAttempt && target
-          ? { lastAttemptAt: target.lastAttemptAt, lastSuccessAt: target.lastSuccessAt }
+        const baseline = watchAttempt && target
+          ? { lastAttemptAt: target.lastAttemptAt, lastSuccessAt: target.lastSuccessAt, lastError: target.lastError }
           : undefined;
-        if (since || mailboxSyncBusy(mailboxes, oauthMailbox)) {
-          pollMailboxSync(oauthMailbox, since, SYNC_POLL_TIMEOUT_MS);
-        }
-      } else if (mailboxSyncBusy(mailboxes)) {
-        pollMailboxSync(undefined, undefined, SYNC_POLL_TIMEOUT_MS);
+        watchMailboxSync(oauthMailbox, baseline);
       }
     })();
-    stopSyncEvents = onSyncStarted(() => {
-      void refreshMailboxes().then(() => {
-        if (mailboxSyncBusy(mailboxes)) pollMailboxSync();
-      });
+    stopResources = resources.subscribe((event) => {
+      if (document.hidden) return;
+      if (event.kind === 'resume' || event.kind === 'mail' || event.kind === 'mailboxes' || event.kind === 'purge') {
+        void resources.getMailboxes().catch(() => {
+          // Keep the last list; the next invalidation or manual reload retries.
+        });
+      }
     });
   });
 
   onDestroy(() => {
-    stopSyncEvents?.();
-    stopSyncPolling();
+    stopResources?.();
+    clearSyncWatch();
   });
+
+  $effect(() => {
+    completeSyncWatch(summaryById);
+  });
+
+  function mergeLiveStatus(m: MailboxView, live?: StatusMailbox): MailboxView {
+    if (!live) return m;
+    return {
+      ...m,
+      state: live.state as MailboxView['state'],
+      lastSuccessAt: live.lastSuccessAt,
+      lastAttemptAt: live.lastAttemptAt,
+      nextRunAt: live.nextRunAt,
+      lastError: live.lastError,
+      possibleGap: Boolean(live.possibleGap),
+      gapNote: live.gapNote,
+      initialSync: live.initialSync,
+      running: live.running,
+      progress: live.progress
+    };
+  }
 
   function oauthErrorDescription(q: URLSearchParams): string {
     const reason = q.get('reason') || q.get('error') || '';
@@ -221,18 +244,21 @@
     loading = true;
     loadError = '';
     try {
+      const epoch = resources.epoch;
+      const version = resources.mailboxRevision;
       const res = await api.connections.get();
+      if (epoch !== resources.epoch) return;
       providers = res.providers;
-      mailboxes = res.mailboxes?.length ? res.mailboxes : propMailboxes;
+      // The connections payload already embeds mailboxes; reuse it instead of
+      // issuing a second list request, and seed the shared resources cache so
+      // the settings shell sees mailboxes even on a direct /connections link.
+      if (version === resources.mailboxRevision && Array.isArray(res.mailboxes)) resources.setMailboxes(res.mailboxes);
+      else await resources.getMailboxes();
       for (const id of ['gmail', 'graph'] as const) {
         providerEdits[id].clientId = res.providers?.[id]?.clientId || '';
         providerEdits[id].secret = '';
         providerEdits[id].error = '';
       }
-      try {
-        const list = await api.mailboxes.list();
-        if (list.length || !mailboxes.length) mailboxes = list;
-      } catch { /* keep connections response mailboxes */ }
     } catch (err) {
       loadError = localizeError(err);
     } finally {
@@ -240,69 +266,62 @@
     }
   }
 
+  function refreshLiveStatus() {
+    void statusStore.refreshSummary().catch(() => {
+      // The summary keeps its last snapshot and retries on the next poll.
+    });
+  }
+
   async function refreshMailboxes() {
     try {
-      const list = await api.mailboxes.list();
-      mailboxes = list;
+      await resources.getMailboxes();
     } catch (err) {
       app.toast({ title: localizeError(err), variant: 'destructive' });
     }
     await onChanged?.();
   }
 
-  function mailboxSyncBusy(
-    list: MailboxView[],
-    targetId?: string,
-    since?: { lastAttemptAt?: string; lastSuccessAt?: string }
-  ): boolean {
-    if (list.some((m) => Boolean(m.progress) || Boolean(m.running))) return true;
-    if (list.some((m) => m.state === 'active' && !m.lastError && (m.initialSync || !m.lastSuccessAt))) return true;
-    if (!targetId || !since) return false;
-    const target = list.find((m) => m.id === targetId);
-    if (!target || target.state !== 'active' || target.lastError) return false;
-    return target.lastAttemptAt === since.lastAttemptAt && target.lastSuccessAt === since.lastSuccessAt;
+  function clearSyncWatch() {
+    syncWatch = null;
   }
 
-  function stopSyncPolling() {
-    syncPollSeq += 1;
-    if (syncPollTimer) {
-      clearTimeout(syncPollTimer);
-      syncPollTimer = undefined;
-    }
-  }
-
-  function pollMailboxSync(
-    targetId?: string,
-    since?: { lastAttemptAt?: string; lastSuccessAt?: string },
-    timeoutMs = SYNC_POLL_TIMEOUT_MS
+  function watchMailboxSync(
+    mailboxId: string,
+    baseline?: { lastAttemptAt?: string; lastSuccessAt?: string; lastError?: string }
   ) {
-    stopSyncPolling();
-    const seq = syncPollSeq;
-    let deadline = Date.now() + timeoutMs;
-    const tick = async () => {
-      if (seq !== syncPollSeq) return;
-      try {
-        const list = await api.mailboxes.list();
-        if (seq !== syncPollSeq) return;
-        mailboxes = list;
-      } catch {
-        // Keep the last list and retry until the deadline.
-      }
-      if (seq !== syncPollSeq) return;
-      if (!mailboxSyncBusy(mailboxes, targetId, since)) {
-        await onChanged?.();
-        return;
-      }
-      // A baseline may run for many minutes; keep polling as long as the
-      // server reports concrete progress.
-      if (mailboxes.some((m) => m.progress)) deadline = Date.now() + timeoutMs;
-      if (Date.now() >= deadline) return;
-      syncPollTimer = setTimeout(() => {
-        syncPollTimer = undefined;
-        void tick();
-      }, SYNC_POLL_INTERVAL_MS);
-    };
-    void tick();
+    syncWatch = { mailboxId, baseline, expiresAt: Date.now() + SYNC_WATCH_TIMEOUT_MS };
+    completeSyncWatch(summaryById);
+  }
+
+  function completeSyncWatch(byId: Map<string, StatusMailbox>) {
+    const watch = syncWatch;
+    if (!watch) return;
+    const live = byId.get(watch.mailboxId);
+    if (!live) {
+      if (Date.now() > watch.expiresAt) clearSyncWatch();
+      return;
+    }
+    if (live.running || live.progress) {
+      if (live.progress) watch.expiresAt = Date.now() + SYNC_WATCH_TIMEOUT_MS;
+      else if (Date.now() > watch.expiresAt) clearSyncWatch();
+      return;
+    }
+    let done: boolean;
+    if (watch.baseline) {
+      done = live.lastAttemptAt !== watch.baseline.lastAttemptAt ||
+        live.lastSuccessAt !== watch.baseline.lastSuccessAt ||
+        live.lastError !== watch.baseline.lastError;
+    } else {
+      done = !live.initialSync && (Boolean(live.lastSuccessAt) || Boolean(live.lastError));
+    }
+    if (!done) {
+      if (Date.now() > watch.expiresAt) clearSyncWatch();
+      return;
+    }
+    clearSyncWatch();
+    queueMicrotask(() => {
+      void onChanged?.();
+    });
   }
 
   async function copyCallback(provider: 'gmail' | 'graph') {
@@ -386,7 +405,7 @@
 
   async function mailboxAction(m: MailboxView, action: 'pause' | 'resume' | 'reconnect' | 'refresh') {
     if (actionBusy[m.id]) return;
-    const since = { lastAttemptAt: m.lastAttemptAt, lastSuccessAt: m.lastSuccessAt };
+    const baseline = { lastAttemptAt: m.lastAttemptAt, lastSuccessAt: m.lastSuccessAt, lastError: m.lastError };
     actionBusy = { ...actionBusy, [m.id]: action };
     try {
       if (action === 'pause') {
@@ -408,10 +427,9 @@
         announceSyncStarted();
         app.toast({ title: t('settings.connections.reconnect'), variant: 'success', duration: 1800 });
       }
+      refreshLiveStatus();
       await refreshMailboxes();
-      if (mailboxSyncBusy(mailboxes, m.id, since)) {
-        pollMailboxSync(m.id, since, SYNC_POLL_TIMEOUT_MS);
-      }
+      if (action !== 'pause') watchMailboxSync(m.id, baseline);
     } catch (err) {
       app.toast({ title: localizeError(err), variant: 'destructive' });
     } finally {
@@ -437,7 +455,7 @@
   async function clearMailboxCache() {
     const m = clearCacheTarget;
     if (!m) return;
-    const since = { lastAttemptAt: m.lastAttemptAt, lastSuccessAt: m.lastSuccessAt };
+    const baseline = { lastAttemptAt: m.lastAttemptAt, lastSuccessAt: m.lastSuccessAt, lastError: m.lastError };
     actionBusy = { ...actionBusy, [m.id]: 'clear-cache' };
     try {
       await api.mailboxes.clearCache(m.id);
@@ -445,10 +463,9 @@
       clearCacheOpen = false;
       clearCacheTarget = null;
       app.toast({ title: t('settings.connections.clearCacheDone'), variant: 'success' });
+      refreshLiveStatus();
       await refreshMailboxes();
-      if (mailboxSyncBusy(mailboxes, m.id, since)) {
-        pollMailboxSync(m.id, since, SYNC_POLL_TIMEOUT_MS);
-      }
+      watchMailboxSync(m.id, baseline);
     } catch (err) {
       clearCacheOpen = false;
       app.toast({ title: localizeError(err), variant: 'destructive' });
@@ -477,6 +494,8 @@
       blockedTarget = null;
       removingTarget = null;
       app.toast({ title: t('settings.connections.removed'), variant: 'success' });
+      clearSyncWatch();
+      refreshLiveStatus();
       await refreshMailboxes();
     } catch (err) {
       removeOpen = false;
@@ -525,6 +544,8 @@
       blockedTarget = null;
       blockedInfo = { unresolvedAttempts: 0, draftCount: 0, detail: '' };
       app.toast({ title: t('settings.connections.removed'), variant: 'success' });
+      clearSyncWatch();
+      refreshLiveStatus();
       await refreshMailboxes();
     } catch (err) {
       if (err instanceof ApiError && err.status === 409) {
@@ -787,12 +808,13 @@
       const created = await api.mailboxes.create(payload);
       addOpen = false;
       announceSyncStarted();
+      refreshLiveStatus();
       app.toast({ title: t('settings.connections.mailboxCreated'), variant: 'success' });
       historyTarget = { id: created.id, name: created.name || created.email || '' };
       historyOpen = true;
       await refreshMailboxes();
       await loadAll();
-      pollMailboxSync(created?.id, undefined, SYNC_POLL_TIMEOUT_MS);
+      if (created?.id) watchMailboxSync(created.id);
     } catch (err) {
       if (err instanceof ApiError && err.status === 422) {
         createFieldErrors = err.fieldErrors();
@@ -1300,6 +1322,6 @@
   allowNone
   onDone={async () => {
     await loadAll();
-    if (historyTarget?.id) pollMailboxSync(historyTarget.id, undefined, SYNC_POLL_TIMEOUT_MS);
+    if (historyTarget?.id) watchMailboxSync(historyTarget.id);
   }}
 />

@@ -3,6 +3,7 @@
   import { ApiError, api, type Folder, type MailboxView } from '$lib/api';
   import { t, localizeError, localizeApiErrorWithCode, folderRoleLabel, providerName } from '$lib/i18n/index.svelte';
   import { app } from '$lib/state.svelte';
+  import { resources } from '$lib/resources.svelte';
   import { router } from '$lib/router.svelte';
   import { cn } from '$lib/utils';
   import Button from '$lib/components/ui/Button.svelte';
@@ -142,8 +143,9 @@
     foldersLoading = true;
     foldersError = '';
     try {
-      const res = await api.mailboxes.folders(mb.id);
-      folders = res.folders || [];
+      const nextFolders = await resources.getFolders(mb.id, toast);
+      if (mb.id !== mailboxId) return;
+      folders = nextFolders;
       if (Object.keys(folderMapping).length === 0) {
         const derived = deriveMappingFromFolders(folders);
         if (Object.keys(derived).length) {
@@ -161,9 +163,9 @@
       }
       if (toast) app.toast({ title: t('settings.identity.foldersRefresh'), variant: 'success', duration: 1800 });
     } catch (err) {
-      foldersError = localizeError(err);
+      if (mb.id === mailboxId) foldersError = localizeError(err);
     } finally {
-      foldersLoading = false;
+      if (mb.id === mailboxId) foldersLoading = false;
     }
   }
 

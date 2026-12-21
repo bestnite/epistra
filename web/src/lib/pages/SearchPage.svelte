@@ -5,6 +5,7 @@
   } from '$lib/api';
   import { t, localizeError, hasKey, currentLocale } from '$lib/i18n/index.svelte';
   import { saveScroll, readScroll } from '$lib/state.svelte';
+  import { resources } from '$lib/resources.svelte';
   import { router } from '$lib/router.svelte';
   import { cn, formatDate, formatMessageDate } from '$lib/utils';
   import { clock } from '$lib/clock.svelte';
@@ -161,8 +162,8 @@
   async function init() {
     try {
       const [list, settings] = await Promise.all([
-        api.mailboxes.list().catch(() => [] as MailboxView[]),
-        api.settings.get().catch(() => null)
+        resources.getMailboxes().catch(() => [] as MailboxView[]),
+        resources.getSettings().catch(() => null)
       ]);
       mailboxes = list.sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0));
       mailboxesLoaded = true;
