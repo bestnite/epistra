@@ -107,6 +107,9 @@ func TestSPAFallbackAndAPI404(t *testing.T) {
 	if got := rec.Header().Get("Cache-Control"); !strings.Contains(got, "no-cache") {
 		t.Errorf("index Cache-Control = %q", got)
 	}
+	if got := rec.Header().Get("Cache-Control"); !strings.Contains(got, "no-transform") {
+		t.Errorf("index Cache-Control = %q, want no-transform", got)
+	}
 	if rec.Header().Get("Content-Security-Policy") == "" {
 		t.Errorf("index missing CSP")
 	}

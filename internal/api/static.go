@@ -83,7 +83,9 @@ func (s *Server) serveSPA(w http.ResponseWriter, r *http.Request) {
 	}
 	h := w.Header()
 	h.Set("Content-Type", "text/html; charset=utf-8")
-	h.Set("Cache-Control", "no-cache, must-revalidate")
+	// Disallow response body transforms so Cloudflare does not inject its
+	// JavaScript Detections and Web Analytics scripts into the strict-CSP SPA.
+	h.Set("Cache-Control", "no-cache, no-transform, must-revalidate")
 	h.Set("Content-Security-Policy", spaContentSecurityPolicy)
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Referrer-Policy", "no-referrer")
