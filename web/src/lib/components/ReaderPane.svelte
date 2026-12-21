@@ -1807,7 +1807,13 @@
       config.FORBID_ATTR = [...(config.FORBID_ATTR as string[]), 'style', 'class', 'bgcolor', 'background', 'width', 'height'];
     }
     const clean = DOMPurify.sanitize(raw, config) as string;
-    const dark = app.isDark;
+    // Simplified HTML has no sender styling, so it follows the app theme.
+    // Full HTML keeps the sender's palette and therefore always uses a light
+    // canvas and dark default text; applying a dark-theme foreground would
+    // make unstyled text invisible on white mail backgrounds.
+    const dark = isSimplified && app.isDark;
+    const background = dark ? 'oklch(14% 0 0)' : '#ffffff';
+    const colorScheme = dark ? 'dark' : 'light';
     const fg = dark ? '#e8e8e8' : '#1a1a1a';
     const muted = dark ? '#a3a3a3' : '#6b6b6b';
     const border = dark ? '#3a3a3a' : '#d8d8d8';
@@ -1816,7 +1822,7 @@
     const quote = dark ? '#8d8d8d' : '#5b5b5b';
     const csp = "default-src 'none'; img-src data: blob:; style-src 'unsafe-inline'; font-src 'none'; media-src 'none'; frame-src 'none'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
     return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${csp}"><meta name="referrer" content="no-referrer"><meta name="viewport" content="width=device-width, initial-scale=1"><style>
-html,body{margin:0;padding:0;background:transparent;}
+html,body{margin:0;padding:0;background:${background};color-scheme:${colorScheme};}
 body{font-family:ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,"Noto Sans SC",sans-serif;font-size:${app.densityPref === 'compact' ? '87.5%' : '100%'};line-height:1.6;color:${fg};overflow-wrap:break-word;padding:2px 2px 10px;}
 p{margin:0 0 .75em;}
 a[data-mail-link-id]{color:inherit;text-decoration:underline;text-underline-offset:2px;cursor:pointer;}
