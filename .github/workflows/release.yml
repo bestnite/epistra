@@ -1,5 +1,5 @@
 # Tag-triggered release pipeline: GoReleaser builds the binaries, publishes the
-# Forgejo release, and pushes the multi-architecture Docker Hub image.
+# GitHub release, and pushes the multi-architecture Docker Hub image.
 #
 # Required repository configuration:
 #   Variable DOCKER_USERNAME: Docker Hub account (also used in the image name)
@@ -11,8 +11,11 @@ on:
     tags:
       - 'v*'
 
+permissions:
+  contents: write
+
 concurrency:
-  group: release-${{ forgejo.ref }}
+  group: release-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -43,11 +46,10 @@ jobs:
           username: ${{ vars.DOCKER_USERNAME }}
           password: ${{ secrets.DOCKER_PASSWORD }}
       - name: Release with GoReleaser
-        # Not mirrored by the default Forgejo actions URL, so reference GitHub directly.
-        uses: https://github.com/goreleaser/goreleaser-action@v6
+        uses: goreleaser/goreleaser-action@v6
         with:
           version: v2.18.2
           args: release --clean
         env:
-          GITEA_TOKEN: ${{ forgejo.token }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           DOCKER_USERNAME: ${{ vars.DOCKER_USERNAME }}

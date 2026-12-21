@@ -1,5 +1,5 @@
-# GoReleaser configuration for tag-triggered Forgejo releases and Docker Hub images.
-# Invoked by .forgejo/workflows/release.yml.
+# GoReleaser configuration for tag-triggered GitHub releases and Docker Hub images.
+# Invoked by .github/workflows/release.yml.
 
 version: 2
 
@@ -65,7 +65,7 @@ dockers_v2:
     labels:
       org.opencontainers.image.title: epistra
       org.opencontainers.image.description: Self-hosted webmail client
-      org.opencontainers.image.source: https://git.nite07.com/nite/epistra
+      org.opencontainers.image.source: https://github.com/bestnite/epistra
 
 changelog:
   sort: asc
@@ -94,18 +94,9 @@ changelog:
       regexp: ".*"
       order: 9
 
-gitea_urls:
-  # Forgejo exposes the Gitea API.
-  api: https://git.nite07.com/api/v1
-  download: https://git.nite07.com
-
-# Forgejo Actions injects GITHUB_TOKEN automatically; force the Gitea publisher
-# so GoReleaser uses GITEA_TOKEN for the release upload.
-force_token: gitea
-
 release:
-  gitea:
-    owner: nite
+  github:
+    owner: bestnite
     name: epistra
   draft: false
   prerelease: auto
