@@ -85,4 +85,4 @@ jobs:
         run: |
           suffix=""
           if [ "${{ matrix.goos }}" = "windows" ]; then suffix=".exe"; fi
-          GOOS=${{ matrix.goos }} GOARCH=${{ matrix.goarch }} go build -trimpath -o "dist/maild-${{ matrix.goos }}-${{ matrix.goarch }}${suffix}" ./cmd/maild
+          GOOS=${{ matrix.goos }} GOARCH=${{ matrix.goarch }} go build -trimpath -o "dist/mail-${{ matrix.goos }}-${{ matrix.goarch }}${suffix}" ./cmd/mail
