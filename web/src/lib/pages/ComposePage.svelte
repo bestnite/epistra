@@ -255,7 +255,7 @@
     // A sender switch that is already writing to the server must finish before
     // the page can be left; no extra dialog is needed while it is in flight.
     if (senderSwitching) return false;
-    if (!dirty && !saving) return true;
+    if (!dirty && !saving && (draft.id || !hasComposeContent())) return true;
     if (leaveOpen) return false;
     pendingPopHref = to.href;
     leaveOpen = true;
@@ -290,6 +290,13 @@
     if (!ready || !draft) return;
     if (snap === lastSnapshot) return;
     lastSnapshot = snap;
+    if (!draft.id && !hasComposeContent()) {
+      dirty = false;
+      savedAt = '';
+      saveError = '';
+      clearAutosave();
+      return;
+    }
     dirty = true;
     savedAt = '';
     scheduleAutosave();
@@ -366,11 +373,124 @@
     }
     if (!value || typeof value !== 'object') return empty;
     const v = value as Partial<SignatureValue>;
-    return {
+    return normalizeSignature({
       html: typeof v.html === 'string' ? v.html : '',
       text: typeof v.text === 'string' ? v.text : '',
       inlineUploadIds: Array.isArray(v.inlineUploadIds) ? v.inlineUploadIds : []
-    };
+    });
+  }
+
+  function normalizeSignature(raw: SignatureValue): SignatureValue {
+    let html = sanitizeSignatureHTML(raw.html || '');
+    let text = (raw.text || '').replace(/\r\n?/g, '\n').replace(/\n+$/, '');
+    if (!html.trim() && text.trim()) html = signatureHTMLFromText(text);
+    if (!text.trim() && html.trim()) text = signatureTextFromHTML(html);
+    return { html, text, inlineUploadIds: Array.isArray(raw.inlineUploadIds) ? raw.inlineUploadIds : [] };
+  }
+
+  function sanitizeSignatureHTML(raw: string): string {
+    if (!raw || !raw.trim()) return '';
+    try {
+      const clean = DOMPurify.sanitize(raw, {
+        ALLOWED_TAGS: ['p', 'br', 'div', 'span', 'strong', 'b', 'em', 'i', 'u', 's', 'a', 'ul', 'ol', 'li', 'blockquote', 'table', 'thead', 'tbody', 'tr', 'td', 'th', 'h1', 'h2', 'h3', 'h4', 'img', 'hr', 'sub', 'sup', 'code', 'pre'],
+        ALLOWED_ATTR: ['href', 'title', 'target', 'rel', 'class', 'style', 'src', 'alt', 'width', 'height', 'colspan', 'rowspan', 'data-upload-id']
+      });
+      const doc = new DOMParser().parseFromString(`<div id="r">${clean}</div>`, 'text/html');
+      const root = doc.getElementById('r');
+      if (!root) return '';
+      root.querySelectorAll('img').forEach((img) => {
+        if (!img.getAttribute('data-upload-id')) {
+          img.remove();
+          return;
+        }
+        img.removeAttribute('src');
+      });
+      return root.innerHTML;
+    } catch {
+      return '';
+    }
+  }
+
+  function signatureHTMLFromText(text: string): string {
+    if (!text || !text.trim()) return '';
+    return text.replace(/\r\n?/g, '\n').split('\n').map((line) => {
+      if (!line) return '<p><br></p>';
+      const safe = line.replace(/[&<>"']/g, (ch) => (
+        ch === '&' ? '&amp;' : ch === '<' ? '&lt;' : ch === '>' ? '&gt;' : ch === '"' ? '&quot;' : '&#39;'
+      ));
+      return `<p>${safe}</p>`;
+    }).join('');
+  }
+
+  function signatureBlockHTML(html: string): string {
+    return html ? `<div data-mail-signature="auto" class="mail-signature-block">${html}</div>` : '';
+  }
+
+  function signatureTextFromHTML(html: string): string {
+    if (!html || !html.trim()) return '';
+    try {
+      const doc = new DOMParser().parseFromString(`<div id="r">${html}</div>`, 'text/html');
+      const root = doc.getElementById('r');
+      if (!root) return '';
+      root.querySelectorAll('br').forEach((br) => br.replaceWith('\n'));
+      root.querySelectorAll('p, div, li, blockquote, h1, h2, h3, h4, h5, h6, tr').forEach((el) => el.append('\n'));
+      return (root.textContent || '')
+        .replace(/\u00a0/g, ' ')
+        .replace(/\r\n?/g, '\n')
+        .replace(/[ \t]+\n/g, '\n')
+        .replace(/\n{3,}/g, '\n\n')
+        .trim();
+    } catch {
+      return '';
+    }
+  }
+
+  function richHtmlHasContent(html: string): boolean {
+    if (!html || !html.trim()) return false;
+    try {
+      const doc = new DOMParser().parseFromString(`<div id="r">${html}</div>`, 'text/html');
+      const root = doc.getElementById('r');
+      if (!root) return false;
+      root.querySelectorAll('[data-mail-signature]').forEach((node) => node.remove());
+      if ((root.textContent || '').replace(/\u00a0/g, ' ').trim()) return true;
+      return Boolean(root.querySelector('img[data-upload-id], table, hr, blockquote'));
+    } catch {
+      return true;
+    }
+  }
+
+  function bodyHasUserContent(): boolean {
+    if (mode === 'rich') {
+      const st = richSignatureState();
+      if (st?.present && signatureAuto && signatureBaseline && st.baseline !== signatureBaseline) return true;
+      return richHtmlHasContent(bodyHtml);
+    }
+    const text = bodyText.replace(/\r\n?/g, '\n');
+    const trimmed = text.trimEnd();
+    if (!trimmed.trim()) return false;
+    const sig = signatureAuto ? signatureOriginalText.replace(/\r\n?/g, '\n').trimEnd() : '';
+    if (sig && trimmed.endsWith(sig)) {
+      return trimmed.slice(0, trimmed.length - sig.length).trim().length > 0;
+    }
+    return true;
+  }
+
+  function hasComposeContent(): boolean {
+    if (!draft) return false;
+    if (draft.inReplyTo || draft.quoteHtml || draft.quoteText || draft.unsubscribeDraft) return true;
+    if (to.some((v) => v.trim()) || cc.some((v) => v.trim()) || bcc.some((v) => v.trim())) return true;
+    if (subject.trim() || replyTo.trim()) return true;
+    if (attachmentIds.length > 0 || inlineUploadIds.length > 0) return true;
+    return bodyHasUserContent();
+  }
+
+  function composeNewHref(chosen: string): string {
+    const qs = new URLSearchParams();
+    if (chosen) qs.set('mailboxId', chosen);
+    const back = draftsReturnHref();
+    if (back) qs.set('returnTo', back);
+    const value = qs.toString();
+    return value ? `/compose?${value}` : '/compose';
   }
 
   async function init() {
@@ -414,7 +534,7 @@
       else if (mailboxes.length === 1) chosen = mailboxes[0].id;
       mailboxId = chosen;
       if (chosen) {
-        await createNewDraft(chosen);
+        await startLocalDraft(chosen);
       } else {
         loading = false;
       }
@@ -598,14 +718,14 @@
     }
   }
 
-  async function createNewDraft(chosen: string) {
+  async function startLocalDraft(chosen: string) {
     const token = ++sendSeq;
     mailboxId = chosen;
     loading = true;
     loadError = '';
     draftRetired = '';
     ready = false;
-    busyText = t('compose.creatingDraft');
+    busyText = '';
     leaveOpen = false;
     leaveBusy = false;
     pendingPopHref = '';
@@ -615,32 +735,108 @@
     sendRetrying = false;
     sendResult = { open: false, attempt: null };
     sendError = null;
+    discardOpen = false;
+    conflict.open = false;
+    conflict.busy = '';
+    conflict.error = '';
+    convert.open = false;
+    convert.preview = null;
+    convert.preparing = false;
     clearAttemptWatch();
     clearAutosave();
     abortAllPending();
     revokeAllBlobs();
-    try {
-      const resp = await api.drafts.create({ mailboxId: chosen });
-      if (token !== sendSeq) return;
-      const d = normalizedDraft(resp);
-      if (d.status && d.status !== 'draft') {
-        markDraftRetired(d.status);
-        return;
+    const settingsResp = await resources.getSettings(chosen).catch(() => resources.peekSettings(chosen));
+    if (token !== sendSeq) return;
+    const rawMode = String(settingsValue(settingsResp, 'compose.mode', 'rich') || 'rich').toLowerCase();
+    const nextMode: 'rich' | 'plain' = rawMode === 'plain' ? 'plain' : 'rich';
+    const sig = signatureFromSettings(settingsResp);
+    mailboxId = chosen;
+    mode = nextMode;
+    fromName = '';
+    fromEmail = '';
+    senderCustomOpen = false;
+    priority = 'normal';
+    requestReceipt = false;
+    to = [];
+    cc = [];
+    bcc = [];
+    showBcc = false;
+    replyTo = '';
+    subject = '';
+    bodyHtml = '';
+    bodyText = '';
+    inlineUploadIds = [];
+    attachmentIds = [];
+    uploads = [];
+    imageUrls = {};
+    inlineAlts = {};
+    signatureAuto = false;
+    signatureBaseline = null;
+    signatureOriginal = sig.html || '';
+    signatureOriginalText = sig.text || '';
+    signatureSenderId = chosen;
+    dirty = false;
+    savedAt = '';
+    saveError = '';
+    fieldErrors = {};
+    if (nextMode === 'rich' && sig.html) bodyHtml = signatureBlockHTML(sig.html);
+    draft = normalizedDraft({
+      id: '',
+      mailboxId: chosen,
+      version: 0,
+      mode: nextMode,
+      status: 'draft',
+      createdAt: '',
+      updatedAt: ''
+    } as Draft);
+    activeDraftId = '';
+    version = 0;
+    loading = false;
+    await tick();
+    await tick();
+    if (token !== sendSeq) return;
+    if (nextMode === 'rich') {
+      if (bodyHtml) {
+        signatureBaseline = richEditor?.signatureState?.()?.baseline ?? null;
+        signatureAuto = Boolean(signatureBaseline);
+        void loadUploadPreviews(sig.inlineUploadIds);
+      } else {
+        signatureBaseline = null;
+        signatureAuto = false;
       }
-      lastUrlDraftId = d.id;
-      router.navigate(composeHref(d.id), { replace: true });
-      await loadDraft(d.id, {
-        preloaded: { draft: d, uploads: resp.uploads },
-        signature: resp.signature,
-        isNew: true
-      });
-    } catch (err) {
-      if (token !== sendSeq) return;
-      loading = false;
-      loadError = t('compose.createDraftError', { reason: localizeError(err) });
-    } finally {
-      if (token === sendSeq) busyText = '';
+    } else if (sig.text) {
+      bodyText = sig.text;
+      signatureAuto = true;
+      signatureOriginalText = sig.text;
     }
+    await tick();
+    if (token !== sendSeq) return;
+    lastSnapshot = snapshotValue();
+    dirty = false;
+    ready = true;
+  }
+
+  async function ensureServerDraft(): Promise<boolean> {
+    if (!draft) return false;
+    if (draft.id) return true;
+    const resp = await api.drafts.create({ mailboxId, mode });
+    const created = unwrapDraft(resp);
+    if (!created || !created.id) throw new Error('draft');
+    draft = normalizedDraft({
+      ...draft,
+      id: created.id,
+      version: typeof created.version === 'number' ? created.version : 1,
+      status: created.status || 'draft',
+      createdAt: created.createdAt || draft.createdAt,
+      updatedAt: created.updatedAt || draft.updatedAt
+    });
+    version = draft.version;
+    activeDraftId = draft.id;
+    lastUrlDraftId = draft.id;
+    lastSnapshot = snapshotValue();
+    router.navigate(composeHref(draft.id), { replace: true });
+    return true;
   }
 
   async function fetchSignature(mid: string): Promise<SignatureValue> {
@@ -691,14 +887,21 @@
       return false;
     }
     if (!dirty && !opts.force) return true;
-    const snap = snapshotValue();
-    const payload = buildPayload(version);
+    if (!draft.id && !hasComposeContent()) return true;
     clearAutosave();
     saving = true;
     saveError = '';
     fieldErrors = {};
     try {
-      const res = await api.drafts.update(draft.id, payload);
+      if (!draft.id) {
+        const created = await ensureServerDraft();
+        if (!created) return false;
+      }
+      const targetId = draft.id;
+      if (!targetId) return false;
+      const snap = snapshotValue();
+      const payload = buildPayload(version);
+      const res = await api.drafts.update(targetId, payload);
       const updated = unwrapDraft(res);
       if (!updated) throw new Error('draft');
       const merged = normalizedDraft({ ...draft, ...updated, mailboxId, mode, to: payload.to, cc: payload.cc, bcc: payload.bcc, fromName: payload.fromName, fromEmail: payload.fromEmail, priority: payload.priority, requestReceipt: payload.requestReceipt, subject, replyTo: payload.replyTo, bodyHtml: payload.bodyHtml, bodyText: payload.bodyText, inlineUploadIds, attachmentIds, signatureAuto });
@@ -707,6 +910,7 @@
       savedAt = new Date().toISOString();
       if (snapshotValue() === snap) {
         dirty = false;
+        clearAutosave();
       } else {
         dirty = true;
         scheduleAutosave();
@@ -927,7 +1131,8 @@
     if (!nextId || nextId === mailboxId || senderSwitching) return;
     senderError = '';
     if (!draft) {
-      await createNewDraft(nextId);
+      router.navigate(composeNewHref(nextId), { replace: true });
+      await startLocalDraft(nextId);
       return;
     }
     if (sending) return;
@@ -941,7 +1146,7 @@
         app.toast({ title: t('compose.draftSaving'), variant: 'warning' });
         return;
       }
-      if (dirty) {
+      if (dirty || (!draft.id && hasComposeContent())) {
         const saved = await saveDraft({ manual: true });
         if (!saved) return;
       }
@@ -1023,8 +1228,18 @@
 
   async function switchSender(nextId: string, action: 'none' | 'replace' | 'keep', sig?: SignatureValue) {
     if (!draft) throw new Error('draft');
+    const local = !draft.id;
     if (nextId !== mailboxId) {
-      await migrateDraftMailbox(nextId);
+      if (local) {
+        mailboxId = nextId;
+        draft = { ...draft, mailboxId: nextId };
+        fromName = '';
+        fromEmail = '';
+        senderCustomOpen = false;
+        router.navigate(composeNewHref(nextId), { replace: true });
+      } else {
+        await migrateDraftMailbox(nextId);
+      }
     }
     if (action === 'replace' && sig) {
       await applyNewSignature(sig);
@@ -1033,10 +1248,11 @@
       signatureAuto = false;
       signatureOriginal = sig?.html || '';
       signatureOriginalText = sig?.text || '';
-      if (sig && mode === 'rich' && sig.html && !draft.inReplyTo && !bodyHtml.trim() && richEditor) {
-        const b = richEditor.insertSignature(sig.html, false);
-        signatureBaseline = b ?? null;
-        signatureAuto = Boolean(b);
+      if (sig && mode === 'rich' && sig.html && !draft.inReplyTo && !bodyHtml.trim()) {
+        bodyHtml = signatureBlockHTML(sig.html);
+        await tick();
+        signatureBaseline = richEditor?.signatureState?.()?.baseline ?? null;
+        signatureAuto = Boolean(signatureBaseline);
       } else if (sig && mode === 'plain' && sig.text && !draft.inReplyTo && !bodyText.trim()) {
         bodyText = sig.text;
         signatureAuto = true;
@@ -1048,6 +1264,14 @@
     }
     await tick();
     clearAutosave();
+    if (local) {
+      signatureSenderId = nextId;
+      lastSnapshot = snapshotValue();
+      dirty = hasComposeContent();
+      savedAt = '';
+      if (dirty) scheduleAutosave();
+      return;
+    }
     lastSnapshot = snapshotValue();
     dirty = true;
     const saved = await saveDraft({ manual: true, force: true });
@@ -1138,6 +1362,48 @@
   }
 
   // ---------------- Mode conversion ----------------
+  async function switchLocalMode(next: 'rich' | 'plain') {
+    const sig = await fetchSignature(mailboxId);
+    clearAutosave();
+    ready = false;
+    if (next === 'plain') {
+      mode = 'plain';
+      bodyHtml = '';
+      bodyText = sig.text || '';
+      inlineUploadIds = [];
+      imageUrls = {};
+      inlineAlts = {};
+      signatureBaseline = null;
+      signatureAuto = Boolean(bodyText);
+      signatureOriginal = sig.html || '';
+      signatureOriginalText = bodyText;
+      await tick();
+    } else {
+      mode = 'rich';
+      bodyHtml = sig.html ? signatureBlockHTML(sig.html) : '';
+      bodyText = '';
+      inlineUploadIds = [];
+      await tick();
+      await tick();
+      if (bodyHtml) {
+        signatureBaseline = richEditor?.signatureState?.()?.baseline ?? null;
+        signatureAuto = Boolean(signatureBaseline);
+        void loadUploadPreviews(sig.inlineUploadIds);
+      } else {
+        signatureBaseline = null;
+        signatureAuto = false;
+      }
+      signatureOriginal = sig.html || '';
+      signatureOriginalText = sig.text || '';
+    }
+    signatureSenderId = mailboxId;
+    lastSnapshot = snapshotValue();
+    dirty = hasComposeContent();
+    savedAt = '';
+    ready = true;
+    if (dirty) scheduleAutosave();
+  }
+
   async function requestModeSwitch(next: 'rich' | 'plain') {
     if (next === mode || convert.preparing || convert.busy || sending || senderSwitching) return;
     if (!draft || !mailboxId) return;
@@ -1150,9 +1416,13 @@
         app.toast({ title: t('compose.draftSaving'), variant: 'warning' });
         return;
       }
-      if (dirty) {
+      if (dirty || (!draft.id && hasComposeContent())) {
         const ok = await saveDraft({ manual: true });
         if (!ok) return;
+      }
+      if (!draft.id) {
+        await switchLocalMode(next);
+        return;
       }
       const preview = await api.drafts.convertPreview(draft.id, next);
       const keep: Record<string, boolean> = {};
@@ -1391,7 +1661,7 @@
     clearAutosave();
     let keepSending = false;
     try {
-      if (dirty) {
+      if (dirty || (!draft.id && hasComposeContent())) {
         const ok = await saveDraft({ manual: true });
         if (!ok) return;
       }
@@ -1743,7 +2013,7 @@
       return;
     }
     pendingPopHref = '';
-    if (dirty) {
+    if (dirty || (!draft.id && hasComposeContent())) {
       leaveOpen = true;
       return;
     }
@@ -1807,7 +2077,7 @@
     discardBusy = true;
     clearAutosave();
     try {
-      if (draft) await api.drafts.remove(draft.id);
+      if (draft?.id) await api.drafts.remove(draft.id);
       discardOpen = false;
       discardBusy = false;
       app.toast({ title: t('compose.discarded'), variant: 'success' });
@@ -1849,7 +2119,7 @@
       </IconButton>
       <div class="min-w-0">
         <h1 class="truncate text-sm font-semibold leading-tight tracking-tight">
-          {draft?.inReplyTo ? t('compose.titleReply') : draft ? t('compose.titleDraft') : t('compose.titleNew')}
+          {draft?.inReplyTo ? t('compose.titleReply') : draft?.id ? t('compose.titleDraft') : t('compose.titleNew')}
         </h1>
       </div>
 
@@ -1943,7 +2213,7 @@
               placeholder={t('compose.chooseMailbox')}
               options={mailboxOptions}
               ariaLabel={t('compose.chooseMailbox')}
-              onValueChange={(v) => { if (v) { mailboxId = v; void createNewDraft(v); } }}
+              onValueChange={(v) => { if (v) { mailboxId = v; router.navigate(composeNewHref(v), { replace: true }); void startLocalDraft(v); } }}
             />
           </div>
         {:else if draft}
