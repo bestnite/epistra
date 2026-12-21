@@ -112,6 +112,28 @@ func TestVerifyDKIMRealSignerAndOneClickIntegration(t *testing.T) {
 		t.Errorf("unaligned domain error = %v reason=%q", err, ReasonOf(err))
 	}
 
+	// An additional valid signature from an unaligned relay (Amazon SES) must
+	// still allow the aligned signature covering both list headers.
+	var relayBuf bytes.Buffer
+	err = dkim.Sign(&relayBuf, bytes.NewReader(signed), &dkim.SignOptions{
+		Domain:                 "amazonses.com",
+		Selector:               "s1",
+		Signer:                 key,
+		HeaderCanonicalization: dkim.CanonicalizationRelaxed,
+		BodyCanonicalization:   dkim.CanonicalizationRelaxed,
+		HeaderKeys:             fullHeaders,
+	})
+	if err != nil {
+		t.Fatalf("dkim.Sign relay: %v", err)
+	}
+	e4 := newTestEnv(t, relayBuf.Bytes(), baseCaps())
+	e4.svc.cfg.DKIMVerify = func(ctx context.Context, raw []byte) ([]DKIMSignature, error) {
+		return verifyDKIM(ctx, raw, lookup)
+	}
+	if _, err := e4.prepare("one_click", 0); err != nil {
+		t.Errorf("prepare with dual DKIM signatures: %v", err)
+	}
+
 	// Complete the confirm flow with the real verifier.
 	cres, err := e.confirm(res.ActionID)
 	if err != nil {

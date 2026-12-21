@@ -99,8 +99,9 @@ func (s *Service) senderAuthEvidence(ctx context.Context, lm *loadedMessage) boo
 	return false
 }
 
-// verifyOneClickDKIM requires exactly one valid DKIM signature covering both
-// List-Unsubscribe and List-Unsubscribe-Post, with d= aligned to From.
+// verifyOneClickDKIM requires exactly one valid DKIM signature aligned with
+// From that covers both List-Unsubscribe and List-Unsubscribe-Post. Valid
+// signatures from unaligned relay domains (for example Amazon SES) are ignored.
 func (s *Service) verifyOneClickDKIM(ctx context.Context, lm *loadedMessage) error {
 	if lm == nil || lm.parsed == nil || lm.parsed.From == nil {
 		return unsupported("sender_missing", "message has no valid From address")
@@ -126,22 +127,26 @@ func (s *Service) verifyOneClickDKIM(ctx context.Context, lm *loadedMessage) err
 	if err != nil {
 		return unsupported("dkim_unverifiable", "DKIM verification failed")
 	}
-	var valid []DKIMSignature
+	var valid, aligned []DKIMSignature
 	for _, sig := range sigs {
-		if sig.Err == nil {
-			valid = append(valid, sig)
+		if sig.Err != nil {
+			continue
+		}
+		valid = append(valid, sig)
+		if sig.Domain != "" && domain.SenderDomainAligned(sig.Domain, fromDomain) {
+			aligned = append(aligned, sig)
 		}
 	}
 	if len(valid) == 0 {
 		return unsupported("dkim_invalid", "no valid DKIM signature")
 	}
-	if len(valid) != 1 {
-		return unsupported("dkim_multiple", "more than one valid DKIM signature")
-	}
-	sig := valid[0]
-	if sig.Domain == "" || !domain.SenderDomainAligned(sig.Domain, fromDomain) {
+	if len(aligned) == 0 {
 		return unsupported("dkim_unaligned", "DKIM signing domain is not aligned with From")
 	}
+	if len(aligned) != 1 {
+		return unsupported("dkim_multiple", "more than one valid aligned DKIM signature")
+	}
+	sig := aligned[0]
 	if !hasHeaderKey(sig.HeaderKeys, "list-unsubscribe") || !hasHeaderKey(sig.HeaderKeys, "list-unsubscribe-post") {
 		return unsupported("dkim_missing_header_coverage", "DKIM signature does not cover both list headers")
 	}
