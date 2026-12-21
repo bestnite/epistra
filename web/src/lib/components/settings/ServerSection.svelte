@@ -4,7 +4,7 @@
   import { t, localizeError, localizeApiErrorWithCode } from '$lib/i18n/index.svelte';
   import { app } from '$lib/state.svelte';
   import { router } from '$lib/router.svelte';
-  import { cn, copyText, formatDate as fmtDate } from '$lib/utils';
+  import { cn, formatDate as fmtDate } from '$lib/utils';
   import Button from '$lib/components/ui/Button.svelte';
   import IconButton from '$lib/components/ui/IconButton.svelte';
   import Input from '$lib/components/ui/Input.svelte';
@@ -15,8 +15,8 @@
   import HintTip from '$lib/components/ui/HintTip.svelte';
   import Banner from '$lib/components/ui/Banner.svelte';
   import {
-    Server, Globe, FolderInput, Copy, Check, Plus, Trash2, RefreshCw, Play,
-    Clock, TriangleAlert, ArrowRight, Pause, Radio, Network, Link2
+    Server, Globe, FolderInput, Plus, Trash2, RefreshCw, Play,
+    Clock, TriangleAlert, ArrowRight, Pause, Radio, Network
   } from '@lucide/svelte';
 
   let instance = $state<InstanceResponse | null>(null);
@@ -53,7 +53,6 @@
   let dataDirConfirmOpen = $state(false);
   let pausing = $state(false);
 
-  let copiedKey = $state('');
   let pendingTick = $state(Date.now());
 
   const workersPaused = $derived(Boolean(status?.workersPaused));
@@ -350,16 +349,6 @@
     dataDirConfirmOpen = true;
   }
 
-  async function copyCallback(kind: 'gmail' | 'graph') {
-    const value = instance?.callbacks?.[kind] || '';
-    if (!value) return;
-    const ok = await copyText(value);
-    if (ok) {
-      copiedKey = kind;
-      app.toast({ title: t('common.copied'), variant: 'success', duration: 1600 });
-    }
-  }
-
   function serviceLabel(service: string): string {
     const found = serviceOptions.find((s) => s.value === service);
     return found?.label || service;
@@ -443,7 +432,7 @@
       </div>
     </section>
 
-    <!-- Public URL and callbacks -->
+    <!-- Public URL -->
     <section class="panel">
       <h2 class="flex items-center gap-1.5 text-sm font-semibold">
         <Globe class="size-4" aria-hidden="true" /> {t('settings.server.publicUrlTitle')}
@@ -460,20 +449,6 @@
       {#if publicSavedAt}
         <p class="mt-2 flex items-center gap-1.5 text-xs text-warning-fg"><TriangleAlert class="size-3.5" aria-hidden="true" /> {t('settings.server.callbackChanged')}</p>
       {/if}
-      <div class="mt-3 rounded-lg border border-border bg-muted/20 p-3">
-        <h3 class="flex items-center gap-1.5 text-xs font-semibold"><Link2 class="size-3.5" aria-hidden="true" /> {t('settings.server.callbackPreview')}</h3>
-        <div class="mt-2 flex flex-col gap-2">
-          {#each [{ key: 'gmail' as const, label: t('settings.server.callbackGmail') }, { key: 'graph' as const, label: t('settings.server.callbackGraph') }] as item (item.key)}
-            <div class="flex flex-wrap items-center gap-2">
-              <span class="w-24 shrink-0 text-xs font-medium text-muted-foreground">{item.label}</span>
-              <code class="min-w-0 flex-1 break-all rounded border border-border bg-background px-2 py-1 font-mono text-xs">{instance.callbacks?.[item.key] || '—'}</code>
-              <IconButton label={t('common.copy')} size="sm" disabled={!instance.callbacks?.[item.key]} onclick={() => copyCallback(item.key)}>
-                {#if copiedKey === item.key}<Check class="size-3.5 text-success-fg" aria-hidden="true" />{:else}<Copy class="size-3.5" aria-hidden="true" />{/if}
-              </IconButton>
-            </div>
-          {/each}
-        </div>
-      </div>
     </section>
 
     <!-- Private allowlist -->
