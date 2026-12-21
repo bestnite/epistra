@@ -1,5 +1,7 @@
 # OAuth app setup
 
+English | [简体中文](OAUTH.zh.md)
+
 Epistra uses one OAuth application for Gmail and one for Outlook. Both are registered in the provider's console as a web application, and the resulting client ID and secret are saved once in **Settings → Connections and mailboxes** under **OAuth application registration**. The same client serves every mailbox of that provider.
 
 ## Callback URLs

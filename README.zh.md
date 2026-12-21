@@ -62,7 +62,7 @@ CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o epistra ./cmd/mail
 
 - 初始化向导会配置本地账号、监听地址、公开基础 URL、数据目录、数据库引擎、主密钥与恢复凭据。默认使用 SQLite；PostgreSQL 需要 TLS（`verify-ca` 或 `verify-full`）及现有数据库。数据库引擎在初始化后不可更改。
 - 公开基础 URL 必须使用 HTTPS（本地测试可用 `http://localhost`），用于 OAuth 回调与 Graph 变更通知。
-- **Gmail / Outlook OAuth**：在设置的「连接与邮箱」中填写在服务商处创建的 OAuth 客户端 ID 和密钥，回调地址使用页面显示的 `/api/oauth/callback/gmail` 或 `/api/oauth/callback/outlook`。服务商侧的申请步骤与 Gmail 测试用户设置见 [OAuth 应用申请](OAUTH.md)。Gmail 推送依赖 IMAP IDLE，需要先在 Google 账号中启用 IMAP；Graph 通知需要可用的 HTTPS 公开地址，否则会回退到轮询。
+- **Gmail / Outlook OAuth**：在设置的「连接与邮箱」中填写在服务商处创建的 OAuth 客户端 ID 和密钥，回调地址使用页面显示的 `/api/oauth/callback/gmail` 或 `/api/oauth/callback/outlook`。服务商侧的申请步骤与 Gmail 测试用户设置见 [OAuth 应用申请](OAUTH.zh.md)。Gmail 推送依赖 IMAP IDLE，需要先在 Google 账号中启用 IMAP；Graph 通知需要可用的 HTTPS 公开地址，否则会回退到轮询。
 - **IMAP/SMTP**：分别配置收发服务器并测试连接；支持时选择已发送副本的保存策略。
 - 所有配置均可在 Web 界面完成，不需要编辑配置文件或设置环境变量。
 
