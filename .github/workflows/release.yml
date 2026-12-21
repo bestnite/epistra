@@ -1,9 +1,5 @@
-# Tag-triggered release pipeline: GoReleaser builds the binaries, publishes the
-# GitHub release, and pushes the multi-architecture Docker Hub image.
-#
-# Required repository configuration:
-#   Variable DOCKER_USERNAME: Docker Hub account (also used in the image name)
-#   Secret   DOCKER_PASSWORD: Docker Hub password or access token
+# Tag-triggered release pipeline: GoReleaser builds the binaries and publishes
+# the GitHub release. Container images are built separately by docker.yml.
 name: release
 
 on:
@@ -36,15 +32,6 @@ jobs:
       - uses: pnpm/action-setup@v4
         with:
           version: 10
-      # Multi-platform images need QEMU for arm64 steps and Buildx for the manifest list.
-      - uses: docker/setup-qemu-action@v3
-      - uses: docker/setup-buildx-action@v3
-      - name: Log in to Docker Hub
-        uses: docker/login-action@v3
-        with:
-          registry: docker.io
-          username: ${{ vars.DOCKER_USERNAME }}
-          password: ${{ secrets.DOCKER_PASSWORD }}
       - name: Release with GoReleaser
         uses: goreleaser/goreleaser-action@v6
         with:
@@ -52,4 +39,3 @@ jobs:
           args: release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          DOCKER_USERNAME: ${{ vars.DOCKER_USERNAME }}

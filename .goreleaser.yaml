@@ -1,4 +1,4 @@
-# GoReleaser configuration for tag-triggered GitHub releases and Docker Hub images.
+# GoReleaser configuration for tag-triggered GitHub releases.
 # Invoked by .github/workflows/release.yml.
 
 version: 2
@@ -47,25 +47,6 @@ archives:
 
 checksum:
   name_template: checksums.txt
-
-dockers_v2:
-  - id: epistra
-    ids:
-      - epistra
-    # GoReleaser passes a temporary build context with binaries under <os>/<arch>/.
-    images:
-      - "{{ .Env.DOCKER_USERNAME }}/epistra"
-    tags:
-      - "{{ .Tag }}"
-      - "{{ if not .Prerelease }}latest{{ end }}"
-    platforms:
-      - linux/amd64
-      - linux/arm64
-    dockerfile: Dockerfile.release
-    labels:
-      org.opencontainers.image.title: epistra
-      org.opencontainers.image.description: Self-hosted webmail client
-      org.opencontainers.image.source: https://github.com/bestnite/epistra
 
 changelog:
   sort: asc
