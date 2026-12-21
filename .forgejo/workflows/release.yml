@@ -1,25 +1,28 @@
+# Tag-triggered release pipeline: GoReleaser builds the binaries, publishes the
+# Forgejo release, and pushes the multi-architecture Docker Hub image.
+#
+# Required repository configuration:
+#   Variable DOCKER_USERNAME: Docker Hub account (also used in the image name)
+#   Secret   DOCKER_PASSWORD: Docker Hub password or access token
 name: release
+
 on:
   push:
     tags:
       - 'v*'
+
+concurrency:
+  group: release-${{ forgejo.ref }}
+  cancel-in-progress: false
+
 jobs:
   release:
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - {goos: linux, goarch: amd64}
-          - {goos: linux, goarch: arm64}
-          - {goos: darwin, goarch: amd64}
-          - {goos: darwin, goarch: arm64}
-          - {goos: windows, goarch: amd64}
-          - {goos: freebsd, goarch: amd64}
-    env:
-      CGO_ENABLED: "0"
     steps:
       - uses: actions/checkout@v4
+        with:
+          # Full history is required for GoReleaser's changelog.
+          fetch-depth: 0
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
@@ -30,13 +33,21 @@ jobs:
       - uses: pnpm/action-setup@v4
         with:
           version: 10
-      - name: Build embedded frontend
-        run: |
-          cd web
-          pnpm install --frozen-lockfile
-          pnpm build
-      - name: Build release binary
-        run: |
-          suffix=""
-          if [ "${{ matrix.goos }}" = "windows" ]; then suffix=".exe"; fi
-          GOOS=${{ matrix.goos }} GOARCH=${{ matrix.goarch }} go build -trimpath -o "dist/mail-${{ matrix.goos }}-${{ matrix.goarch }}${suffix}" ./cmd/mail
+      # Multi-platform images need QEMU for arm64 steps and Buildx for the manifest list.
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - name: Log in to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          registry: docker.io
+          username: ${{ vars.DOCKER_USERNAME }}
+          password: ${{ secrets.DOCKER_PASSWORD }}
+      - name: Release with GoReleaser
+        # Not mirrored by the default Forgejo actions URL, so reference GitHub directly.
+        uses: https://github.com/goreleaser/goreleaser-action@v6
+        with:
+          version: v2.18.2
+          args: release --clean
+        env:
+          GITEA_TOKEN: ${{ forgejo.token }}
+          DOCKER_USERNAME: ${{ vars.DOCKER_USERNAME }}

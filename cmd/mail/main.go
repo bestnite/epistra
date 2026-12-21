@@ -42,14 +42,14 @@ func main() {
 	flag.Parse()
 
 	if *showVersion {
-		fmt.Printf("mail %s\n", version)
+		fmt.Printf("epistra %s\n", version)
 		return
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	log.Printf("mail %s starting", version)
+	log.Printf("epistra %s starting", version)
 	rt, err := app.NewRuntime(ctx, app.Options{
 		ConfigDir: *configDir,
 		Version:   version,

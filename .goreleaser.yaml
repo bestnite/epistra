@@ -1,0 +1,111 @@
+# GoReleaser configuration for tag-triggered Forgejo releases and Docker Hub images.
+# Invoked by .forgejo/workflows/release.yml.
+
+version: 2
+
+project_name: epistra
+
+before:
+  hooks:
+    - pnpm --dir web install --frozen-lockfile
+    - pnpm --dir web build
+
+builds:
+  - id: epistra
+    main: ./cmd/mail
+    binary: epistra
+    env:
+      - CGO_ENABLED=0
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w -X main.version={{ .Tag }}
+    goos:
+      - linux
+      - darwin
+      - windows
+      - freebsd
+    goarch:
+      - amd64
+      - arm64
+    ignore:
+      - goos: windows
+        goarch: arm64
+      - goos: freebsd
+        goarch: arm64
+
+archives:
+  - id: default
+    ids:
+      - epistra
+    formats:
+      - tar.gz
+    format_overrides:
+      - goos: windows
+        formats:
+          - zip
+
+checksum:
+  name_template: checksums.txt
+
+dockers_v2:
+  - id: epistra
+    ids:
+      - epistra
+    # GoReleaser passes a temporary build context with binaries under <os>/<arch>/.
+    images:
+      - "{{ .Env.DOCKER_USERNAME }}/epistra"
+    tags:
+      - "{{ .Tag }}"
+      - "{{ if not .Prerelease }}latest{{ end }}"
+    platforms:
+      - linux/amd64
+      - linux/arm64
+    dockerfile: Dockerfile.release
+    labels:
+      org.opencontainers.image.title: epistra
+      org.opencontainers.image.description: Self-hosted webmail client
+      org.opencontainers.image.source: https://git.nite07.com/nite/epistra
+
+changelog:
+  sort: asc
+  abbrev: 7
+  filters:
+    exclude:
+      - "^(docs|test|ci)(\\(|:)"
+      - "^(merge|Merge)(:| |\\(|$)"
+  groups:
+    - title: Features
+      regexp: "^feat(\\(|:)"
+      order: 0
+    - title: Bug fixes
+      regexp: "^fix(\\(|:)"
+      order: 1
+    - title: Performance
+      regexp: "^perf(\\(|:)"
+      order: 2
+    - title: Refactors
+      regexp: "^refactor(\\(|:)"
+      order: 3
+    - title: Build and dependencies
+      regexp: "^(build|chore)\\((deps|ci|build)\\)"
+      order: 4
+    - title: Other changes
+      regexp: ".*"
+      order: 9
+
+gitea_urls:
+  # Forgejo exposes the Gitea API.
+  api: https://git.nite07.com/api/v1
+  download: https://git.nite07.com
+
+# Forgejo Actions injects GITHUB_TOKEN automatically; force the Gitea publisher
+# so GoReleaser uses GITEA_TOKEN for the release upload.
+force_token: gitea
+
+release:
+  gitea:
+    owner: nite
+    name: epistra
+  draft: false
+  prerelease: auto

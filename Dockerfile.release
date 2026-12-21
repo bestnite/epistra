@@ -1,0 +1,13 @@
+# Release image built by GoReleaser's dockers_v2 from its temporary build context.
+# Binaries in that context live under <os>/<arch>/<name>.
+ARG TARGETPLATFORM
+
+FROM gcr.io/distroless/static-debian12:nonroot
+ARG TARGETPLATFORM
+
+COPY ${TARGETPLATFORM}/epistra /usr/local/bin/epistra
+VOLUME ["/data"]
+EXPOSE 8080
+# Default to all interfaces so bridged port publishing works; appended flags
+# override earlier ones, and a saved profile listener still wins after setup.
+ENTRYPOINT ["/usr/local/bin/epistra", "-config-dir", "/data/config", "-listen", "0.0.0.0:8080"]

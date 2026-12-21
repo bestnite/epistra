@@ -1,4 +1,5 @@
 .agents/worktrees/
+/dist/
 node_modules/
 web/node_modules/
 web/dist/*
