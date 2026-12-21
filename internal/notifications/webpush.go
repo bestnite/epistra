@@ -180,13 +180,17 @@ func buildWebPushPayload(dest *domain.Destination, fields map[string]string, dee
 	title := "Test notification"
 	body := "This is a test notification."
 	if !isTest {
-		title = renderTitle(dest.TitleFormat, fields)
-		body = buildWebPushBody(fields)
+		level := canonicalPrivacy(dest.PrivacyMax)
+		title = renderTitle(level, dest.TitleFormat, fields)
+		body = buildWebPushBody(level, fields)
 	}
 	return json.Marshal(webPushPayload{Title: title, Body: body, URL: deepURL, Tag: eventID})
 }
 
-func buildWebPushBody(fields map[string]string) string {
+func buildWebPushBody(level string, fields map[string]string) string {
+	if canonicalPrivacy(level) == PrivacyFull {
+		return buildFullBody(fields)
+	}
 	lines := make([]string, 0, 2)
 	if v := fields["from"]; v != "" {
 		lines = append(lines, "From: "+v)

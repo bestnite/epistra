@@ -13,6 +13,7 @@ import (
 
 	"mail/internal/domain"
 	"mail/internal/settings"
+	"mail/internal/textsafe"
 )
 
 const (
@@ -172,8 +173,9 @@ func buildDeliveryRequest(ctx context.Context, dest *domain.Destination, secret 
 		title := "Test notification"
 		body := "This is a test notification."
 		if !isTest {
-			title = renderTitle(dest.TitleFormat, fields)
-			body = buildNtfyBody(fields)
+			level := canonicalPrivacy(dest.PrivacyMax)
+			title = renderTitle(level, dest.TitleFormat, fields)
+			body = buildNtfyBody(level, fields)
 		}
 		req, err = http.NewRequestWithContext(ctx, http.MethodPost, ntfyURL(dest), strings.NewReader(body))
 		if err != nil {
@@ -227,7 +229,8 @@ type preflight struct {
 // preflight revalidates everything that must hold before every attempt:
 // notifications and destination enabled, destination identity (fingerprint)
 // unchanged, endpoint allowed and allowed optional fields re-intersected with
-// current disclosure limits.
+// the destination's current disclosure limit. Full-level targets fetch the
+// plain-text body excerpt here, after the sync transaction has committed.
 func (e *Engine) preflight(ctx context.Context, job *domain.NotificationJob) (*preflight, error) {
 	dest, err := e.store.Destinations().GetDestination(ctx, job.DestinationID)
 	if err != nil {
@@ -258,13 +261,22 @@ func (e *Engine) preflight(ctx context.Context, job *domain.NotificationJob) (*p
 	if err := e.ValidateDestination(ctx, dest); err != nil {
 		return &preflight{cancelReason: "destination_invalid"}, nil
 	}
-	disclosure, err := e.settings.String(ctx, job.MailboxID, settings.KeyNotifyDisclosure)
-	if err != nil {
-		return nil, err
-	}
-	level := stricterPrivacy(dest.PrivacyMax, disclosure)
+	level := canonicalPrivacy(dest.PrivacyMax)
 	frozen := decodeFrozenPayload(job.Payload, job)
 	fields, _ := effectiveDeliveryFields(job.AllowedFields, level, &frozen)
+	if permittedFields(level)["body_excerpt"] &&
+		hasListValue(job.AllowedFields, "body_excerpt") &&
+		!textsafe.LooksLikeVerificationSubject(frozen.Subject) {
+		if e.bodyExcerpt != nil {
+			excerpt, err := e.bodyExcerpt(ctx, job.MailboxID, job.MessageID)
+			if err == nil {
+				excerpt = truncateRunes(sanitizeText(excerpt), maxBodyExcerptRunes)
+				if excerpt != "" {
+					fields["body_excerpt"] = excerpt
+				}
+			}
+		}
+	}
 	pre := &preflight{dest: dest, fields: fields, frozen: frozen}
 	secret, err := e.loadSecret(dest)
 	if err != nil {
@@ -276,6 +288,15 @@ func (e *Engine) preflight(ctx context.Context, job *domain.NotificationJob) (*p
 	}
 	pre.secret = secret
 	return pre, nil
+}
+
+func hasListValue(values []string, want string) bool {
+	for _, v := range values {
+		if v == want {
+			return true
+		}
+	}
+	return false
 }
 
 func (e *Engine) createLink(ctx context.Context, job *domain.NotificationJob, now time.Time) (string, error) {

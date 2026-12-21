@@ -21,21 +21,17 @@
     BROWSER_NOTIFY_STATE_EVENT,
     browserClientId,
     cleanupBrowserPushForDeletedDestination,
-    disableForegroundNotifications,
     disableWebPush,
-    enableForegroundNotifications,
     enableWebPush,
-    foregroundNotificationsActive,
     notificationPermission,
     pushActiveHere,
     pushSupportedHere,
-    showTestBrowserNotification,
     syncBrowserPushState,
     type NotificationPermissionState
   } from '$lib/browser-notifications';
   import {
     Plus, Send, Pencil, Trash2, KeyRound, Bell, Webhook, Radio, CheckCircle2, CircleAlert,
-    LoaderCircle, BellRing, RefreshCw, ShieldOff, Smartphone
+    LoaderCircle, RefreshCw, ShieldOff, Smartphone
   } from '@lucide/svelte';
 
   let {
@@ -67,7 +63,6 @@
   let deleteOpen = $state(false);
   let deleting = $state(false);
   let permission = $state<NotificationPermissionState>('unsupported');
-  let foregroundOn = $state(false);
   let pushOn = $state(false);
   let pushSupported = $state(false);
   let browserBusy = $state('');
@@ -84,7 +79,7 @@
     name: '',
     kind: 'ntfy' as 'ntfy' | 'webhook' | 'webpush',
     enabled: false,
-    privacyMax: 'generic',
+    privacyMax: 'full',
     endpoint: '',
     topic: '',
     token: '',
@@ -163,32 +158,8 @@
 
   function refreshBrowserState() {
     permission = notificationPermission();
-    foregroundOn = foregroundNotificationsActive();
     pushSupported = pushSupportedHere();
     pushOn = pushSupported && pushActiveHere();
-  }
-
-  async function toggleForeground(enabled: boolean) {
-    browserError = '';
-    browserNotice = '';
-    if (!enabled) {
-      disableForegroundNotifications();
-      refreshBrowserState();
-      return;
-    }
-    browserBusy = 'foreground';
-    try {
-      const res = await enableForegroundNotifications();
-      refreshBrowserState();
-      if (res === 'denied') browserError = t('settings.notifications.browserPermissionDenied');
-      else if (res === 'dismissed') browserError = t('settings.notifications.browserPermissionNotGranted');
-      else if (res === 'unsupported') browserError = t('settings.notifications.browserUnsupported');
-      else if (res === 'failed') browserError = t('settings.notifications.browserForegroundFailed');
-      else browserNotice = t('settings.notifications.browserForegroundSaved');
-    } finally {
-      refreshBrowserState();
-      browserBusy = '';
-    }
   }
 
   async function togglePush(enabled: boolean) {
@@ -224,19 +195,12 @@
     }
   }
 
-  async function testForeground() {
-    browserError = '';
-    browserNotice = '';
-    const ok = await showTestBrowserNotification();
-    if (ok) browserNotice = t('settings.notifications.browserTestSent');
-    else browserError = t('settings.notifications.browserPermissionDenied');
-  }
-
   const privacyOptions = $derived([
     { value: 'generic', label: t('option.generic') },
     { value: 'mailbox', label: t('option.mailbox') },
     { value: 'sender', label: t('option.sender') },
-    { value: 'subject', label: t('option.subject') }
+    { value: 'subject', label: t('option.subject') },
+    { value: 'full', label: t('option.full') }
   ]);
   const kindOptions = $derived([
     { value: 'ntfy', label: t('settings.notifications.kindNtfy') },
@@ -249,16 +213,6 @@
     return hasKey(k) ? t(k) : v;
   }
 
-  function optionsForPrivacyMax(privacy: string): string[] {
-    switch (privacy) {
-      case 'generic': return [];
-      case 'mailbox': return ['mailbox'];
-      case 'sender': return ['mailbox', 'sender'];
-      case 'subject': return ['mailbox', 'subject'];
-      default: return [];
-    }
-  }
-
   function kindIcon(kind: string) {
     if (kind === 'ntfy') return Radio;
     if (kind === 'webpush') return Smartphone;
@@ -267,7 +221,7 @@
 
   function openCreate() {
     editingId = '';
-    form = { name: '', kind: 'ntfy', enabled: false, privacyMax: 'generic', endpoint: '', topic: '', token: '', priority: 3, titleFormat: '', clickLink: false, secret: '', header: '' };
+    form = { name: '', kind: 'ntfy', enabled: false, privacyMax: 'full', endpoint: '', topic: '', token: '', priority: 3, titleFormat: '', clickLink: false, secret: '', header: '' };
     formError = '';
     fieldErrors = {};
     clearSecret = false;
@@ -280,7 +234,7 @@
       name: d.name || '',
       kind: d.kind === 'webpush' ? 'webpush' : d.kind === 'webhook' ? 'webhook' : 'ntfy',
       enabled: Boolean(d.enabled),
-      privacyMax: d.privacyMax || 'generic',
+      privacyMax: d.privacyMax || 'full',
       endpoint: '',
       topic: d.topic || '',
       token: '',
@@ -486,7 +440,7 @@
   <section>
     <h2 class="mb-2 text-sm font-semibold">{t('settings.notifications.notifySectionTitle')}</h2>
     <RegistryFields
-      keys={['notifications.enabled', 'notifications.unreadOnly', 'notifications.disclosure', 'notifications.catchUpHours']}
+      keys={['notifications.enabled', 'notifications.unreadOnly', 'notifications.catchUpHours']}
       {response}
       {mailboxId}
       bind:dirty={regDirty}
@@ -505,39 +459,13 @@
       <div class="flex flex-wrap items-start justify-between gap-3">
         <div class="min-w-0 flex-1">
           <h3 class="flex items-center gap-1.5 text-sm font-semibold">
-            <BellRing class="size-3.5" aria-hidden="true" />
-            {t('settings.notifications.browserForegroundTitle')}
-          </h3>
-          <p class="mt-1 text-xs text-muted-foreground">{t('settings.notifications.browserForegroundHint')}</p>
-          {#if permission === 'denied'}
-            <p class="mt-1 text-xs text-destructive">{t('settings.notifications.browserPermissionDenied')}</p>
-          {:else if permission === 'unsupported'}
-            <p class="mt-1 text-xs text-muted-foreground">{t('settings.notifications.browserUnsupported')}</p>
-          {:else if foregroundOn && pushOn}
-            <p class="mt-1 text-xs text-muted-foreground">{t('settings.notifications.browserForegroundBlockedByPush')}</p>
-          {/if}
-        </div>
-        <div class="flex items-center gap-2">
-          <Switch
-            checked={foregroundOn}
-            disabled={browserBusy === 'foreground' || permission === 'unsupported'}
-            ariaLabel={t('settings.notifications.browserForegroundTitle')}
-            onCheckedChange={(v) => { void toggleForeground(v); }}
-          />
-          <Button variant="outline" size="sm" disabled={!foregroundOn} onclick={() => { void testForeground(); }}>
-            {t('settings.notifications.browserTest')}
-          </Button>
-        </div>
-      </div>
-
-      <div class="flex flex-wrap items-start justify-between gap-3 border-t border-border pt-4">
-        <div class="min-w-0 flex-1">
-          <h3 class="flex items-center gap-1.5 text-sm font-semibold">
             <Smartphone class="size-3.5" aria-hidden="true" />
             {t('settings.notifications.browserPushTitle')}
           </h3>
           <p class="mt-1 text-xs text-muted-foreground">{t('settings.notifications.browserPushHint')}</p>
-          {#if !pushSupported}
+          {#if permission === 'denied'}
+            <p class="mt-1 text-xs text-destructive">{t('settings.notifications.browserPermissionDenied')}</p>
+          {:else if !pushSupported}
             <p class="mt-1 text-xs text-muted-foreground">{t('settings.notifications.browserPushUnsupported')}</p>
           {/if}
         </div>
@@ -591,9 +519,9 @@
                 {#if d.kind === 'ntfy'}
                   {d.endpointHost || 'ntfy.sh'} · {d.topic || '—'}
                 {:else if d.kind === 'webpush'}
-                  {t('settings.notifications.kindWebPush')} · {d.endpointHost || '—'}
+                  {t('settings.notifications.kindWebPush')} · {d.endpointHost || '—'} · {privacyLabel(d.privacyMax)}
                 {:else}
-                  {d.endpointHost || '—'}
+                  {d.endpointHost || '—'} · {privacyLabel(d.privacyMax)}
                 {/if}
               </span>
             </div>
@@ -769,7 +697,7 @@
       <label class="flex flex-col gap-1">
         <span class="flex items-center gap-1">
           <span class="label-text">{t('settings.notifications.titleFormat')}</span>
-          <HintTip text={t('settings.notifications.disclosure.description')} ariaLabel={t('common.helpLabel', { label: t('settings.notifications.titleFormat') })} />
+          <HintTip text={t('settings.notifications.titleFormatHint')} ariaLabel={t('common.helpLabel', { label: t('settings.notifications.titleFormat') })} />
         </span>
         <Input bind:value={form.titleFormat} placeholder={"{sender} · {subject}"} aria-label={t('settings.notifications.titleFormat')} />
       </label>

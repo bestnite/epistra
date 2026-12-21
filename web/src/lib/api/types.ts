@@ -570,7 +570,7 @@ export interface Destination {
   name: string;
   kind: 'ntfy' | 'webhook' | string;
   enabled: boolean;
-  privacyMax: 'generic' | 'mailbox' | 'sender' | 'subject' | string;
+  privacyMax: 'generic' | 'mailbox' | 'sender' | 'subject' | 'full' | string;
   topic?: string;
   clientId?: string;
   priority?: number;

@@ -15,14 +15,13 @@ import (
 	"mail/internal/settings"
 )
 
-func webhookPreviewEnv(t *testing.T, fx *httpFixture, privacy, disclosure string) (*testEnv, *domain.Mailbox, *domain.Destination) {
+func webhookPreviewEnv(t *testing.T, fx *httpFixture, privacy string) (*testEnv, *domain.Mailbox, *domain.Destination) {
 	t.Helper()
 	env := newTestEnv(t, func(service string, timeout time.Duration) *http.Client {
 		return fx.server.Client()
 	})
 	env.settings.setGlobal(settings.KeyNotifyEnabled, true)
 	env.settings.setGlobal(settings.KeyNotifyUnreadOnly, true)
-	env.settings.setGlobal(settings.KeyNotifyDisclosure, disclosure)
 	env.settings.setGlobal(settings.KeyNotifyCatchUp, 24)
 	mb := env.addMailbox("mb")
 	dest := env.addDestination(&domain.Destination{ID: "hook", Kind: KindWebhook, Enabled: true, PrivacyMax: privacy, Endpoint: fx.server.URL + "/hook"})
@@ -34,7 +33,7 @@ func TestProcessArrivalLedgerDecisionsAndDedupe(t *testing.T) {
 	fx := newHTTPFixture(t, func(index int, req capturedRequest) (int, map[string]string, string) {
 		return 200, nil, "{}"
 	})
-	env, mb, _ := webhookPreviewEnv(t, fx, PrivacySubject, PrivacySubject)
+	env, mb, _ := webhookPreviewEnv(t, fx, PrivacySubject)
 	now := env.clock.Now()
 	ctx := context.Background()
 
@@ -192,7 +191,7 @@ func TestProcessArrivalLedgerDecisionsAndDedupe(t *testing.T) {
 
 func TestProcessArrivalRoutingNoFallthrough(t *testing.T) {
 	fx := newHTTPFixture(t, nil)
-	env, mb, _ := webhookPreviewEnv(t, fx, PrivacySubject, PrivacySubject)
+	env, mb, _ := webhookPreviewEnv(t, fx, PrivacySubject)
 	now := env.clock.Now()
 	good := env.addDestination(&domain.Destination{ID: "good", Kind: KindWebhook, Enabled: true, PrivacyMax: PrivacySubject, Endpoint: fx.server.URL + "/good"})
 	good2 := env.addDestination(&domain.Destination{ID: "good2", Kind: KindWebhook, Enabled: true, PrivacyMax: PrivacySubject, Endpoint: fx.server.URL + "/good2"})
@@ -236,7 +235,7 @@ func TestWebhookDeliverySchemaLinkAndStableEventID(t *testing.T) {
 	fx := newHTTPFixture(t, func(index int, req capturedRequest) (int, map[string]string, string) {
 		return 200, nil, `{"id":"ok"}`
 	})
-	env, mb, dest := webhookPreviewEnv(t, fx, PrivacySubject, PrivacySubject)
+	env, mb, dest := webhookPreviewEnv(t, fx, PrivacySubject)
 	now := env.clock.Now()
 	env.addSecret(dest, domain.DestinationSecret{Token: "whsec_abc"})
 	msg := env.message("g1", "alice@example.org", "Quarterly \"report\"\nReady", now)
@@ -334,7 +333,7 @@ func TestWebhookDeliverySchemaLinkAndStableEventID(t *testing.T) {
 
 	t.Run("custom secret header", func(t *testing.T) {
 		fx2 := newHTTPFixture(t, nil)
-		env2, mb2, dest2 := webhookPreviewEnv(t, fx2, PrivacyGeneric, PrivacyGeneric)
+		env2, mb2, dest2 := webhookPreviewEnv(t, fx2, PrivacyGeneric)
 		env2.addSecret(dest2, domain.DestinationSecret{Token: "key123", Header: "X-API-Key"})
 		env2.process(mb2, env2.message("g2", "a@b.test", "hi", env2.clock.Now()), ArrivalOptions{Now: env2.clock.Now()})
 		if _, err := env2.engine.DeliverDue(context.Background()); err != nil {
@@ -357,7 +356,7 @@ func TestWebhookDeliverySchemaLinkAndStableEventID(t *testing.T) {
 
 	t.Run("no public base URL omits link", func(t *testing.T) {
 		fx3 := newHTTPFixture(t, nil)
-		env3, mb3, _ := webhookPreviewEnv(t, fx3, PrivacySubject, PrivacySubject)
+		env3, mb3, _ := webhookPreviewEnv(t, fx3, PrivacySubject)
 		env3.baseURL = ""
 		env3.process(mb3, env3.message("g3", "a@b.test", "hi", env3.clock.Now()), ArrivalOptions{Now: env3.clock.Now()})
 		if _, err := env3.engine.DeliverDue(context.Background()); err != nil {
@@ -393,7 +392,6 @@ func TestNtfyDelivery(t *testing.T) {
 	})
 	env.settings.setGlobal(settings.KeyNotifyEnabled, true)
 	env.settings.setGlobal(settings.KeyNotifyUnreadOnly, true)
-	env.settings.setGlobal(settings.KeyNotifyDisclosure, PrivacySubject)
 	mb := env.addMailbox("mb")
 	dest := env.addDestination(&domain.Destination{
 		ID: "phone", Kind: KindNtfy, Enabled: true, PrivacyMax: PrivacySender,
@@ -449,7 +447,6 @@ func TestNtfyDelivery(t *testing.T) {
 		env2 := newTestEnv(t, func(service string, timeout time.Duration) *http.Client { return fx2.server.Client() })
 		env2.settings.setGlobal(settings.KeyNotifyEnabled, true)
 		env2.settings.setGlobal(settings.KeyNotifyUnreadOnly, true)
-		env2.settings.setGlobal(settings.KeyNotifyDisclosure, PrivacySubject)
 		mb2 := env2.addMailbox("mb")
 		d2 := env2.addDestination(&domain.Destination{ID: "p", Kind: KindNtfy, Enabled: true, PrivacyMax: PrivacySubject, Endpoint: fx2.server.URL, Topic: "nofollow", Priority: 3, TitleFormat: "{subject}", ClickLink: false})
 		env2.settings.setGlobal(settings.KeyNotifyFallback, []string{d2.ID})
@@ -477,9 +474,8 @@ func TestNtfyDelivery(t *testing.T) {
 		env3 := newTestEnv(t, func(service string, timeout time.Duration) *http.Client { return fx3.server.Client() })
 		env3.settings.setGlobal(settings.KeyNotifyEnabled, true)
 		env3.settings.setGlobal(settings.KeyNotifyUnreadOnly, true)
-		env3.settings.setGlobal(settings.KeyNotifyDisclosure, PrivacyGeneric)
 		mb3 := env3.addMailbox("mb")
-		d3 := env3.addDestination(&domain.Destination{ID: "p", Kind: KindNtfy, Enabled: true, PrivacyMax: PrivacySubject, Endpoint: fx3.server.URL, Topic: "generic"})
+		d3 := env3.addDestination(&domain.Destination{ID: "p", Kind: KindNtfy, Enabled: true, PrivacyMax: PrivacyGeneric, Endpoint: fx3.server.URL, Topic: "generic"})
 		env3.settings.setGlobal(settings.KeyNotifyFallback, []string{d3.ID})
 		env3.process(mb3, env3.message("n3", "bob@example.org", "Secret", env3.clock.Now()), ArrivalOptions{Now: env3.clock.Now()})
 		if _, err := env3.engine.DeliverDue(context.Background()); err != nil {
@@ -489,8 +485,9 @@ func TestNtfyDelivery(t *testing.T) {
 		if req.Header.Get("Title") != "New mail" || string(req.Body) != "New mail" {
 			t.Fatalf("generic title=%q body=%q", req.Header.Get("Title"), req.Body)
 		}
-		// Mailbox disclosure alone lets the label be used as the default title.
-		env3.settings.setGlobal(settings.KeyNotifyDisclosure, PrivacyMailbox)
+		// Raising the target cap lets the label be used as the default title.
+		d3.PrivacyMax = PrivacyMailbox
+		env3.store.destinations[d3.ID] = cloneDest(d3)
 		env3.process(mb3, env3.message("n4", "bob@example.org", "Secret", env3.clock.Now()), ArrivalOptions{Now: env3.clock.Now()})
 		if _, err := env3.engine.DeliverDue(context.Background()); err != nil {
 			t.Fatal(err)
@@ -520,7 +517,7 @@ func TestRetriesBackoffAndPermanentFailures(t *testing.T) {
 				return 200, nil, "ok"
 			}
 		})
-		env, mb, _ := webhookPreviewEnv(t, fx, PrivacyGeneric, PrivacyGeneric)
+		env, mb, _ := webhookPreviewEnv(t, fx, PrivacyGeneric)
 		now := env.clock.Now()
 		env.process(mb, env.message("t1", "a@b.test", "x", now), ArrivalOptions{Now: now})
 		jobID := env.jobs()[0].ID
@@ -577,7 +574,7 @@ func TestRetriesBackoffAndPermanentFailures(t *testing.T) {
 		fx := newHTTPFixture(t, func(index int, req capturedRequest) (int, map[string]string, string) {
 			return 400, nil, "bad request with details"
 		})
-		env, mb, _ := webhookPreviewEnv(t, fx, PrivacyGeneric, PrivacyGeneric)
+		env, mb, _ := webhookPreviewEnv(t, fx, PrivacyGeneric)
 		now := env.clock.Now()
 		env.process(mb, env.message("p400", "a@b.test", "x", now), ArrivalOptions{Now: now})
 		jobID := env.jobs()[0].ID
@@ -650,7 +647,7 @@ func TestRetriesBackoffAndPermanentFailures(t *testing.T) {
 		fx := newHTTPFixture(t, func(index int, req capturedRequest) (int, map[string]string, string) {
 			return 503, nil, "down"
 		})
-		env, mb, _ := webhookPreviewEnv(t, fx, PrivacyGeneric, PrivacyGeneric)
+		env, mb, _ := webhookPreviewEnv(t, fx, PrivacyGeneric)
 		env.settings.setGlobal(settings.KeyRetryBudget, 2)
 		now := env.clock.Now()
 		env.process(mb, env.message("m3", "a@b.test", "x", now), ArrivalOptions{Now: now})
@@ -685,7 +682,7 @@ func TestRetriesBackoffAndPermanentFailures(t *testing.T) {
 			}
 			return 200, nil, "ok"
 		})
-		env, mb, _ := webhookPreviewEnv(t, fx, PrivacyGeneric, PrivacyGeneric)
+		env, mb, _ := webhookPreviewEnv(t, fx, PrivacyGeneric)
 		now := env.clock.Now()
 		env.process(mb, env.message("cap", "a@b.test", "x", now), ArrivalOptions{Now: now})
 		jobID := env.jobs()[0].ID
@@ -709,9 +706,9 @@ func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { retu
 func TestCancellationFieldTighteningAndFrozenPrivacy(t *testing.T) {
 	ctx := context.Background()
 
-	makePending := func(t *testing.T, fx *httpFixture, privacy, disclosure string) (*testEnv, *domain.Mailbox, *domain.Destination, domain.NotificationJob) {
+	makePending := func(t *testing.T, fx *httpFixture, privacy string) (*testEnv, *domain.Mailbox, *domain.Destination, domain.NotificationJob) {
 		t.Helper()
-		env, mb, dest := webhookPreviewEnv(t, fx, privacy, disclosure)
+		env, mb, dest := webhookPreviewEnv(t, fx, privacy)
 		now := env.clock.Now()
 		msg := env.message("m1", "alice@example.org", "Weekly report", now)
 		msg.FromName = "Alice"
@@ -725,7 +722,7 @@ func TestCancellationFieldTighteningAndFrozenPrivacy(t *testing.T) {
 
 	t.Run("destination disabled before first attempt", func(t *testing.T) {
 		fx := newHTTPFixture(t, nil)
-		env, _, dest, _ := makePending(t, fx, PrivacySubject, PrivacySubject)
+		env, _, dest, _ := makePending(t, fx, PrivacySubject)
 		dest.Enabled = false
 		env.store.destinations[dest.ID] = cloneDest(dest)
 		report, err := env.engine.DeliverDue(ctx)
@@ -743,7 +740,7 @@ func TestCancellationFieldTighteningAndFrozenPrivacy(t *testing.T) {
 
 	t.Run("notifications disabled globally after enqueue", func(t *testing.T) {
 		fx := newHTTPFixture(t, nil)
-		env, _, _, _ := makePending(t, fx, PrivacySubject, PrivacySubject)
+		env, _, _, _ := makePending(t, fx, PrivacySubject)
 		env.settings.setGlobal(settings.KeyNotifyEnabled, false)
 		if _, err := env.engine.DeliverDue(ctx); err != nil {
 			t.Fatal(err)
@@ -755,7 +752,7 @@ func TestCancellationFieldTighteningAndFrozenPrivacy(t *testing.T) {
 
 	t.Run("mailbox removed after enqueue", func(t *testing.T) {
 		fx := newHTTPFixture(t, nil)
-		env, mb, _, _ := makePending(t, fx, PrivacySubject, PrivacySubject)
+		env, mb, _, _ := makePending(t, fx, PrivacySubject)
 		delete(env.store.mailboxes, mb.ID)
 		if _, err := env.engine.DeliverDue(ctx); err != nil {
 			t.Fatal(err)
@@ -767,7 +764,7 @@ func TestCancellationFieldTighteningAndFrozenPrivacy(t *testing.T) {
 
 	t.Run("endpoint changed after enqueue", func(t *testing.T) {
 		fx := newHTTPFixture(t, nil)
-		env, _, dest, _ := makePending(t, fx, PrivacySubject, PrivacySubject)
+		env, _, dest, _ := makePending(t, fx, PrivacySubject)
 		dest.Endpoint = fx.server.URL + "/different"
 		env.store.destinations[dest.ID] = cloneDest(dest)
 		if _, err := env.engine.DeliverDue(ctx); err != nil {
@@ -800,7 +797,7 @@ func TestCancellationFieldTighteningAndFrozenPrivacy(t *testing.T) {
 
 	t.Run("destination removed", func(t *testing.T) {
 		fx := newHTTPFixture(t, nil)
-		env, _, dest, _ := makePending(t, fx, PrivacySubject, PrivacySubject)
+		env, _, dest, _ := makePending(t, fx, PrivacySubject)
 		delete(env.store.destinations, dest.ID)
 		if _, err := env.engine.DeliverDue(ctx); err != nil {
 			t.Fatal(err)
@@ -812,11 +809,12 @@ func TestCancellationFieldTighteningAndFrozenPrivacy(t *testing.T) {
 
 	t.Run("privacy disclosure tightened before first attempt", func(t *testing.T) {
 		fx := newHTTPFixture(t, nil)
-		env, _, _, job := makePending(t, fx, PrivacySubject, PrivacySubject)
+		env, _, dest, job := makePending(t, fx, PrivacySubject)
 		if len(job.AllowedFields) != 3 {
 			t.Fatalf("frozen allowed=%v", job.AllowedFields)
 		}
-		env.settings.setGlobal(settings.KeyNotifyDisclosure, PrivacyMailbox)
+		dest.PrivacyMax = PrivacyMailbox
+		env.store.destinations[dest.ID] = cloneDest(dest)
 		if _, err := env.engine.DeliverDue(ctx); err != nil {
 			t.Fatal(err)
 		}
@@ -842,7 +840,7 @@ func TestCancellationFieldTighteningAndFrozenPrivacy(t *testing.T) {
 			}
 			return 200, nil, "ok"
 		})
-		env, _, dest, job := makePending(t, fx, PrivacySubject, PrivacySubject)
+		env, _, dest, job := makePending(t, fx, PrivacySubject)
 		if _, err := env.engine.DeliverDue(ctx); err != nil {
 			t.Fatal(err)
 		}
@@ -850,7 +848,6 @@ func TestCancellationFieldTighteningAndFrozenPrivacy(t *testing.T) {
 		if first["subject"] == nil || first["from"] == nil {
 			t.Fatalf("first attempt missing fields: %v", first)
 		}
-		env.settings.setGlobal(settings.KeyNotifyDisclosure, PrivacyMailbox)
 		dest.PrivacyMax = PrivacyMailbox
 		env.store.destinations[dest.ID] = cloneDest(dest)
 		env.clock.Advance(30 * time.Second)
@@ -874,11 +871,10 @@ func TestCancellationFieldTighteningAndFrozenPrivacy(t *testing.T) {
 
 	t.Run("more permissive edit never widens frozen fields", func(t *testing.T) {
 		fx := newHTTPFixture(t, nil)
-		env, _, dest, job := makePending(t, fx, PrivacyMailbox, PrivacyMailbox)
+		env, _, dest, job := makePending(t, fx, PrivacyMailbox)
 		if len(job.AllowedFields) != 1 || job.AllowedFields[0] != "mailbox_label" {
 			t.Fatalf("frozen allowed=%v", job.AllowedFields)
 		}
-		env.settings.setGlobal(settings.KeyNotifyDisclosure, PrivacySubject)
 		dest.PrivacyMax = PrivacySubject
 		env.store.destinations[dest.ID] = cloneDest(dest)
 		if _, err := env.engine.DeliverDue(ctx); err != nil {
@@ -898,7 +894,7 @@ func TestCancellationFieldTighteningAndFrozenPrivacy(t *testing.T) {
 
 	t.Run("frozen verification subject is re-suppressed at delivery", func(t *testing.T) {
 		fx := newHTTPFixture(t, nil)
-		env, mb, dest := webhookPreviewEnv(t, fx, PrivacySubject, PrivacySubject)
+		env, mb, dest := webhookPreviewEnv(t, fx, PrivacySubject)
 		now := env.clock.Now()
 		frozen, _ := json.Marshal(frozenPayload{
 			EventID: "evt_manual", Type: "new_mail", MailboxID: mb.ID,
@@ -935,7 +931,7 @@ func TestCancellationFieldTighteningAndFrozenPrivacy(t *testing.T) {
 		fx := newHTTPFixture(t, func(index int, req capturedRequest) (int, map[string]string, string) {
 			return 503, nil, "later"
 		})
-		env, _, dest, _ := makePending(t, fx, PrivacySubject, PrivacySubject)
+		env, _, dest, _ := makePending(t, fx, PrivacySubject)
 		if _, err := env.engine.DeliverDue(ctx); err != nil {
 			t.Fatal(err)
 		}
@@ -974,7 +970,6 @@ func TestPerChannelIsolationAndNoResend(t *testing.T) {
 	env := newTestEnv(t, func(service string, timeout time.Duration) *http.Client { return fx.server.Client() })
 	env.settings.setGlobal(settings.KeyNotifyEnabled, true)
 	env.settings.setGlobal(settings.KeyNotifyUnreadOnly, true)
-	env.settings.setGlobal(settings.KeyNotifyDisclosure, PrivacySubject)
 	mb := env.addMailbox("mb")
 	failDest := env.addDestination(&domain.Destination{ID: "a", Kind: KindWebhook, Enabled: true, PrivacyMax: PrivacySubject, Endpoint: fx.server.URL + "/fail"})
 	okDest := env.addDestination(&domain.Destination{ID: "b", Kind: KindWebhook, Enabled: true, PrivacyMax: PrivacySubject, Endpoint: fx.server.URL + "/ok"})
@@ -1036,7 +1031,7 @@ func TestReplayJob(t *testing.T) {
 			}
 			return 200, nil, "ok"
 		})
-		env, mb, _ := webhookPreviewEnv(t, fx, PrivacySubject, PrivacySubject)
+		env, mb, _ := webhookPreviewEnv(t, fx, PrivacySubject)
 		now := env.clock.Now()
 		env.process(mb, env.message("rp1", "a@b.test", "x", now), ArrivalOptions{Now: now})
 		jobID := env.jobs()[0].ID
@@ -1082,7 +1077,7 @@ func TestReplayJob(t *testing.T) {
 			return 400, nil, "no"
 		})
 		fx2 := newHTTPFixture(t, nil)
-		env, mb, dest := webhookPreviewEnv(t, fx1, PrivacySubject, PrivacySubject)
+		env, mb, dest := webhookPreviewEnv(t, fx1, PrivacySubject)
 		now := env.clock.Now()
 		env.process(mb, env.message("rp2", "a@b.test", "x", now), ArrivalOptions{Now: now})
 		jobID := env.jobs()[0].ID
@@ -1110,7 +1105,7 @@ func TestReplayJob(t *testing.T) {
 		fx := newHTTPFixture(t, func(index int, req capturedRequest) (int, map[string]string, string) {
 			return 400, nil, "no"
 		})
-		env, mb, dest := webhookPreviewEnv(t, fx, PrivacySubject, PrivacySubject)
+		env, mb, dest := webhookPreviewEnv(t, fx, PrivacySubject)
 		now := env.clock.Now()
 		env.process(mb, env.message("rp3", "a@b.test", "x", now), ArrivalOptions{Now: now})
 		jobID := env.jobs()[0].ID
@@ -1140,7 +1135,7 @@ func TestReplayJob(t *testing.T) {
 			}
 			return 200, nil, "ok"
 		})
-		env, mb, _ := webhookPreviewEnv(t, fx, PrivacySubject, PrivacySubject)
+		env, mb, dest := webhookPreviewEnv(t, fx, PrivacySubject)
 		now := env.clock.Now()
 		msg := env.message("rp4", "alice@example.org", "Sensitive subject", now)
 		env.process(mb, msg, ArrivalOptions{Now: now})
@@ -1148,7 +1143,8 @@ func TestReplayJob(t *testing.T) {
 		if _, err := env.engine.DeliverDue(ctx); err != nil {
 			t.Fatal(err)
 		}
-		env.settings.setGlobal(settings.KeyNotifyDisclosure, PrivacyMailbox)
+		dest.PrivacyMax = PrivacyMailbox
+		env.store.destinations[dest.ID] = cloneDest(dest)
 		job, err := env.engine.ReplayJob(ctx, jobID, true)
 		if err != nil || job.Status != "sent" {
 			t.Fatalf("replay err=%v job=%+v", err, job)
@@ -1172,7 +1168,7 @@ func TestDeliverPausedWorkerRecoveryAndLinkPrune(t *testing.T) {
 	ctx := context.Background()
 	t.Run("paused gate blocks background delivery", func(t *testing.T) {
 		fx := newHTTPFixture(t, nil)
-		env, mb, _ := webhookPreviewEnv(t, fx, PrivacySubject, PrivacySubject)
+		env, mb, _ := webhookPreviewEnv(t, fx, PrivacySubject)
 		now := env.clock.Now()
 		env.process(mb, env.message("pz", "a@b.test", "x", now), ArrivalOptions{Now: now})
 		env.paused = true
@@ -1199,7 +1195,7 @@ func TestDeliverPausedWorkerRecoveryAndLinkPrune(t *testing.T) {
 			}
 			return 200, nil, "ok"
 		})
-		env, mb, _ := webhookPreviewEnv(t, fx, PrivacySubject, PrivacySubject)
+		env, mb, _ := webhookPreviewEnv(t, fx, PrivacySubject)
 		now := env.clock.Now()
 		env.process(mb, env.message("w1", "a@b.test", "x", now), ArrivalOptions{Now: now})
 		runCtx, cancel := context.WithCancel(ctx)
@@ -1231,7 +1227,7 @@ func TestDeliverPausedWorkerRecoveryAndLinkPrune(t *testing.T) {
 	})
 
 	t.Run("recover interrupted sending jobs", func(t *testing.T) {
-		env, mb, _ := webhookPreviewEnv(t, newHTTPFixture(t, nil), PrivacyGeneric, PrivacyGeneric)
+		env, mb, _ := webhookPreviewEnv(t, newHTTPFixture(t, nil), PrivacyGeneric)
 		now := env.clock.Now()
 		mk := func(id string, attempts, max int) {
 			job := &domain.NotificationJob{ID: id, EventID: "evt_" + id, DestinationID: "d", MailboxID: mb.ID, MessageID: domain.MessageID(mb.ID, id), Status: "sending", Attempts: attempts, MaxAttempts: max, CreatedAt: now.Add(-time.Hour), UpdatedAt: now.Add(-time.Minute)}
@@ -1293,7 +1289,6 @@ func TestNtfyTitlePlaceholderInjection(t *testing.T) {
 	env := newTestEnv(t, func(service string, timeout time.Duration) *http.Client { return fx.server.Client() })
 	env.settings.setGlobal(settings.KeyNotifyEnabled, true)
 	env.settings.setGlobal(settings.KeyNotifyUnreadOnly, true)
-	env.settings.setGlobal(settings.KeyNotifyDisclosure, PrivacySubject)
 	mb := env.addMailbox("mb")
 	mb.Name = "{subject}"
 	dest := env.addDestination(&domain.Destination{ID: "p", Kind: KindNtfy, Enabled: true, PrivacyMax: PrivacySubject, Endpoint: fx.server.URL, Topic: "inject", TitleFormat: "{mailbox_label}"})

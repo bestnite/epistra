@@ -274,7 +274,7 @@ type Destination struct {
 	Name             string    `json:"name"`
 	Kind             string    `json:"kind"` // "ntfy", "webhook" or "webpush"
 	Enabled          bool      `json:"enabled"`
-	PrivacyMax       string    `json:"privacyMax"` // "generic", "mailbox", "sender", "subject"
+	PrivacyMax       string    `json:"privacyMax"` // "generic", "mailbox", "sender", "subject", "full"
 	Endpoint         string    `json:"endpoint,omitempty"`
 	Topic            string    `json:"topic,omitempty"`
 	ClientID         string    `json:"clientId,omitempty"` // browser installation id for webpush
@@ -325,7 +325,7 @@ type NotificationJob struct {
 	Attempts       int             `json:"attempts"`
 	MaxAttempts    int             `json:"maxAttempts"`
 	NextAttemptAt  time.Time       `json:"nextAttemptAt"`
-	AllowedFields  []string        `json:"allowedFields,omitempty"` // subset of mailbox_label, from, subject
+	AllowedFields  []string        `json:"allowedFields,omitempty"` // subset of mailbox_label, from, to, subject, body_excerpt
 	PrivacyLevel   string          `json:"privacyLevel"`
 	Payload        json.RawMessage `json:"payload,omitempty"` // frozen after privacy filtering
 	EndpointHash   string          `json:"endpointHash,omitempty"`
@@ -341,7 +341,9 @@ type DestinationField string
 const (
 	FieldMailboxLabel DestinationField = "mailbox_label"
 	FieldFrom         DestinationField = "from"
+	FieldTo           DestinationField = "to"
 	FieldSubject      DestinationField = "subject"
+	FieldBodyExcerpt  DestinationField = "body_excerpt"
 )
 
 // ArrivalRecord is the durable arrival ledger. There is at most one row per

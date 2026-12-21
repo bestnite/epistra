@@ -86,13 +86,7 @@ const ENUMS: Record<string, Record<string, string>> = {
   'privacy.remoteDefault': { block: 'option.block', allow: 'option.allow' },
   'privacy.receiptPolicy': { never: 'option.never', ask: 'option.ask' },
   'compose.mode': { rich: 'option.rich', plain: 'option.plain' },
-  'notifications.disclosure': {
-    generic: 'option.generic',
-    mailbox: 'option.mailbox',
-    sender: 'option.sender',
-    subject: 'option.subject'
-  },
-  'privacy.receiptPolicyDest': { generic: 'option.generic', mailbox: 'option.mailbox', sender: 'option.sender', subject: 'option.subject' }
+  'privacy.receiptPolicyDest': { generic: 'option.generic', mailbox: 'option.mailbox', sender: 'option.sender', subject: 'option.subject', full: 'option.full' }
 };
 
 export function enumLabel(key: string, value: string): string {
@@ -103,7 +97,8 @@ export function enumLabel(key: string, value: string): string {
       generic: 'option.generic',
       mailbox: 'option.mailbox',
       sender: 'option.sender',
-      subject: 'option.subject'
+      subject: 'option.subject',
+      full: 'option.full'
     };
     if (destMap[value]) return t(destMap[value]);
   }

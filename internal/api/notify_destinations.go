@@ -242,10 +242,10 @@ func normalizeNotifyPrivacyMax(raw string) (string, string) {
 	switch value {
 	case "", notifications.PrivacyGeneric:
 		return notifications.PrivacyGeneric, ""
-	case notifications.PrivacyMailbox, notifications.PrivacySender, notifications.PrivacySubject:
+	case notifications.PrivacyMailbox, notifications.PrivacySender, notifications.PrivacySubject, notifications.PrivacyFull:
 		return value, ""
 	}
-	return "", "privacyMax must be generic, mailbox, sender or subject"
+	return "", "privacyMax must be generic, mailbox, sender, subject or full"
 }
 
 // notifyValidHeaderName mirrors the notification engine's header validation so
@@ -478,7 +478,7 @@ func (s *Server) handleNotifyDestinationCreate(ctx context.Context, in *notifyDe
 	now := time.Now().UTC()
 	dest := &domain.Destination{
 		ID:         domain.NewID("dst"),
-		PrivacyMax: notifications.PrivacyGeneric,
+		PrivacyMax: notifications.PrivacyFull,
 		CreatedAt:  now,
 		UpdatedAt:  now,
 	}
@@ -502,11 +502,13 @@ func (s *Server) handleNotifyDestinationCreate(ctx context.Context, in *notifyDe
 	if in.Body.Enabled != nil {
 		dest.Enabled = *in.Body.Enabled
 	}
-	privacy, msg := normalizeNotifyPrivacyMax(notifyStringValue(in.Body.PrivacyMax))
-	if msg != "" {
-		add("privacyMax", msg)
-	} else {
-		dest.PrivacyMax = privacy
+	if in.Body.PrivacyMax != nil {
+		privacy, msg := normalizeNotifyPrivacyMax(*in.Body.PrivacyMax)
+		if msg != "" {
+			add("privacyMax", msg)
+		} else {
+			dest.PrivacyMax = privacy
+		}
 	}
 	if in.Body.Endpoint != nil {
 		dest.Endpoint = strings.TrimSpace(*in.Body.Endpoint)

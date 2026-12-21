@@ -302,7 +302,7 @@ func TestRegistryCompletenessAndDefaults(t *testing.T) {
 		KeyRemoteDefault, KeyWarnLinks, KeyAskExternal, KeyReceiptPolicy, KeyPrivacyExceptions,
 		KeyShowUnsubscribe, KeyShowCodeCopy, KeyShowSenderActions, KeyOneClickEnabled, KeyCodeDetection,
 		KeyComposeMode, KeyQuoteReplies, KeyAutosaveDelay, KeySignature, KeyDefaultMailbox,
-		KeyNotifyEnabled, KeyNotifyUnreadOnly, KeyNotifyFallback, KeyNotifyDisclosure, KeyNotifyCatchUp,
+		KeyNotifyEnabled, KeyNotifyUnreadOnly, KeyNotifyFallback, KeyNotifyCatchUp,
 		KeyMaxConcurrent, KeyMaxPerHost, KeyRequestTimeout, KeyUploadBudgetMB, KeyRetryBudget, KeyHistoryRetention,
 		KeySessionLifetime, KeySensitiveReauth,
 	}

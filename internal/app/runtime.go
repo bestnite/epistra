@@ -327,7 +327,11 @@ func (r *Runtime) assembleCore(profile *bootstrap.Profile, st domain.Store, ciph
 		ValidateEndpoint: r.validateNotificationEndpoint,
 		PublicBaseURL:    r.publicBaseURL,
 		VAPIDKeys:        vapid.Keys,
-		Paused:           r.Paused,
+		BodyExcerpt: func(ctx context.Context, mailboxID, messageID string) (string, error) {
+			_ = mailboxID
+			return readerSvc.Excerpt(ctx, messageID)
+		},
+		Paused: r.Paused,
 	})
 	if err != nil {
 		return nil, err

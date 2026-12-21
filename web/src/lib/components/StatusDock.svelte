@@ -10,10 +10,9 @@
   import { router } from '$lib/router.svelte';
   import {
     BROWSER_NOTIFY_STATE_EVENT,
-    enableForegroundNotifications,
-    foregroundNotificationsActive,
     notificationPermission,
     pushActiveHere,
+    pushSupportedHere,
     type NotificationPermissionState
   } from '$lib/browser-notifications';
   import {
@@ -42,9 +41,8 @@
   let activeIds: string[] = [];
   let flashTimer: ReturnType<typeof setTimeout> | null = null;
   let notifyPermission = $state<NotificationPermissionState>('unsupported');
-  let notifyForeground = $state(false);
   let notifyPush = $state(false);
-  let notifyBusy = $state(false);
+  let notifySupported = $state(false);
   let syncDetailsOpen = $state(false);
 
   const mailboxes = $derived(status?.mailboxes || []);
@@ -58,18 +56,16 @@
     archives.filter((m) => archiveIsActive(m) || recentArchiveIds.includes(m.id))
   );
   const showArchive = $derived(active.length > 0 || flashDone);
-  const notifyActive = $derived(notifyForeground || notifyPush);
   const notifyStatus = $derived<'enabled' | 'off' | 'denied' | 'unsupported'>(
-    notifyActive
+    notifyPush
       ? 'enabled'
-      : notifyPermission === 'denied'
-        ? 'denied'
-        : notifyPermission === 'unsupported'
-          ? 'unsupported'
+      : !notifySupported
+        ? 'unsupported'
+        : notifyPermission === 'denied'
+          ? 'denied'
           : 'off'
   );
   const notifyLabel = $derived.by(() => {
-    if (notifyBusy) return t('statusDock.browserNotify.enabling');
     if (notifyStatus === 'enabled') return t('statusDock.browserNotify.enabled');
     if (notifyStatus === 'denied') return t('statusDock.browserNotify.denied');
     if (notifyStatus === 'unsupported') return t('statusDock.browserNotify.unsupported');
@@ -222,8 +218,8 @@
 
   function refreshNotifyState(): void {
     notifyPermission = notificationPermission();
-    notifyForeground = foregroundNotificationsActive();
     notifyPush = pushActiveHere();
+    notifySupported = pushSupportedHere();
   }
 
   function showBlockedNotifyToast(): void {
@@ -239,39 +235,12 @@
     });
   }
 
-  async function requestBrowserNotifications(): Promise<void> {
-    if (notifyBusy) return;
+  function openNotificationSettings(): void {
     if (notifyStatus === 'denied') {
       showBlockedNotifyToast();
       return;
     }
-    if (notifyStatus !== 'off') return;
-    notifyBusy = true;
-    try {
-      const result = await enableForegroundNotifications();
-      refreshNotifyState();
-      if (result === 'ok') {
-        app.toast({ title: t('statusDock.browserNotify.enabled'), variant: 'success', duration: 2500 });
-      } else if (result === 'denied') {
-        showBlockedNotifyToast();
-      } else if (result === 'dismissed') {
-        app.toast({ title: t('settings.notifications.browserPermissionNotGranted'), variant: 'warning', duration: 5000 });
-      } else if (result === 'unsupported') {
-        app.toast({
-          title: t('statusDock.browserNotify.unsupported'),
-          description: t('settings.notifications.browserUnsupported'),
-          variant: 'warning',
-          duration: 6000
-        });
-      } else {
-        app.toast({ title: t('settings.notifications.browserForegroundFailed'), variant: 'destructive' });
-      }
-    } catch {
-      app.toast({ title: t('settings.notifications.browserForegroundFailed'), variant: 'destructive' });
-    } finally {
-      notifyBusy = false;
-      refreshNotifyState();
-    }
+    router.navigate('/settings/notifications');
   }
 
   function applyStatus(next: StatusResponse): void {
@@ -695,14 +664,11 @@
           ? 'text-amber-700 dark:text-amber-400'
           : 'text-muted-foreground hover:text-foreground'
       )}
-      disabled={notifyBusy}
       aria-label={`${notifyLabel} · ${notifyHint}`}
       title={`${notifyLabel} · ${notifyHint}`}
-      onclick={() => { void requestBrowserNotifications(); }}
+      onclick={openNotificationSettings}
     >
-      {#if notifyBusy}
-        <LoaderCircle class="size-3.5 animate-spin" aria-hidden="true" />
-      {:else if notifyStatus === 'denied'}
+      {#if notifyStatus === 'denied'}
         <BellOff class="size-3.5" aria-hidden="true" />
       {:else}
         <Bell class="size-3.5" aria-hidden="true" />

@@ -222,7 +222,6 @@ const REGISTRY = [
   sdef('notifications.enabled', 'notifications', 'bool', false, undefined, { activation: 'reload' }),
   sdef('notifications.unreadOnly', 'notifications', 'bool', true),
   sdef('notifications.fallbackDestinationIds', 'notifications', 'string_list', []),
-  sdef('notifications.disclosure', 'notifications', 'string', 'generic', undefined, { enum: ['generic', 'mailbox', 'sender', 'subject'] }),
   sdef('notifications.catchUpHours', 'notifications', 'int', 24, undefined, { min: 1, max: 168, unit: 'hours' }),
   sdef('limits.maxConcurrentRequests', 'limits', 'int', 4, ['global'], { min: 1, max: 64, unit: 'requests' }),
   sdef('limits.maxPerHost', 'limits', 'int', 2, ['global'], { min: 1, max: 16, unit: 'requests' }),
@@ -1350,7 +1349,7 @@ async function handleApi(req, res, url) {
       d = {
         id: uid('dest'), name: jsonBody.name || 'Web Push', kind: 'webpush',
         enabled: jsonBody.enabled !== undefined ? Boolean(jsonBody.enabled) : true,
-        privacyMax: jsonBody.privacyMax || 'generic', clientId: jsonBody.clientId,
+        privacyMax: jsonBody.privacyMax || 'full', clientId: jsonBody.clientId,
         endpoint: jsonBody.endpoint, endpointHost: host, titleFormat: jsonBody.titleFormat || ''
       };
       state.destinations.push(d);
@@ -1364,7 +1363,7 @@ async function handleApi(req, res, url) {
     if (kind === 'ntfy' && !jsonBody.topic) return sendError(res, 422, 'validation_failed', 'Topic required', { errors: [{ field: 'topic', message: 'topic is required' }] });
     if (kind === 'webhook' && !jsonBody.endpoint) return sendError(res, 422, 'validation_failed', 'Endpoint required', { errors: [{ field: 'endpoint', message: 'endpoint is required' }] });
     const d = {
-      id: uid('dest'), name: jsonBody.name, kind, enabled: Boolean(jsonBody.enabled), privacyMax: jsonBody.privacyMax || 'generic',
+      id: uid('dest'), name: jsonBody.name, kind, enabled: Boolean(jsonBody.enabled), privacyMax: jsonBody.privacyMax || 'full',
       endpoint: jsonBody.endpoint, endpointHost: jsonBody.endpoint ? (() => { try { return new URL(jsonBody.endpoint).host; } catch { return jsonBody.endpoint; } })() : undefined,
       topic: jsonBody.topic, priority: jsonBody.priority || 3, titleFormat: jsonBody.titleFormat, clickLink: Boolean(jsonBody.clickLink),
       hasToken: Boolean(jsonBody.token), token: jsonBody.token, hasSecret: Boolean(jsonBody.secret), secret: jsonBody.secret, header: jsonBody.header
@@ -1422,7 +1421,8 @@ async function handleApi(req, res, url) {
     const higher = state.rules.find((r) => r.enabled && r.position < (state.rules.find((x) => x.id === jsonBody.ruleId)?.position || 99) && r.action !== action);
     const destIds = action === 'mute' ? [] : (jsonBody.destinationIds || rule.destinationIds || []);
     const selected = state.destinations.filter((d) => destIds.includes(d.id) && d.enabled).map((d) => ({
-      id: d.id, name: d.name, privacyMax: d.privacyMax, allowedFields: d.privacyMax === 'generic' ? ['subject'] : ['mailbox', 'subject'],
+      id: d.id, name: d.name, privacyMax: d.privacyMax,
+      allowedFields: d.privacyMax === 'full' ? ['mailbox_label', 'from', 'to', 'subject', 'body_excerpt'] : d.privacyMax === 'generic' ? [] : ['mailbox_label', 'subject'],
       title: (d.titleFormat || '{subject}').replace('{mailbox}', '工作邮箱').replace('{subject}', jsonBody.event?.subject || '客户合同续签提醒'),
       body: '来自 sales@partner.example 的新邮件：客户合同续签提醒'
     }));

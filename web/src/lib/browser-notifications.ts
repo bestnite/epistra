@@ -1,16 +1,10 @@
-// Browser notification helpers: Notification API previews while a Mail page
-// is open and Web Push subscriptions registered as notification destinations.
-import { api, type Destination, type MessageRow } from '$lib/api';
-import { router } from '$lib/router.svelte';
-import { t } from '$lib/i18n/index.svelte';
+// Browser notification helpers: Web Push subscriptions registered as
+// notification destinations.
+import { api, type Destination } from '$lib/api';
 
-const FOREGROUND_KEY = 'mail.browserNotify.enabled';
 const CLIENT_ID_KEY = 'mail.browserNotify.clientId';
 const PUSH_ACTIVE_KEY = 'mail.browserNotify.pushActive';
 export const BROWSER_NOTIFY_STATE_EVENT = 'mail:browser-notify-state';
-const POLL_MS = 30000;
-const WATERLINE_SKEW_MS = 60000;
-const MAX_INDIVIDUAL_NOTIFICATIONS = 3;
 
 export type NotificationPermissionState = NotificationPermission | 'unsupported';
 export type EnableResult = 'ok' | 'unsupported' | 'denied' | 'dismissed' | 'failed';
@@ -28,18 +22,6 @@ export function browserSupportsNotifications(): boolean {
 export function notificationPermission(): NotificationPermissionState {
   if (!browserSupportsNotifications()) return 'unsupported';
   return Notification.permission;
-}
-
-export function foregroundPreferenceEnabled(): boolean {
-  try {
-    return localStorage.getItem(FOREGROUND_KEY) === '1';
-  } catch {
-    return false;
-  }
-}
-
-export function foregroundNotificationsActive(): boolean {
-  return foregroundPreferenceEnabled() && notificationPermission() === 'granted';
 }
 
 export function pushSupportedHere(): boolean {
@@ -132,85 +114,6 @@ function urlBase64ToUint8Array(base64: string): Uint8Array<ArrayBuffer> {
   return bytes;
 }
 
-async function showNotification(title: string, body: string, url: string, tag?: string): Promise<boolean> {
-  if (notificationPermission() !== 'granted') return false;
-  const options: NotificationOptions = {
-    body,
-    icon: '/icon-192.png',
-    badge: '/icon-192.png',
-    tag,
-    data: { url }
-  };
-  if ('serviceWorker' in navigator) {
-    try {
-      const reg = await navigator.serviceWorker.getRegistration('/');
-      if (reg && reg.active) {
-        await reg.showNotification(title, options);
-        return true;
-      }
-    } catch {
-      // Fall back to the page Notification constructor.
-    }
-  }
-  try {
-    const notification = new Notification(title, options);
-    notification.onclick = () => {
-      window.focus();
-      router.navigate(url);
-      notification.close();
-    };
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-export async function showTestBrowserNotification(): Promise<boolean> {
-  if (notificationPermission() !== 'granted') return false;
-  const unique = `fg-test-${Date.now()}`;
-  return showNotification(t('browserNotify.testTitle'), t('browserNotify.testBody'), '/', unique);
-}
-
-export async function enableForegroundNotifications(): Promise<EnableResult> {
-  if (!browserSupportsNotifications()) return 'unsupported';
-  let permission = Notification.permission;
-  if (permission === 'default') {
-    try {
-      permission = await Notification.requestPermission();
-    } catch {
-      notifyBrowserNotifyStateChanged();
-      return 'failed';
-    }
-  }
-  if (permission === 'default') {
-    notifyBrowserNotifyStateChanged();
-    return 'dismissed';
-  }
-  if (permission !== 'granted') {
-    notifyBrowserNotifyStateChanged();
-    return 'denied';
-  }
-  try {
-    localStorage.setItem(FOREGROUND_KEY, '1');
-  } catch {
-    // Still consumer-visible for this page.
-  }
-  await ensureServiceWorker();
-  restartBrowserNotificationWatcher();
-  notifyBrowserNotifyStateChanged();
-  return 'ok';
-}
-
-export function disableForegroundNotifications(): void {
-  try {
-    localStorage.removeItem(FOREGROUND_KEY);
-  } catch {
-    // Ignore storage failures.
-  }
-  restartBrowserNotificationWatcher();
-  notifyBrowserNotifyStateChanged();
-}
-
 export async function enableWebPush(): Promise<WebPushEnableResult> {
   if (!pushSupportedHere()) return { ok: false, error: 'unsupported' };
   let permission = Notification.permission;
@@ -253,7 +156,6 @@ export async function enableWebPush(): Promise<WebPushEnableResult> {
       enabled: true
     });
     setPushActiveFlag(true);
-    restartBrowserNotificationWatcher();
     return { ok: true, destination };
   } catch (err) {
     notifyBrowserNotifyStateChanged();
@@ -292,7 +194,6 @@ export async function disableWebPush(destination?: Destination): Promise<void> {
   } finally {
     await unsubscribeBrowserPush();
     setPushActiveFlag(false);
-    restartBrowserNotificationWatcher();
   }
 }
 
@@ -300,7 +201,6 @@ export async function cleanupBrowserPushForDeletedDestination(destination: Desti
   if (destination.kind !== 'webpush' || destination.clientId !== browserClientId()) return;
   await unsubscribeBrowserPush();
   setPushActiveFlag(false);
-  restartBrowserNotificationWatcher();
 }
 
 export async function syncBrowserPushState(destinations: Destination[]): Promise<boolean> {
@@ -318,191 +218,4 @@ export async function syncBrowserPushState(destinations: Destination[]): Promise
   const active = Boolean(mine && mine.enabled && hasSubscription);
   setPushActiveFlag(active);
   return active;
-}
-
-interface MailboxNotifySettings {
-  enabled: boolean;
-  disclosure: string;
-  catchUpHours: number;
-  expiresAt: number;
-}
-
-const settingsCache = new Map<string, MailboxNotifySettings>();
-
-function valueFromSettings(resp: { snapshot?: { items?: Record<string, { value?: unknown }> }; definitions?: { key: string; value?: unknown }[] }, key: string): unknown {
-  const item = resp.snapshot?.items?.[key];
-  if (item && item.value !== undefined) return item.value;
-  const def = resp.definitions?.find((d) => d.key === key);
-  return def?.value;
-}
-
-async function mailboxNotifySettings(mailboxId: string): Promise<MailboxNotifySettings> {
-  const cached = settingsCache.get(mailboxId);
-  if (cached && cached.expiresAt > Date.now()) return cached;
-  try {
-    const resp = await api.settings.get(mailboxId);
-    const enabled = Boolean(valueFromSettings(resp, 'notifications.enabled'));
-    const disclosure = String(valueFromSettings(resp, 'notifications.disclosure') || 'generic');
-    const catchUpHours = Number(valueFromSettings(resp, 'notifications.catchUpHours') || 24);
-    const resolved = {
-      enabled,
-      disclosure: ['generic', 'mailbox', 'sender', 'subject'].includes(disclosure) ? disclosure : 'generic',
-      catchUpHours: Number.isFinite(catchUpHours) && catchUpHours > 0 ? catchUpHours : 24,
-      expiresAt: Date.now() + 60000
-    };
-    settingsCache.set(mailboxId, resolved);
-    return resolved;
-  } catch {
-    return { enabled: false, disclosure: 'generic', catchUpHours: 24, expiresAt: Date.now() + 15000 };
-  }
-}
-
-interface BrowserNotice {
-  title: string;
-  body: string;
-}
-
-function buildForegroundNotice(row: MessageRow, disclosure: string): BrowserNotice {
-  const mailbox = row.mailboxName || row.mailboxEmail || '';
-  const sender = row.fromName ? `${row.fromName} <${row.fromAddress}>` : row.fromAddress || '';
-  const subject = row.subject || '';
-  const generic = t('browserNotify.genericTitle');
-  switch (disclosure) {
-    case 'subject':
-      return { title: subject || sender || mailbox || generic, body: [sender, mailbox].filter(Boolean).join(' · ') };
-    case 'sender':
-      return { title: sender || mailbox || generic, body: mailbox };
-    case 'mailbox':
-      return { title: mailbox || generic, body: '' };
-    default:
-      return { title: generic, body: '' };
-  }
-}
-
-let watcherRunning = false;
-let watcherTimer: ReturnType<typeof setTimeout> | null = null;
-let pollInFlight = false;
-let primed = false;
-let waterline = 0;
-const seenIds = new Set<string>();
-
-function resetWatcherState(): void {
-  primed = false;
-  waterline = Date.now();
-  seenIds.clear();
-  settingsCache.clear();
-}
-
-async function pollForeground(): Promise<void> {
-  if (!watcherRunning) return;
-  if (!foregroundNotificationsActive() || pushActiveHere()) {
-    primed = false;
-    return;
-  }
-  if (pollInFlight) return;
-  pollInFlight = true;
-  try {
-    const res = await api.messages.list({ limit: 20, folderRole: 'inbox' });
-    if (!watcherRunning) return;
-    const rows = res.messages || [];
-    if (!primed) {
-      for (const row of rows) seenIds.add(row.id);
-      primed = true;
-      return;
-    }
-    const fresh = rows.filter((row) => !seenIds.has(row.id));
-    for (const row of rows) seenIds.add(row.id);
-    if (seenIds.size > 1000) {
-      const keep = new Set(rows.map((row) => row.id));
-      for (const id of [...seenIds]) {
-        if (!keep.has(id)) seenIds.delete(id);
-      }
-    }
-    const incoming: MessageRow[] = [];
-    for (const row of fresh) {
-      if (!row.unread || row.junk || row.phishing) continue;
-      const received = Date.parse(row.receivedAt);
-      if (!Number.isFinite(received) || received < waterline - WATERLINE_SKEW_MS) continue;
-      const notify = await mailboxNotifySettings(row.mailboxId);
-      if (!notify.enabled) continue;
-      if (Date.now() - received > notify.catchUpHours * 3600_000) continue;
-      incoming.push(row);
-    }
-    if (!watcherRunning || !foregroundNotificationsActive() || pushActiveHere()) return;
-    let shown = 0;
-    for (const row of incoming) {
-      if (shown >= MAX_INDIVIDUAL_NOTIFICATIONS) break;
-      const notify = await mailboxNotifySettings(row.mailboxId);
-      const notice = buildForegroundNotice(row, notify.disclosure);
-      const url = `/?message=${encodeURIComponent(row.id)}`;
-      const ok = await showNotification(notice.title, notice.body, url, `fg-${row.id}`);
-      if (!ok) break;
-      shown += 1;
-    }
-    const remaining = incoming.length - shown;
-    if (shown > 0 && remaining > 0) {
-      await showNotification(t('browserNotify.more', { count: remaining }), '', '/', `fg-more-${Date.now()}`);
-    }
-  } catch {
-    // Polling failures are transient; the next interval retries.
-  } finally {
-    pollInFlight = false;
-  }
-}
-
-function scheduleWatcher(delay: number): void {
-  if (!watcherRunning) return;
-  if (watcherTimer) clearTimeout(watcherTimer);
-  watcherTimer = setTimeout(() => {
-    watcherTimer = null;
-    void pollForeground().finally(() => {
-      if (watcherRunning) scheduleWatcher(POLL_MS);
-    });
-  }, delay);
-}
-
-const onWatcherFocus = () => {
-  if (watcherRunning && !document.hidden) scheduleWatcher(0);
-};
-const onWatcherVisibility = () => {
-  if (watcherRunning && !document.hidden) scheduleWatcher(0);
-};
-
-export function startBrowserNotificationWatcher(): void {
-  if (typeof window === 'undefined' || watcherRunning) return;
-  watcherRunning = true;
-  resetWatcherState();
-  void ensureServiceWorker();
-  void syncBrowserPushStateFromServer();
-  window.addEventListener('focus', onWatcherFocus);
-  document.addEventListener('visibilitychange', onWatcherVisibility);
-  scheduleWatcher(0);
-}
-
-async function syncBrowserPushStateFromServer(): Promise<void> {
-  if (!pushSupportedHere()) {
-    setPushActiveFlag(false);
-    return;
-  }
-  try {
-    const list = await api.notifications.destinations();
-    await syncBrowserPushState(list.destinations || []);
-  } catch {
-    // Keep the last known flag; a later settings load will refresh it.
-  }
-}
-
-export function stopBrowserNotificationWatcher(): void {
-  watcherRunning = false;
-  if (watcherTimer) clearTimeout(watcherTimer);
-  watcherTimer = null;
-  window.removeEventListener('focus', onWatcherFocus);
-  document.removeEventListener('visibilitychange', onWatcherVisibility);
-  resetWatcherState();
-}
-
-export function restartBrowserNotificationWatcher(): void {
-  if (!watcherRunning) return;
-  stopBrowserNotificationWatcher();
-  startBrowserNotificationWatcher();
 }

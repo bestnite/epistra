@@ -18,7 +18,6 @@ func basePreviewEnv(t *testing.T) (*testEnv, *domain.Mailbox) {
 	mb := env.addMailbox("mb")
 	env.settings.setGlobal(settings.KeyNotifyEnabled, true)
 	env.settings.setGlobal(settings.KeyNotifyUnreadOnly, true)
-	env.settings.setGlobal(settings.KeyNotifyDisclosure, PrivacySubject)
 	env.settings.setGlobal(settings.KeyNotifyCatchUp, 24)
 	return env, mb
 }
@@ -277,71 +276,64 @@ func TestPreviewDecisionsAndNoFallthrough(t *testing.T) {
 }
 
 func TestPrivacyMatrixAndVerificationSuppression(t *testing.T) {
-	levels := []string{PrivacyGeneric, PrivacyMailbox, PrivacySender, PrivacySubject}
-	rank := map[string]int{PrivacyGeneric: 0, PrivacyMailbox: 1, PrivacySender: 2, PrivacySubject: 3}
+	levels := []string{PrivacyGeneric, PrivacyMailbox, PrivacySender, PrivacySubject, PrivacyFull}
 	wantFields := map[string][]string{
 		PrivacyGeneric: {},
 		PrivacyMailbox: {"mailbox_label"},
 		PrivacySender:  {"mailbox_label", "from"},
 		PrivacySubject: {"mailbox_label", "from", "subject"},
+		PrivacyFull:    {"mailbox_label", "from", "to", "subject"},
 	}
 	now := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
-	for _, disclosure := range levels {
-		for _, destMax := range levels {
-			t.Run(disclosure+"_"+destMax, func(t *testing.T) {
-				env, mb := basePreviewEnv(t)
-				env.settings.setGlobal(settings.KeyNotifyDisclosure, disclosure)
-				dest := env.addDestination(&domain.Destination{ID: "d1", Kind: KindWebhook, Enabled: true, PrivacyMax: destMax, Endpoint: "https://hook.example/x"})
-				env.addRule(domain.Rule{ID: "r", Position: 1, Enabled: true, Action: "notify", DestinationIDs: []string{dest.ID}})
-				res, err := env.engine.Preview(context.Background(), PreviewRequest{
-					MailboxID:   mb.ID,
-					FromAddress: "Alice <alice@example.org>",
-					FromName:    "Alice",
-					Subject:     "Quarterly report",
-					ReceivedAt:  now,
-					Unread:      true,
-					Now:         now,
-				})
-				if err != nil {
-					t.Fatal(err)
-				}
-				if res.Decision != DecisionNotified || len(res.Destinations) != 1 {
-					t.Fatalf("unexpected preview: %+v", res)
-				}
-				pd := res.Destinations[0]
-				eff := disclosure
-				if rank[destMax] < rank[eff] {
-					eff = destMax
-				}
-				if pd.PrivacyLevel != eff {
-					t.Fatalf("privacy level=%q want %q", pd.PrivacyLevel, eff)
-				}
-				want := wantFields[eff]
-				if len(pd.AllowedFields) != len(want) {
+	for _, destMax := range levels {
+		t.Run(destMax, func(t *testing.T) {
+			env, mb := basePreviewEnv(t)
+			dest := env.addDestination(&domain.Destination{ID: "d1", Kind: KindWebhook, Enabled: true, PrivacyMax: destMax, Endpoint: "https://hook.example/x"})
+			env.addRule(domain.Rule{ID: "r", Position: 1, Enabled: true, Action: "notify", DestinationIDs: []string{dest.ID}})
+			res, err := env.engine.Preview(context.Background(), PreviewRequest{
+				MailboxID:   mb.ID,
+				FromAddress: "Alice <alice@example.org>",
+				FromName:    "Alice",
+				Subject:     "Quarterly report",
+				ReceivedAt:  now,
+				Unread:      true,
+				Now:         now,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.Decision != DecisionNotified || len(res.Destinations) != 1 {
+				t.Fatalf("unexpected preview: %+v", res)
+			}
+			pd := res.Destinations[0]
+			if pd.PrivacyLevel != destMax {
+				t.Fatalf("privacy level=%q want %q", pd.PrivacyLevel, destMax)
+			}
+			want := wantFields[destMax]
+			if len(pd.AllowedFields) != len(want) {
+				t.Fatalf("allowed=%v want %v", pd.AllowedFields, want)
+			}
+			for i := range want {
+				if pd.AllowedFields[i] != want[i] {
 					t.Fatalf("allowed=%v want %v", pd.AllowedFields, want)
 				}
-				for i := range want {
-					if pd.AllowedFields[i] != want[i] {
-						t.Fatalf("allowed=%v want %v", pd.AllowedFields, want)
-					}
+			}
+			allowedSet := map[string]bool{}
+			for _, f := range want {
+				allowedSet[f] = true
+			}
+			for _, key := range []string{"mailbox_label", "from", "to", "subject"} {
+				_, present := pd.Payload[key]
+				if present != allowedSet[key] {
+					t.Fatalf("payload key %q present=%v allowed=%v payload=%v", key, present, allowedSet[key], pd.Payload)
 				}
-				allowedSet := map[string]bool{}
-				for _, f := range want {
-					allowedSet[f] = true
+			}
+			for _, forbidden := range []string{"body", "body_excerpt", "body_html", "attachments", "token", "secret", "authorization", "url"} {
+				if _, ok := pd.Payload[forbidden]; ok {
+					t.Fatalf("payload leaked key %q", forbidden)
 				}
-				for _, key := range []string{"mailbox_label", "from", "subject"} {
-					_, present := pd.Payload[key]
-					if present != allowedSet[key] {
-						t.Fatalf("payload key %q present=%v allowed=%v payload=%v", key, present, allowedSet[key], pd.Payload)
-					}
-				}
-				for _, forbidden := range []string{"body", "body_html", "attachments", "token", "secret", "authorization", "url"} {
-					if _, ok := pd.Payload[forbidden]; ok {
-						t.Fatalf("payload leaked key %q", forbidden)
-					}
-				}
-			})
-		}
+			}
+		})
 	}
 
 	t.Run("verification-like subject suppressed before preview and queue", func(t *testing.T) {
@@ -634,7 +626,6 @@ func TestProcessArrivalUsesSettingsSnapshotWithoutSettingsReads(t *testing.T) {
 	snap := &ArrivalSettings{
 		Enabled:                true,
 		UnreadOnly:             true,
-		Disclosure:             PrivacySubject,
 		CatchUpHours:           24,
 		FallbackDestinationIDs: []string{dest.ID},
 		RetryBudget:            1,
