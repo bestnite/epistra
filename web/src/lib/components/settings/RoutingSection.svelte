@@ -1,6 +1,6 @@
 <script lang="ts">
   import { ApiError, api, type Destination, type MailboxView, type Rule, type RuleInput, type RulePreview } from '$lib/api';
-  import { t, localizeError, localizeApiErrorWithCode, hasKey } from '$lib/i18n/index.svelte';
+  import { t, localizeError, localizeApiErrorWithCode, hasKey, enumLabel } from '$lib/i18n/index.svelte';
   import { app } from '$lib/state.svelte';
   import { cn, formatMailboxLabel } from '$lib/utils';
   import Button from '$lib/components/ui/Button.svelte';
@@ -676,7 +676,7 @@
             <ul class="mt-2 flex flex-col gap-2">
               {#each preview.selectedDestinations as dest (dest.id)}
                 <li class="rounded-md border border-border bg-muted/20 p-2 text-xs">
-                  <p class="font-semibold">{dest.name} <span class="font-normal text-muted-foreground">· {dest.privacyMax ? featureKey(dest.privacyMax) : ''}</span></p>
+                  <p class="font-semibold">{dest.name} <span class="font-normal text-muted-foreground">· {dest.privacyMax ? enumLabel('notifications.privacyMax', dest.privacyMax) : ''}</span></p>
                   {#if dest.allowedFields?.length}<p class="mt-0.5 text-muted-foreground">{t('settings.routing.payloadFields')}: {dest.allowedFields.join(', ')}</p>{/if}
                   {#if dest.title}<p class="mt-1 font-medium">{t('settings.routing.payloadTitle')}: {dest.title}</p>{/if}
                   {#if dest.body}<p class="mt-0.5 whitespace-pre-wrap text-muted-foreground">{t('settings.routing.payloadBody')}: {dest.body}</p>{/if}

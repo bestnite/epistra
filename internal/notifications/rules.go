@@ -25,6 +25,7 @@ const (
 	PrivacyMailbox = "mailbox"
 	PrivacySender  = "sender"
 	PrivacySubject = "subject"
+	PrivacyFull    = "full"
 )
 
 // Arrival decision values recorded in the durable arrival ledger.
@@ -44,8 +45,12 @@ const (
 var fieldOrder = []string{
 	string(domain.FieldMailboxLabel),
 	string(domain.FieldFrom),
+	string(domain.FieldTo),
 	string(domain.FieldSubject),
+	string(domain.FieldBodyExcerpt),
 }
+
+const maxBodyExcerptRunes = 200
 
 var titlePlaceholderRe = regexp.MustCompile(`\{[^{}]*\}`)
 
@@ -57,6 +62,7 @@ type frozenPayload struct {
 	ReceivedAt   time.Time `json:"received_at"`
 	MailboxLabel string    `json:"mailbox_label,omitempty"`
 	From         string    `json:"from,omitempty"`
+	To           string    `json:"to,omitempty"`
 	Subject      string    `json:"subject,omitempty"`
 	TitleFormat  string    `json:"title_format,omitempty"`
 }
@@ -69,7 +75,9 @@ type webhookPayload struct {
 	URL          string `json:"url,omitempty"`
 	MailboxLabel string `json:"mailbox_label,omitempty"`
 	From         string `json:"from,omitempty"`
+	To           string `json:"to,omitempty"`
 	Subject      string `json:"subject,omitempty"`
+	BodyExcerpt  string `json:"body_excerpt,omitempty"`
 }
 
 // EventID returns the stable notification event identifier for one mailbox and
@@ -299,7 +307,7 @@ func validateDestinationConfig(d *domain.Destination, allowHTTP bool) error {
 		add("kind", "kind must be ntfy, webhook or webpush")
 	}
 	if d.PrivacyMax != "" && privacyRank(d.PrivacyMax) < 0 {
-		add("privacyMax", "privacyMax must be generic, mailbox, sender or subject")
+		add("privacyMax", "privacyMax must be generic, mailbox, sender, subject or full")
 	}
 	if len(fields) > 0 {
 		return &domain.ValidationError{Fields: fields}
@@ -352,6 +360,8 @@ func privacyRank(level string) int {
 		return 2
 	case PrivacySubject:
 		return 3
+	case PrivacyFull:
+		return 4
 	default:
 		return -1
 	}
@@ -365,25 +375,11 @@ func canonicalPrivacy(level string) string {
 		return PrivacySender
 	case 3:
 		return PrivacySubject
+	case 4:
+		return PrivacyFull
 	default:
 		return PrivacyGeneric
 	}
-}
-
-// stricterPrivacy returns the less revealing of two levels. Unknown levels are
-// treated as generic so a malformed value never widens disclosure.
-func stricterPrivacy(a, b string) string {
-	ra, rb := privacyRank(a), privacyRank(b)
-	if ra < 0 {
-		ra = 0
-	}
-	if rb < 0 {
-		rb = 0
-	}
-	if ra <= rb {
-		return canonicalPrivacy(a)
-	}
-	return canonicalPrivacy(b)
 }
 
 func permittedFields(level string) map[string]bool {
@@ -394,6 +390,8 @@ func permittedFields(level string) map[string]bool {
 		return map[string]bool{"mailbox_label": true, "from": true}
 	case PrivacySubject:
 		return map[string]bool{"mailbox_label": true, "from": true, "subject": true}
+	case PrivacyFull:
+		return map[string]bool{"mailbox_label": true, "from": true, "to": true, "subject": true, "body_excerpt": true}
 	default:
 		return map[string]bool{}
 	}
@@ -489,6 +487,31 @@ func formatFrom(msg *domain.MessageMeta) string {
 	return name
 }
 
+func formatAddress(a domain.Address) string {
+	name := sanitizeText(a.Name)
+	email := sanitizeText(a.Email)
+	if name != "" && email != "" {
+		return name + " <" + email + ">"
+	}
+	if email != "" {
+		return email
+	}
+	return name
+}
+
+func formatRecipients(addrs []domain.Address, mailboxEmail string) string {
+	parts := make([]string, 0, len(addrs))
+	for _, a := range addrs {
+		if v := formatAddress(a); v != "" {
+			parts = append(parts, v)
+		}
+	}
+	if len(parts) == 0 {
+		return sanitizeText(mailboxEmail)
+	}
+	return sanitizeText(strings.Join(parts, ", "))
+}
+
 func buildAvailableFields(mailbox *domain.Mailbox, msg *domain.MessageMeta) (map[string]string, bool) {
 	suppressed := textsafe.LooksLikeVerificationSubject(msg.Subject)
 	fields := map[string]string{}
@@ -501,6 +524,9 @@ func buildAvailableFields(mailbox *domain.Mailbox, msg *domain.MessageMeta) (map
 	}
 	if from := formatFrom(msg); from != "" {
 		fields["from"] = truncateRunes(from, 512)
+	}
+	if to := formatRecipients(msg.To, mailbox.Email); to != "" {
+		fields["to"] = truncateRunes(to, 512)
 	}
 	if !suppressed {
 		if subj := sanitizeText(msg.Subject); subj != "" {
@@ -732,11 +758,13 @@ func (e *Engine) evaluateRouting(ctx context.Context, st Store, mailbox *domain.
 	return routeOutcome{decision: DecisionFallback, destinations: selected, skipped: skipped, hasListRules: hasListRules}, nil
 }
 
-// freezeJobPayload intersects the message's allowed values with the current
-// destination maximum and mailbox disclosure, drops suppressed subjects and
-// returns what is stored with the job.
-func freezeJobPayload(eventID, typ string, mailbox *domain.Mailbox, msg *domain.MessageMeta, dest *domain.Destination, disclosure string, fields map[string]string, now time.Time) ([]string, string, []byte, error) {
-	level := stricterPrivacy(dest.PrivacyMax, disclosure)
+// freezeJobPayload intersects the message's allowed values with the target's
+// disclosure level, drops suppressed subjects and returns what is stored with
+// the job. The body excerpt is marked allowed for full targets and loaded
+// lazily at delivery time so the sync transaction never fetches message bodies.
+func freezeJobPayload(eventID, typ string, mailbox *domain.Mailbox, msg *domain.MessageMeta, dest *domain.Destination, fields map[string]string, now time.Time) ([]string, string, []byte, error) {
+	suppressed := textsafe.LooksLikeVerificationSubject(msg.Subject)
+	level := canonicalPrivacy(dest.PrivacyMax)
 	permitted := permittedFields(level)
 	allowed := make([]string, 0, 3)
 	payload := frozenPayload{
@@ -751,8 +779,14 @@ func freezeJobPayload(eventID, typ string, mailbox *domain.Mailbox, msg *domain.
 		if !permitted[f] {
 			continue
 		}
+		if f == string(domain.FieldBodyExcerpt) {
+			if !suppressed {
+				allowed = append(allowed, f)
+			}
+			continue
+		}
 		v := fields[f]
-		if f == string(domain.FieldSubject) && textsafe.LooksLikeVerificationSubject(v) {
+		if f == string(domain.FieldSubject) && suppressed {
 			continue
 		}
 		if v == "" {
@@ -764,6 +798,8 @@ func freezeJobPayload(eventID, typ string, mailbox *domain.Mailbox, msg *domain.
 			payload.MailboxLabel = v
 		case "from":
 			payload.From = v
+		case "to":
+			payload.To = v
 		case "subject":
 			payload.Subject = v
 		}
@@ -819,11 +855,15 @@ func effectiveDeliveryFields(jobAllowed []string, level string, p *frozenPayload
 			v = p.MailboxLabel
 		case "from":
 			v = p.From
+		case "to":
+			v = p.To
 		case "subject":
 			v = p.Subject
 			if textsafe.LooksLikeVerificationSubject(v) {
 				continue
 			}
+		case "body_excerpt":
+			continue
 		}
 		if v == "" {
 			continue
@@ -834,8 +874,13 @@ func effectiveDeliveryFields(jobAllowed []string, level string, p *frozenPayload
 	return fields, allowed
 }
 
-func renderTitle(format string, fields map[string]string) string {
+func renderTitle(level, format string, fields map[string]string) string {
 	if strings.TrimSpace(format) == "" {
+		if canonicalPrivacy(level) == PrivacyFull {
+			if v := fields["subject"]; v != "" {
+				return truncateRunes(sanitizeText(v), 200)
+			}
+		}
 		if v := fields["mailbox_label"]; v != "" {
 			return truncateRunes(sanitizeText(v), 200)
 		}
@@ -857,7 +902,30 @@ func renderTitle(format string, fields map[string]string) string {
 	return truncateRunes(out, 200)
 }
 
-func buildNtfyBody(fields map[string]string) string {
+func buildFullBody(fields map[string]string) string {
+	lines := make([]string, 0, 4)
+	if v := fields["from"]; v != "" {
+		lines = append(lines, "From: "+v)
+	}
+	if v := fields["to"]; v != "" {
+		lines = append(lines, "To: "+v)
+	}
+	if v := fields["body_excerpt"]; v != "" {
+		if len(lines) > 0 {
+			lines = append(lines, "")
+		}
+		lines = append(lines, v)
+	}
+	return strings.Join(lines, "\n")
+}
+
+func buildNtfyBody(level string, fields map[string]string) string {
+	if canonicalPrivacy(level) == PrivacyFull {
+		if body := buildFullBody(fields); body != "" {
+			return body
+		}
+		return "New mail"
+	}
 	lines := []string{"New mail"}
 	if v := fields["from"]; v != "" {
 		lines = append(lines, "From: "+v)
@@ -890,8 +958,12 @@ func buildWebhookJSON(eventID, typ string, receivedAt time.Time, deepURL string,
 			body.MailboxLabel = v
 		case "from":
 			body.From = v
+		case "to":
+			body.To = v
 		case "subject":
 			body.Subject = v
+		case "body_excerpt":
+			body.BodyExcerpt = v
 		}
 	}
 	return json.Marshal(body)

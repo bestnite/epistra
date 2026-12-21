@@ -167,6 +167,23 @@ func TestNotifyWebPushSubscribeAndUpdateAPI(t *testing.T) {
 	notifyTestExpect(t, "delete webpush", status, http.StatusOK, body)
 }
 
+func TestNotifyWebPushSubscribeDefaultsToFullDisclosure(t *testing.T) {
+	f := newNotifyTestFixture(t)
+	target := notifyTestTLSServer(t)
+	f.allowEndpoint(notifications.KindWebPush, target.URL)
+	status, _, body := f.mutate(http.MethodPost, "/api/notifications/webpush/subscribe", map[string]any{
+		"clientId": "browser-default-full-01",
+		"name":     "Default browser",
+		"endpoint": target.URL + "/push",
+		"keys":     testWebPushKeysPayload(t),
+	})
+	notifyTestExpect(t, "subscribe default", status, http.StatusOK, body)
+	doc := notifyTestDecode(t, "subscribe default", body)
+	if got := notifyTestStr(t, "subscribe default", doc, "privacyMax"); got != notifications.PrivacyFull {
+		t.Fatalf("default privacyMax = %q, want %q", got, notifications.PrivacyFull)
+	}
+}
+
 func TestNotifyWebPushRejectsPrivateEndpoint(t *testing.T) {
 	f := newNotifyTestFixture(t)
 	keys := testWebPushKeysPayload(t)

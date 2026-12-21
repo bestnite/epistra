@@ -6,7 +6,7 @@
     type Folder, type MessageDetail, type ProviderSearchGroup, type UnsubscribeAttempt,
     type UnsubscribeOption, type RulePreview, type Rule, type ReceiptResult, type MessageViewer
   } from '$lib/api';
-  import { t, localizeError, hasKey, currentLocale } from '$lib/i18n/index.svelte';
+  import { t, localizeError, hasKey, currentLocale, enumLabel } from '$lib/i18n/index.svelte';
   import { app } from '$lib/state.svelte';
   import { router } from '$lib/router.svelte';
   import { senderSearchHref } from '$lib/mail-search';
@@ -2387,7 +2387,7 @@ hr{border:0;border-top:1px solid ${border};margin:1em 0;}
               <ul class="flex flex-col gap-1">
                 {#each mutePreview.selectedDestinations as d (d.id)}
                   <li class="rounded border border-border bg-muted/30 p-1.5">
-                    <p class="font-medium">{d.name} <span class="font-normal text-muted-foreground">({d.privacyMax || ''})</span></p>
+                    <p class="font-medium">{d.name} <span class="font-normal text-muted-foreground">({d.privacyMax ? enumLabel('notifications.privacyMax', d.privacyMax) : ''})</span></p>
                     {#if d.title}<p class="mt-0.5 text-muted-foreground">{t('settings.routing.payloadTitle')}: {d.title}</p>{/if}
                     {#if d.body}<p class="mt-0.5 whitespace-pre-wrap text-muted-foreground">{t('settings.routing.payloadBody')}: {d.body}</p>{/if}
                   </li>

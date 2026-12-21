@@ -687,7 +687,6 @@ func newFakeSyncSettings() *fakeSyncSettings {
 			settings.KeyNotifyEnabled:    true,
 			settings.KeyNotifyUnreadOnly: true,
 			settings.KeyNotifyFallback:   []string{},
-			settings.KeyNotifyDisclosure: notifications.PrivacySubject,
 			settings.KeyNotifyCatchUp:    24,
 			settings.KeyMaxConcurrent:    4,
 			settings.KeyMaxPerHost:       2,

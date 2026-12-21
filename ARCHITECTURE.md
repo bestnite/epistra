@@ -497,7 +497,6 @@ range, wrong scope reject the whole save.
 | notifications.enabled | bool `false` | G+M | |
 | notifications.unreadOnly | bool `true` | G+M | |
 | notifications.fallbackDestinationIds | string_list `[]` | G+M | existing destination IDs validated by notification API |
-| notifications.disclosure | string `"generic"` | G+M | `generic`,`mailbox`,`sender`,`subject` |
 | notifications.catchUpHours | int `24` | G+M | 1–168 |
 | limits.maxConcurrentRequests | int `4` | G only | 1–64 |
 | limits.maxPerHost | int `2` | G only | 1–16 |
@@ -743,10 +742,10 @@ opaque notification token and redirect to a validated local SPA route
 - `POST /api/settings/import/preview` `{document, options:{includeExceptions?, mailboxMap?, destinationMap?}}` → ImportPreview (including new automatic image hosts if exceptions selected, unresolved references, disabled rules).
 - `POST /api/settings/import` same body (fresh auth) → applies the validated import atomically in one store transaction; unresolved references stay disabled, never guessed; returns preview + applied.
 - `GET /api/notifications/destinations` → `{destinations:[DestinationView]}` (no secret values and no full endpoint URL; `hasToken/hasSecret`, endpoint host, topic).
-- `POST /api/notifications/destinations` `{name, kind, enabled, privacyMax, endpoint?, topic?, token?, priority?, titleFormat?, clickLink?, secret?, header?}` (fresh auth if secret/token present) → validates target policy, encrypts secrets, returns DestinationView.
+- `POST /api/notifications/destinations` `{name, kind, enabled, privacyMax?, endpoint?, topic?, token?, priority?, titleFormat?, clickLink?, secret?, header?}` (fresh auth if secret/token present) → validates target policy, encrypts secrets, returns DestinationView. `privacyMax` defaults to `full`.
 - `PUT /api/notifications/destinations/{id}` non-secret fields; `POST /api/notifications/destinations/{id}/secret` `{token?, secret?, header?, clear?:bool}` (fresh auth) rotates/revokes write-only secrets; `DELETE /api/notifications/destinations/{id}` disables/cancels queued jobs and removes destination.
 - `GET /api/notifications/webpush/key` → `{publicKey}` (installation VAPID public key; key pair created sealed in meta on first use).
-- `POST /api/notifications/webpush/subscribe` `{clientId, name?, endpoint, keys:{p256dh, auth}, enabled?, privacyMax?, titleFormat?}` → validates the subscription keys, HTTPS public push endpoint and destination policy; creates or refreshes one `webpush` destination identified by `clientId` (matched by client id, then identical endpoint), seals `p256dh`/`auth`, returns DestinationView with `clientId` and `endpointHost` only. Generic destination create/update/secret routes reject webpush subscription fields; generic update may rename, toggle, and adjust privacy cap/title format.
+- `POST /api/notifications/webpush/subscribe` `{clientId, name?, endpoint, keys:{p256dh, auth}, enabled?, privacyMax?, titleFormat?}` → validates the subscription keys, HTTPS public push endpoint and destination policy; creates or refreshes one `webpush` destination identified by `clientId` (matched by client id, then identical endpoint), seals `p256dh`/`auth`, returns DestinationView with `clientId` and `endpointHost` only. `privacyMax` defaults to `full`. Generic destination create/update/secret routes reject webpush subscription fields; generic update may rename, toggle, and adjust privacy level and title format.
 - `POST /api/notifications/destinations/{id}/test` → explicit synthetic test delivery (not a mail event, no job); `{ok, status?, error?}` sanitized.
 - `GET /api/notifications/rules` → `{rules:[Rule]}`.
 - `POST /api/notifications/rules` / `PUT /api/notifications/rules/{id}` `{enabled, mailboxId?, matchFromAddresses?, matchFromDomains?, matchListIds?, matchSubjectContains?, action, destinationIds?}` → validate addresses/domains (no display names/public suffixes), list IDs exact, notify needs ≥1 existing destination and mute must not carry destinations.
@@ -878,9 +877,12 @@ opaque notification token and redirect to a validated local SPA route
   a field; parsed addresses/domains; exact List-ID identifier; case-insensitive
   subject contains; no regex/body/scripts/display-name matching; missing field never
   matches; mailbox selector optional; routing edits affect future events only).
-  Privacy fields intersection of destination max + mailbox disclosure + privacy
-  level; generic default; verification-code-like subjects suppressed before preview,
-  queueing, delivery independently of body; control chars stripped; plain text, JSON
+  Privacy fields limited by the destination disclosure level (`generic`, `mailbox`,
+  `sender`, `subject`, `full`; default `full` for new destinations); verification-code-like
+  subjects suppress both subject and body excerpt before preview, queueing and delivery;
+  the excerpt is sanitized plain text fetched during delivery, never inside the sync
+  transaction, and an excerpt fetch failure still delivers the remaining fields;
+  control chars stripped; plain text, JSON
   escaped. ntfy: service URL/topic/token/priority/title/click link (authenticated
   deep link; topic alone is not access control warning), webhook: fixed HTTPS URL,
   versioned JSON `{version,event_id,type,received_at,url,...allowed fields}` optional
@@ -1114,9 +1116,9 @@ This is getting long; let's continue but avoid overanalyzing inside doc. Worker 
     scope/type/value/decision/effective scope, receipts, link warnings), Reader
     shortcuts, Composition (mode, quoting, autosave, signature editor with Tiptap),
     Identity & folders (per mailbox name/order/display name/folder mapping/SMTP
-    policy), Notifications (destination CRUD write-only secrets, test send, privacy
-    max, ntfy click link warning, webhook secret, browser notifications card for
-    page-open Notification API alerts and Web Push per-browser enable/disable/test),
+    policy), Notifications (destination CRUD write-only secrets, test send,
+    disclosure level per destination, ntfy click link warning, webhook secret,
+    Web Push per-browser enable/disable),
     Routing (ordered rules, add/edit/
     enable, preview/dry-run before enable showing deciding rule, skipped targets,
     redacted payload, higher-priority override, undo mute), Resource limits,
@@ -1152,11 +1154,7 @@ This is getting long; let's continue but avoid overanalyzing inside doc. Worker 
     routing after server redirect. Service worker `/sw.js` (served no-cache) shows
     Web Push notifications and routes clicks to same-origin Mail URLs; the web app
     manifest and icons make the site installable, as required for iOS Web Push.
-    While any authenticated Mail page is open, an opt-in foreground watcher polls
-    the unified Inbox, applies the effective notification enable switch, catch-up
-    age and disclosure level per mailbox, and shows Notification API system
-    notifications via the service worker; it skips alerts when Web Push is active
-    in this browser to avoid duplicates.
+    Browser notifications only use Web Push; there is no page-open polling notifier.
 
 ## 9. Tests and verification
 

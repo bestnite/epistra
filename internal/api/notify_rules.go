@@ -655,6 +655,7 @@ type notifyRulePreviewOutput struct {
 type notifyPreviewFields struct {
 	mailboxLabel      string
 	from              string
+	to                string
 	subject           string
 	subjectSuppressed bool
 }
@@ -732,6 +733,7 @@ func notifyBuildAvailableFields(mailbox *domain.Mailbox, fromName, fromAddr, sub
 			label = notifySanitizeText(mailbox.DisplayName)
 		}
 		out.mailboxLabel = notifyTruncateRunes(label, 256)
+		out.to = notifyTruncateRunes(notifySanitizeText(mailbox.Email), 512)
 	}
 	out.from = notifyTruncateRunes(notifyFormatFrom(fromName, fromAddr), 512)
 	if !suppressed {
@@ -902,6 +904,8 @@ func notifyPrivacyRank(level string) int {
 		return 2
 	case notifications.PrivacySubject:
 		return 3
+	case notifications.PrivacyFull:
+		return 4
 	default:
 		return -1
 	}
@@ -915,23 +919,11 @@ func notifyCanonicalPrivacy(level string) string {
 		return notifications.PrivacySender
 	case 3:
 		return notifications.PrivacySubject
+	case 4:
+		return notifications.PrivacyFull
 	default:
 		return notifications.PrivacyGeneric
 	}
-}
-
-func notifyStricterPrivacy(a, b string) string {
-	ra, rb := notifyPrivacyRank(a), notifyPrivacyRank(b)
-	if ra < 0 {
-		ra = 0
-	}
-	if rb < 0 {
-		rb = 0
-	}
-	if ra <= rb {
-		return notifyCanonicalPrivacy(a)
-	}
-	return notifyCanonicalPrivacy(b)
 }
 
 func notifyPermittedFields(level string) map[string]bool {
@@ -942,6 +934,8 @@ func notifyPermittedFields(level string) map[string]bool {
 		return map[string]bool{"mailbox_label": true, "from": true}
 	case notifications.PrivacySubject:
 		return map[string]bool{"mailbox_label": true, "from": true, "subject": true}
+	case notifications.PrivacyFull:
+		return map[string]bool{"mailbox_label": true, "from": true, "to": true, "subject": true, "body_excerpt": true}
 	default:
 		return map[string]bool{}
 	}
@@ -949,8 +943,13 @@ func notifyPermittedFields(level string) map[string]bool {
 
 var notifyTitlePlaceholderRe = regexp.MustCompile(`\{[^{}]*\}`)
 
-func notifyRenderTitle(format string, fields map[string]string) string {
+func notifyRenderTitle(level, format string, fields map[string]string) string {
 	if strings.TrimSpace(format) == "" {
+		if notifyCanonicalPrivacy(level) == notifications.PrivacyFull {
+			if v := fields["subject"]; v != "" {
+				return notifyTruncateRunes(notifySanitizeText(v), 200)
+			}
+		}
 		if v := fields["mailbox_label"]; v != "" {
 			return notifyTruncateRunes(notifySanitizeText(v), 200)
 		}
@@ -970,7 +969,26 @@ func notifyRenderTitle(format string, fields map[string]string) string {
 	return notifyTruncateRunes(out, 200)
 }
 
-func notifyBuildNtfyBody(fields map[string]string) string {
+func notifyBuildNtfyBody(level string, fields map[string]string) string {
+	if notifyCanonicalPrivacy(level) == notifications.PrivacyFull {
+		lines := make([]string, 0, 4)
+		if v := fields["from"]; v != "" {
+			lines = append(lines, "From: "+v)
+		}
+		if v := fields["to"]; v != "" {
+			lines = append(lines, "To: "+v)
+		}
+		if v := fields["body_excerpt"]; v != "" {
+			if len(lines) > 0 {
+				lines = append(lines, "")
+			}
+			lines = append(lines, v)
+		}
+		if len(lines) > 0 {
+			return strings.Join(lines, "\n")
+		}
+		return "New mail"
+	}
 	lines := []string{"New mail"}
 	if v := fields["from"]; v != "" {
 		lines = append(lines, "From: "+v)
@@ -981,12 +999,12 @@ func notifyBuildNtfyBody(fields map[string]string) string {
 	return strings.Join(lines, "\n")
 }
 
-func notifyPreviewDestination(dest *domain.Destination, disclosure string, fields notifyPreviewFields, eventID string, receivedAt time.Time) (notifyPreviewSelected, *notifyPayloadPreview) {
-	level := notifyStricterPrivacy(dest.PrivacyMax, disclosure)
+func notifyPreviewDestination(dest *domain.Destination, fields notifyPreviewFields, eventID string, receivedAt time.Time) (notifyPreviewSelected, *notifyPayloadPreview) {
+	level := notifyCanonicalPrivacy(dest.PrivacyMax)
 	permitted := notifyPermittedFields(level)
 	allowed := make([]string, 0, 3)
 	effective := make(map[string]string, 3)
-	for _, f := range []string{"mailbox_label", "from", "subject"} {
+	for _, f := range []string{"mailbox_label", "from", "to", "subject"} {
 		if !permitted[f] {
 			continue
 		}
@@ -996,6 +1014,8 @@ func notifyPreviewDestination(dest *domain.Destination, disclosure string, field
 			v = fields.mailboxLabel
 		case "from":
 			v = fields.from
+		case "to":
+			v = fields.to
 		case "subject":
 			if fields.subjectSuppressed || textsafe.LooksLikeVerificationSubject(fields.subject) {
 				continue
@@ -1018,8 +1038,8 @@ func notifyPreviewDestination(dest *domain.Destination, disclosure string, field
 	var pp *notifyPayloadPreview
 	switch strings.TrimSpace(dest.Kind) {
 	case notifications.KindNtfy:
-		title := notifyRenderTitle(dest.TitleFormat, effective)
-		body := notifyBuildNtfyBody(effective)
+		title := notifyRenderTitle(level, dest.TitleFormat, effective)
+		body := notifyBuildNtfyBody(level, effective)
 		sel.Title = title
 		sel.Body = body
 		pp = &notifyPayloadPreview{Title: title, Body: body, Fields: allowed}
@@ -1030,7 +1050,7 @@ func notifyPreviewDestination(dest *domain.Destination, disclosure string, field
 			"type":        "new_mail",
 			"received_at": receivedAt.UTC().Format(time.RFC3339),
 		}
-		for _, f := range []string{"mailbox_label", "from", "subject"} {
+		for _, f := range []string{"mailbox_label", "from", "to", "subject"} {
 			if v := effective[f]; v != "" {
 				payload[f] = v
 			}
@@ -1237,7 +1257,6 @@ func (s *Server) handleNotifyRulePreview(ctx context.Context, in *notifyRulePrev
 
 	eventFields := notifyBuildAvailableFields(mailbox, fromName, fromAddr, body.Event.Subject)
 	outcome := notifyPreviewOutcome{decision: notifications.DecisionDisabled}
-	disclosure := notifications.PrivacyGeneric
 	routingAttempted := false
 
 	notificationsEnabled, err := core.Settings.Bool(ctx, mailbox.ID, settings.KeyNotifyEnabled)
@@ -1266,13 +1285,6 @@ func (s *Server) handleNotifyRulePreview(ctx context.Context, in *notifyRulePrev
 		if unreadOnly && !unread {
 			outcome.decision = notifications.DecisionRead
 		} else {
-			disclosure, err = core.Settings.String(ctx, mailbox.ID, settings.KeyNotifyDisclosure)
-			if err != nil {
-				return nil, MapError(err)
-			}
-			if strings.TrimSpace(disclosure) == "" {
-				disclosure = notifications.PrivacyGeneric
-			}
 			fallbackIDs, err := core.Settings.Strings(ctx, mailbox.ID, settings.KeyNotifyFallback)
 			if err != nil {
 				return nil, MapError(err)
@@ -1310,7 +1322,7 @@ func (s *Server) handleNotifyRulePreview(ctx context.Context, in *notifyRulePrev
 	}
 	eventID := notifications.EventID(mailbox.ID, "preview")
 	for i, dest := range outcome.selected {
-		sel, pp := notifyPreviewDestination(dest, disclosure, eventFields, eventID, receivedAt)
+		sel, pp := notifyPreviewDestination(dest, eventFields, eventID, receivedAt)
 		out.SelectedDestinations = append(out.SelectedDestinations, sel)
 		if i == 0 {
 			out.PayloadPreview = pp

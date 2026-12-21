@@ -40,7 +40,6 @@ const (
 	KeyNotifyEnabled     = "notifications.enabled"
 	KeyNotifyUnreadOnly  = "notifications.unreadOnly"
 	KeyNotifyFallback    = "notifications.fallbackDestinationIds"
-	KeyNotifyDisclosure  = "notifications.disclosure"
 	KeyNotifyCatchUp     = "notifications.catchUpHours"
 	KeyMaxConcurrent     = "limits.maxConcurrentRequests"
 	KeyMaxPerHost        = "limits.maxPerHost"

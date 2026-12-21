@@ -87,6 +87,10 @@ type Options struct {
 	// VAPIDKeys returns the installation Web Push VAPID key pair (base64url
 	// raw private and public keys). A nil callback disables Web Push.
 	VAPIDKeys func(ctx context.Context) (privateKey, publicKey string, err error)
+	// BodyExcerpt returns the plain-text display body of one message for the
+	// full disclosure level. It runs in the delivery worker, never inside the
+	// sync transaction. A nil callback or an error omits the excerpt.
+	BodyExcerpt func(ctx context.Context, mailboxID, messageID string) (string, error)
 	// Paused gates background delivery; explicit test and replay actions are
 	// allowed while paused.
 	Paused       func() bool
@@ -106,6 +110,7 @@ type Engine struct {
 	jitter           func(time.Duration) time.Duration
 	publicBaseURL    func() string
 	vapidKeys        func(context.Context) (string, string, error)
+	bodyExcerpt      func(context.Context, string, string) (string, error)
 	paused           func() bool
 	pollInterval     time.Duration
 	deliverMu        chan struct{}
@@ -133,6 +138,7 @@ func New(opts Options) (*Engine, error) {
 		jitter:           opts.Jitter,
 		publicBaseURL:    opts.PublicBaseURL,
 		vapidKeys:        opts.VAPIDKeys,
+		bodyExcerpt:      opts.BodyExcerpt,
 		paused:           opts.Paused,
 		pollInterval:     opts.PollInterval,
 		deliverMu:        make(chan struct{}, 1),
@@ -246,7 +252,6 @@ func (e *Engine) loadSecret(dest *domain.Destination) (*domain.DestinationSecret
 type ArrivalSettings struct {
 	Enabled                bool
 	UnreadOnly             bool
-	Disclosure             string
 	CatchUpHours           int
 	FallbackDestinationIDs []string
 	RetryBudget            int
@@ -262,9 +267,6 @@ func (e *Engine) ResolveArrivalSettings(ctx context.Context, mailboxID string) (
 		return out, err
 	}
 	if out.UnreadOnly, err = e.settings.Bool(ctx, mailboxID, settings.KeyNotifyUnreadOnly); err != nil {
-		return out, err
-	}
-	if out.Disclosure, err = e.settings.String(ctx, mailboxID, settings.KeyNotifyDisclosure); err != nil {
 		return out, err
 	}
 	if out.CatchUpHours, err = e.settings.Int(ctx, mailboxID, settings.KeyNotifyCatchUp); err != nil {
@@ -343,13 +345,11 @@ func (e *Engine) ProcessArrival(ctx context.Context, st Store, mailbox *domain.M
 	snap := opts.Settings
 	var enabled, unreadOnly bool
 	var catchUpHours, snapRetryBudget int
-	var disclosure string
 	var fallbackIDs []string
 	if snap != nil {
 		enabled = snap.Enabled
 		unreadOnly = snap.UnreadOnly
 		catchUpHours = snap.CatchUpHours
-		disclosure = snap.Disclosure
 		fallbackIDs = snap.FallbackDestinationIDs
 		snapRetryBudget = snap.RetryBudget
 	} else {
@@ -361,9 +361,6 @@ func (e *Engine) ProcessArrival(ctx context.Context, st Store, mailbox *domain.M
 			return nil, err
 		}
 		if catchUpHours, err = e.settings.Int(ctx, mailbox.ID, settings.KeyNotifyCatchUp); err != nil {
-			return nil, err
-		}
-		if disclosure, err = e.settings.String(ctx, mailbox.ID, settings.KeyNotifyDisclosure); err != nil {
 			return nil, err
 		}
 	}
@@ -384,9 +381,6 @@ func (e *Engine) ProcessArrival(ctx context.Context, st Store, mailbox *domain.M
 		if unreadOnly && !m.Unread {
 			decision = DecisionRead
 		} else {
-			if disclosure == "" {
-				disclosure = PrivacyGeneric
-			}
 			outcome, err := e.evaluateRouting(ctx, st, mailbox, &m, fallbackIDs, snap != nil)
 			if err != nil {
 				return nil, err
@@ -442,7 +436,7 @@ func (e *Engine) ProcessArrival(ctx context.Context, st Store, mailbox *domain.M
 	destIDs := make([]string, 0, len(selected))
 	jobIDs := make([]string, 0, len(selected))
 	for _, dest := range selected {
-		allowed, level, raw, err := freezeJobPayload(eventID, "new_mail", mailbox, &m, dest, disclosure, fields, now)
+		allowed, level, raw, err := freezeJobPayload(eventID, "new_mail", mailbox, &m, dest, fields, now)
 		if err != nil {
 			return nil, err
 		}
@@ -622,10 +616,6 @@ func (e *Engine) Preview(ctx context.Context, req PreviewRequest) (*PreviewResul
 		result.Decision = DecisionRead
 		return result, nil
 	}
-	disclosure, err := e.settings.String(ctx, mailbox.ID, settings.KeyNotifyDisclosure)
-	if err != nil {
-		return nil, err
-	}
 	outcome, err := e.evaluateRouting(ctx, e.store, mailbox, msg, nil, false)
 	if err != nil {
 		return nil, err
@@ -636,10 +626,11 @@ func (e *Engine) Preview(ctx context.Context, req PreviewRequest) (*PreviewResul
 	result.Skipped = append(result.Skipped, outcome.skipped...)
 	eventID := EventID(mailbox.ID, "preview")
 	for _, dest := range outcome.destinations {
-		level := stricterPrivacy(dest.PrivacyMax, disclosure)
+		level := canonicalPrivacy(dest.PrivacyMax)
 		frozen := &frozenPayload{
 			MailboxLabel: fields["mailbox_label"],
 			From:         fields["from"],
+			To:           fields["to"],
 			Subject:      fields["subject"],
 		}
 		effective, allowed := effectiveDeliveryFields(fieldOrder, level, frozen)
@@ -655,13 +646,13 @@ func (e *Engine) Preview(ctx context.Context, req PreviewRequest) (*PreviewResul
 		}
 		switch strings.TrimSpace(dest.Kind) {
 		case KindNtfy:
-			pd.Title = renderTitle(dest.TitleFormat, effective)
-			pd.Body = buildNtfyBody(effective)
+			pd.Title = renderTitle(level, dest.TitleFormat, effective)
+			pd.Body = buildNtfyBody(level, effective)
 		case KindWebhook:
 			pd.Payload = previewWebhookMap(eventID, "new_mail", received, effective)
 		case KindWebPush:
-			pd.Title = renderTitle(dest.TitleFormat, effective)
-			pd.Body = buildWebPushBody(effective)
+			pd.Title = renderTitle(level, dest.TitleFormat, effective)
+			pd.Body = buildWebPushBody(level, effective)
 		}
 		result.Destinations = append(result.Destinations, pd)
 	}

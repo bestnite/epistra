@@ -106,7 +106,7 @@ func (s *Server) handleNotifyWebPushSubscribe(ctx context.Context, in *notifyWeb
 	if err := notifications.ValidateWebPushKeys(p256dh, auth); err != nil {
 		add("keys", "push subscription keys are invalid")
 	}
-	privacy := notifications.PrivacyGeneric
+	privacy := notifications.PrivacyFull
 	if in.Body.PrivacyMax != nil {
 		v, msg := normalizeNotifyPrivacyMax(*in.Body.PrivacyMax)
 		if msg != "" {

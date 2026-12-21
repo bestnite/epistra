@@ -219,7 +219,6 @@ func webPushTestEnv(t *testing.T, fixture *httpFixture) (*testEnv, *domain.Mailb
 	})
 	env.settings.setGlobal(settings.KeyNotifyEnabled, true)
 	env.settings.setGlobal(settings.KeyNotifyUnreadOnly, true)
-	env.settings.setGlobal(settings.KeyNotifyDisclosure, PrivacySubject)
 	env.settings.setGlobal(settings.KeyNotifyCatchUp, 24)
 	mb := env.addMailbox("mb")
 	dest := &domain.Destination{
@@ -359,7 +358,6 @@ func TestPreviewIncludesWebPushDestination(t *testing.T) {
 	env := newTestEnv(t, nil)
 	env.settings.setGlobal(settings.KeyNotifyEnabled, true)
 	env.settings.setGlobal(settings.KeyNotifyUnreadOnly, true)
-	env.settings.setGlobal(settings.KeyNotifyDisclosure, PrivacySubject)
 	mb := env.addMailbox("mb")
 	dest := env.addDestination(&domain.Destination{ID: "push", Kind: KindWebPush, Enabled: true, PrivacyMax: PrivacySubject, Endpoint: "https://push.example.test/x", TitleFormat: "{subject}"})
 	env.settings.setGlobal(settings.KeyNotifyFallback, []string{dest.ID})

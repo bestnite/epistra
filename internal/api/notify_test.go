@@ -960,6 +960,43 @@ func TestNotifyRulesAPI(t *testing.T) {
 	}
 }
 
+func TestNotifyDestinationCreateDefaultsToFullDisclosure(t *testing.T) {
+	f := newNotifyTestFixture(t)
+	target := notifyTestTLSServer(t)
+	f.allowEndpoint(notifications.KindWebhook, target.URL)
+	status, _, body := f.mutate(http.MethodPost, "/api/notifications/destinations", map[string]any{
+		"name": "Default hook", "kind": "webhook", "enabled": true, "endpoint": target.URL + "/hook",
+	})
+	notifyTestExpect(t, "create default", status, http.StatusOK, body)
+	doc := notifyTestDecode(t, "create default", body)
+	if got := notifyTestStr(t, "create default", doc, "privacyMax"); got != notifications.PrivacyFull {
+		t.Fatalf("default privacyMax = %q, want %q", got, notifications.PrivacyFull)
+	}
+}
+
+func TestNotifyPreviewDestinationFullIncludesRecipientAndUsesSubjectTitle(t *testing.T) {
+	now := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+	fields := notifyPreviewFields{
+		mailboxLabel: "Personal",
+		from:         "Alice <alice@example.org>",
+		to:           "owner@example.test",
+		subject:      "Quarterly report",
+	}
+	hook := &domain.Destination{ID: "hook", Name: "Hook", Kind: notifications.KindWebhook, PrivacyMax: notifications.PrivacyFull}
+	sel, pp := notifyPreviewDestination(hook, fields, "evt_preview", now)
+	if sel.PrivacyMax != notifications.PrivacyFull || pp == nil || pp.Payload["to"] != "owner@example.test" || pp.Payload["subject"] != "Quarterly report" {
+		t.Fatalf("full webhook preview = %#v / %#v", sel, pp)
+	}
+	if _, ok := pp.Payload["body_excerpt"]; ok {
+		t.Fatalf("preview fabricated body excerpt: %#v", pp.Payload)
+	}
+	phone := &domain.Destination{ID: "phone", Name: "Phone", Kind: notifications.KindNtfy, PrivacyMax: notifications.PrivacyFull}
+	sel, pp = notifyPreviewDestination(phone, fields, "evt_preview", now)
+	if pp == nil || pp.Title != "Quarterly report" || !strings.Contains(pp.Body, "To: owner@example.test") {
+		t.Fatalf("full ntfy preview = %#v / %#v", sel, pp)
+	}
+}
+
 func TestNotifyRulePreviewAPI(t *testing.T) {
 	f := newNotifyTestFixture(t)
 	f.addDestination(&domain.Destination{
@@ -990,7 +1027,6 @@ func TestNotifyRulePreviewAPI(t *testing.T) {
 	f.setGlobalSettings(map[string]any{
 		settings.KeyNotifyEnabled:    true,
 		settings.KeyNotifyUnreadOnly: true,
-		settings.KeyNotifyDisclosure: notifications.PrivacySubject,
 		settings.KeyNotifyCatchUp:    24,
 		settings.KeyNotifyFallback:   []string{"dst_fb"},
 		settings.KeySensitiveReauth:  true,

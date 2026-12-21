@@ -206,7 +206,6 @@ func buildRegistry() []Definition {
 			Default:        json.RawMessage(`[]`),
 			Activation:     ActivationImmediate,
 		},
-		stringDef(KeyNotifyDisclosure, "notifications", "generic", globalMailboxScopes(), []string{"generic", "mailbox", "sender", "subject"}),
 		intDef(KeyNotifyCatchUp, "notifications", 24, 1, 168, "hours", globalMailboxScopes()),
 
 		intDef(KeyMaxConcurrent, "limits", 4, 1, 64, "requests", globalScopes()),

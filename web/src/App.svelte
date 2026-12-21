@@ -18,7 +18,6 @@
   import ComposePage from '$lib/pages/ComposePage.svelte';
   import DraftsPage from '$lib/pages/DraftsPage.svelte';
   import SettingsPage from '$lib/pages/SettingsPage.svelte';
-  import { startBrowserNotificationWatcher, stopBrowserNotificationWatcher } from '$lib/browser-notifications';
   import StatusDock from '$lib/components/StatusDock.svelte';
 
   let bootstrapped = $state(false);
@@ -52,19 +51,6 @@
       }
       bootstrapped = true;
     })();
-    return () => {
-      stopBrowserNotificationWatcher();
-    };
-  });
-
-  // Foreground browser notifications follow the authenticated app lifetime,
-  // not just the mail list page, so they keep working on settings/compose.
-  $effect(() => {
-    if (bootstrapped && app.session.loaded && app.session.authenticated) {
-      startBrowserNotificationWatcher();
-    } else {
-      stopBrowserNotificationWatcher();
-    }
   });
 
   // Route guard. All decisions derive from the loaded session, setup status, and current path.
