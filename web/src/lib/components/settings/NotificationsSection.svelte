@@ -31,7 +31,7 @@
   } from '$lib/browser-notifications';
   import {
     Plus, Send, Pencil, Trash2, KeyRound, Bell, Webhook, Radio, CheckCircle2, CircleAlert,
-    LoaderCircle, RefreshCw, ShieldOff, Smartphone
+    LoaderCircle, RefreshCw, ShieldOff, MonitorSmartphone
   } from '@lucide/svelte';
 
   let {
@@ -214,7 +214,7 @@
 
   function kindIcon(kind: string) {
     if (kind === 'ntfy') return Radio;
-    if (kind === 'webpush') return Smartphone;
+    if (kind === 'webpush') return MonitorSmartphone;
     return Webhook;
   }
 
@@ -458,7 +458,7 @@
       <div class="flex flex-wrap items-start justify-between gap-3">
         <div class="min-w-0 flex-1">
           <h3 class="flex items-center gap-1.5 text-sm font-semibold">
-            <Smartphone class="size-3.5" aria-hidden="true" />
+            <MonitorSmartphone class="size-3.5" aria-hidden="true" />
             {t('settings.notifications.browserPushTitle')}
           </h3>
           <p class="mt-1 text-xs text-muted-foreground">{t('settings.notifications.browserPushHint')}</p>
@@ -613,7 +613,7 @@
         <div class="flex flex-col gap-1">
           <span class="label-text">{t('settings.notifications.kind')}</span>
           <div class="flex h-[var(--control-h)] items-center gap-1.5 text-sm">
-            <Smartphone class="size-3.5 text-muted-foreground" aria-hidden="true" />
+            <MonitorSmartphone class="size-3.5 text-muted-foreground" aria-hidden="true" />
             {t('settings.notifications.kindWebPush')}
           </div>
         </div>
