@@ -102,7 +102,9 @@
     const v = fallbackItem?.value;
     return Array.isArray(v) ? v.map((x) => String(x)) : [];
   });
-  const fallbackKey = $derived(`${mailboxId || 'global'}|${JSON.stringify([...fallbackEffective].sort())}`);
+  const knownFallbackIds = $derived(new Set(destinations.map((d) => d.id)));
+  const fallbackVisible = $derived(fallbackEffective.filter((id) => knownFallbackIds.has(id)));
+  const fallbackKey = $derived(`${mailboxId || 'global'}|${JSON.stringify([...fallbackEffective].sort())}|${JSON.stringify([...knownFallbackIds].sort())}`);
   const fallbackHasOverride = $derived.by(() => {
     if (mailboxId) return fallbackItem?.mailbox !== undefined && fallbackItem?.mailbox !== null;
     if (fallbackItem?.global === undefined || fallbackItem?.global === null) return false;
@@ -110,13 +112,13 @@
     return !jsonEqual(fallbackItem.global, defValue);
   });
   const fallbackBaselineSorted = $derived([...fallbackSelection].sort().join(','));
-  const fallbackEffectiveSorted = $derived([...fallbackEffective].sort().join(','));
+  const fallbackEffectiveSorted = $derived([...fallbackVisible].sort().join(','));
 
   $effect(() => {
     const key = fallbackKey;
     if (key === lastFallbackKey) return;
     lastFallbackKey = key;
-    fallbackSelection = [...fallbackEffective];
+    fallbackSelection = [...fallbackVisible];
     fallbackError = '';
   });
 
