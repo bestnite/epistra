@@ -11,6 +11,7 @@
   import Banner from '$lib/components/ui/Banner.svelte';
   import Skeleton from '$lib/components/ui/Skeleton.svelte';
   import AlertDialog from '$lib/components/ui/AlertDialog.svelte';
+  import Dialog from '$lib/components/ui/Dialog.svelte';
   import HintTip from '$lib/components/ui/HintTip.svelte';
   import {
     Plug, KeyRound, Plus, Copy, Trash2, RefreshCw, CheckCircle2
@@ -31,6 +32,7 @@
     send: false
   });
   let creating = $state(false);
+  let createOpen = $state(false);
 
   let createdToken = $state('');
   let createdName = $state('');
@@ -98,6 +100,7 @@
       name = '';
       scopes = { read: true, triage: false, compose: false, send: false };
       await loadTokens();
+      createOpen = false;
     } catch (err) {
       app.toast({
         title: t('settings.mcp.createFailed', { reason: localizeError(err) }),
@@ -166,9 +169,14 @@
         <KeyRound class="size-4" aria-hidden="true" /> {t('settings.mcp.tokensTitle')}
         <HintTip text={t('settings.mcp.tokensIntro')} ariaLabel={t('common.helpLabel', { label: t('settings.mcp.tokensTitle') })} />
       </h2>
-      <Button variant="ghost" size="sm" loading={loading} onclick={loadTokens}>
-        <RefreshCw class="size-3.5" aria-hidden="true" /> {t('common.refresh')}
-      </Button>
+      <div class="flex flex-wrap items-center gap-1.5">
+        <Button variant="ghost" size="sm" loading={loading} onclick={loadTokens}>
+          <RefreshCw class="size-3.5" aria-hidden="true" /> {t('common.refresh')}
+        </Button>
+        <Button variant="primary" size="sm" onclick={() => { createOpen = true; }}>
+          <Plus class="size-3.5" aria-hidden="true" /> {t('settings.mcp.createButton')}
+        </Button>
+      </div>
     </div>
     <p class="mt-2 text-xs text-muted-foreground">{t('settings.mcp.tokensIntro')}</p>
 
@@ -193,48 +201,6 @@
         {/if}
       </div>
     {/if}
-
-    <div class="mt-4 rounded-lg border border-border p-3">
-      <h3 class="flex items-center gap-1.5 text-xs font-semibold">
-        <Plus class="size-3.5" aria-hidden="true" /> {t('settings.mcp.createTitle')}
-      </h3>
-      <p class="mt-1 text-xs text-muted-foreground">{t('settings.mcp.defaultHint')}</p>
-      <div class="mt-3 grid gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
-        <label class="flex flex-col gap-1 text-xs">
-          <span class="label-text">{t('settings.mcp.nameLabel')}</span>
-          <Input
-            bind:value={name}
-            placeholder={t('settings.mcp.namePlaceholder')}
-            aria-label={t('settings.mcp.nameLabel')}
-            maxlength={100}
-          />
-        </label>
-        <fieldset class="flex flex-col gap-1.5">
-          <legend class="label-text">{t('settings.mcp.scopesLabel')}</legend>
-          <div class="grid gap-1.5 sm:grid-cols-2">
-            {#each scopeKeys as key (key)}
-              <label class="flex items-start gap-2 rounded-md border border-border px-2.5 py-2 text-xs">
-                <Checkbox
-                  checked={scopes[key]}
-                  onCheckedChange={(checked) => { scopes[key] = checked; }}
-                  ariaLabel={t(`settings.mcp.scope.${key}.label`)}
-                />
-                <span class="min-w-0">
-                  <span class="block font-medium">{t(`settings.mcp.scope.${key}.label`)}</span>
-                  <span class="mt-0.5 block text-muted-foreground">{t(`settings.mcp.scope.${key}`)}</span>
-                </span>
-              </label>
-            {/each}
-          </div>
-        </fieldset>
-      </div>
-      <div class="mt-3">
-        <Button variant="outline" size="sm" loading={creating} disabled={creating} onclick={createToken}>
-          {#if !creating}<Plus class="size-3.5" aria-hidden="true" />{/if}
-          {creating ? t('settings.mcp.creating') : t('settings.mcp.createButton')}
-        </Button>
-      </div>
-    </div>
 
     {#if loadError}
       <Banner variant="destructive" className="mt-4">
@@ -278,6 +244,44 @@
     {/if}
   </section>
 </div>
+
+<Dialog bind:open={createOpen} title={t('settings.mcp.createTitle')} description={t('settings.mcp.defaultHint')} size="md">
+  <form class="flex flex-col gap-3" onsubmit={(e) => { e.preventDefault(); void createToken(); }}>
+    <label class="flex flex-col gap-1">
+      <span class="label-text">{t('settings.mcp.nameLabel')}</span>
+      <Input
+        bind:value={name}
+        placeholder={t('settings.mcp.namePlaceholder')}
+        aria-label={t('settings.mcp.nameLabel')}
+        maxlength={100}
+      />
+    </label>
+    <fieldset class="flex flex-col gap-1.5">
+      <legend class="label-text">{t('settings.mcp.scopesLabel')}</legend>
+      <div class="grid gap-1.5 sm:grid-cols-2">
+        {#each scopeKeys as key (key)}
+          <label class="flex items-start gap-2 rounded-md border border-border px-2.5 py-2 text-xs">
+            <Checkbox
+              checked={scopes[key]}
+              onCheckedChange={(checked) => { scopes[key] = checked; }}
+              ariaLabel={t(`settings.mcp.scope.${key}.label`)}
+            />
+            <span class="min-w-0">
+              <span class="block font-medium">{t(`settings.mcp.scope.${key}.label`)}</span>
+              <span class="mt-0.5 block text-muted-foreground">{t(`settings.mcp.scope.${key}`)}</span>
+            </span>
+          </label>
+        {/each}
+      </div>
+    </fieldset>
+    <div class="flex flex-wrap justify-end gap-2 border-t border-border pt-3">
+      <Button variant="ghost" type="button" disabled={creating} onclick={() => { createOpen = false; }}>{t('common.cancel')}</Button>
+      <Button variant="primary" type="submit" loading={creating}>
+        {creating ? t('settings.mcp.creating') : t('settings.mcp.createButton')}
+      </Button>
+    </div>
+  </form>
+</Dialog>
 
 <AlertDialog
   bind:open={revokeOpen}
