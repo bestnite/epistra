@@ -2201,6 +2201,7 @@ export const en: Record<MessageKey, string> = {
   'settings.headerIndex.paused': 'Header indexing paused',
   'settings.headerIndex.resumed': 'Header indexing resumed',
   'settings.headerIndex.indexed': '{count} indexed',
+  'settings.headerIndex.processed': '{count} processed',
   'settings.headerIndex.counts': '{count} messages indexed',
   'settings.headerIndex.folders': 'folders {done}/{total}',
   'settings.headerIndex.currentFolder': 'Processing: {folder}',

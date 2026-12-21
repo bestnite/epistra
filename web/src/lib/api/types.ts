@@ -798,6 +798,7 @@ export interface HeaderIndexProgress {
   failedFolders?: number;
   messagesIndexed: number;
   messagesTotal?: number;
+  messagesProcessed?: number;
   currentFolder?: string;
   lastError?: string;
   startedAt?: string;
