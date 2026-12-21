@@ -63,6 +63,9 @@ type FolderRepo interface {
 	ReplaceFolders(ctx context.Context, mailboxID string, folders []Folder) error
 	ListFolders(ctx context.Context, mailboxID string) ([]Folder, error)
 	GetFolder(ctx context.Context, mailboxID, providerID string) (*Folder, error)
+	// UpdateFolderCounts changes only the provider-reported counts for one
+	// folder, leaving names, roles and other folders untouched.
+	UpdateFolderCounts(ctx context.Context, mailboxID, providerID string, total, unread int, countsKnown bool, updatedAt time.Time) error
 	DeleteFolders(ctx context.Context, mailboxID string) error
 }
 
@@ -85,6 +88,9 @@ type MessageRepo interface {
 	GetMessage(ctx context.Context, id string) (*MessageMeta, error)
 	GetMessageByProviderID(ctx context.Context, mailboxID, providerID string) (*MessageMeta, error)
 	ListMessages(ctx context.Context, q MessageQuery) ([]MessageMeta, error)
+	// ListMessageFlags returns only identity and flags for diffing a provider
+	// snapshot. An empty folderID selects the whole mailbox.
+	ListMessageFlags(ctx context.Context, mailboxID, folderID string) ([]MessageFlagRow, error)
 	ListThreads(ctx context.Context, q MessageQuery) ([]MessageThread, error)
 	UpdateFlags(ctx context.Context, id string, unread, flagged bool) error
 	SetFolderMembership(ctx context.Context, id string, folderIDs []string) error

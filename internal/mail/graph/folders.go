@@ -188,3 +188,8 @@ func (p *Provider) ListFolders(ctx context.Context) ([]domain.Folder, error) {
 	}
 	return result, nil
 }
+
+// FolderCounts returns the mail folder list with authoritative counts.
+func (p *Provider) FolderCounts(ctx context.Context) ([]domain.Folder, error) {
+	return p.ListFolders(ctx)
+}

@@ -127,6 +127,43 @@ type MessagePage struct {
 	Warning       string        `json:"warning,omitempty"`
 }
 
+// MessageFlagRow is the local flag state used to diff a provider snapshot.
+type MessageFlagRow struct {
+	ID         string
+	ProviderID string
+	Unread     bool
+	Flagged    bool
+}
+
+// MessageFlagState is the provider's current state for one message.
+type MessageFlagState struct {
+	ProviderID string
+	Unread     bool
+	Flagged    bool
+}
+
+// FolderFlagSnapshot is a complete provider flag snapshot for one folder.
+// Counts are authoritative only when CountsKnown is true.
+type FolderFlagSnapshot struct {
+	Flags       []MessageFlagState
+	TotalCount  int
+	UnreadCount int
+	CountsKnown bool
+}
+
+// FolderFlagSnapshotter is implemented by providers that can cheaply read all
+// current UID/FLAGS for one folder without fetching headers or bodies.
+type FolderFlagSnapshotter interface {
+	FolderFlagSnapshot(ctx context.Context, folderID string) (FolderFlagSnapshot, error)
+}
+
+// FolderCountReader is an optional capability for providers whose cheap
+// folder-count source is independent from full message sync (Gmail labels and
+// Graph mail folders).
+type FolderCountReader interface {
+	FolderCounts(ctx context.Context) ([]Folder, error)
+}
+
 // ListOlderQuery selects the newest messages in one provider folder at or
 // before a received-time boundary. A zero Before starts at the newest message.
 // Flags narrow the provider query and Limit caps the returned messages.

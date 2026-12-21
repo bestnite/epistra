@@ -28,6 +28,7 @@ type Options struct {
 	Store         domain.Store
 	Providers     ProviderSource
 	Trigger       func(ctx context.Context, mailboxID string) error
+	HintInbox     func(mailboxID string)
 	Events        *events.Broker
 	PublicBaseURL func() string
 	Paused        func() bool
@@ -195,12 +196,15 @@ func (s *Service) runWatcher(ctx context.Context, mb *domain.Mailbox) {
 				default:
 				}
 			}
+			stop := make(chan struct{})
 			done := make(chan struct{})
 			go func() {
 				defer close(done)
 				for {
 					select {
 					case <-ctx.Done():
+						return
+					case <-stop:
 						return
 					case <-hint:
 						if s.opts.Trigger != nil {
@@ -223,6 +227,7 @@ func (s *Service) runWatcher(ctx context.Context, mb *domain.Mailbox) {
 			}
 			s.mu.Unlock()
 			err = watcher.WatchInbox(ctx, notify)
+			close(stop)
 			<-done
 			_ = prov.Close()
 		}
@@ -292,6 +297,7 @@ func (s *Service) Status(mailboxID string) (string, string) {
 }
 
 type graphSubscriptionState struct {
+	Version        int       `json:"version,omitempty"`
 	SubscriptionID string    `json:"subscriptionId"`
 	ClientState    string    `json:"clientStateHash"`
 	Expiration     time.Time `json:"expiration"`
@@ -300,6 +306,8 @@ type graphSubscriptionState struct {
 	NextAttemptAt  time.Time `json:"nextAttemptAt,omitempty"`
 	UpdatedAt      time.Time `json:"updatedAt,omitempty"`
 }
+
+const graphSubscriptionVersion = 2
 
 func (s *Service) graphMetaKey(mailboxID string) string {
 	return "realtime.graph." + mailboxID
@@ -348,7 +356,8 @@ func (s *Service) ensureGraphSubscription(ctx context.Context, mb *domain.Mailbo
 		return
 	}
 	if state != nil && state.SubscriptionID != "" && state.Expiration.After(now.Add(24*time.Hour)) &&
-		(state.Status == "" || state.Status == "active") {
+		(state.Status == "" || state.Status == "active") &&
+		state.Version >= graphSubscriptionVersion {
 		if state.Status == "" {
 			state.Status = "active"
 		}
@@ -367,7 +376,8 @@ func (s *Service) ensureGraphSubscription(ctx context.Context, mb *domain.Mailbo
 		return
 	}
 	expiration := now.Add(6 * 24 * time.Hour)
-	if state != nil && state.SubscriptionID != "" && state.Expiration.After(now.Add(time.Hour)) {
+	if state != nil && state.SubscriptionID != "" && state.Expiration.After(now.Add(time.Hour)) &&
+		state.Version >= graphSubscriptionVersion && (state.Status == "" || state.Status == "active") {
 		exp, rerr := manager.RenewSubscription(ctx, state.SubscriptionID, expiration)
 		if rerr == nil {
 			state.Expiration = exp
@@ -397,6 +407,7 @@ func (s *Service) ensureGraphSubscription(ctx context.Context, mb *domain.Mailbo
 		cat := realtimeError(err)
 		failed := &graphSubscriptionState{Status: "unavailable", LastError: cat, NextAttemptAt: now.Add(5 * time.Minute), UpdatedAt: now}
 		if state != nil {
+			failed.Version = state.Version
 			failed.SubscriptionID = state.SubscriptionID
 			failed.ClientState = state.ClientState
 			failed.Expiration = state.Expiration
@@ -406,7 +417,12 @@ func (s *Service) ensureGraphSubscription(ctx context.Context, mb *domain.Mailbo
 		return
 	}
 	sum := sha256.Sum256([]byte(clientState))
+	previousID := ""
+	if state != nil {
+		previousID = state.SubscriptionID
+	}
 	state = &graphSubscriptionState{
+		Version:        graphSubscriptionVersion,
 		SubscriptionID: sub.ID, ClientState: hex.EncodeToString(sum[:]),
 		Expiration: sub.Expiration, Status: "active", UpdatedAt: now,
 		NextAttemptAt: time.Time{},
@@ -415,6 +431,12 @@ func (s *Service) ensureGraphSubscription(ctx context.Context, mb *domain.Mailbo
 		state.Expiration = expiration
 	}
 	s.saveGraphState(ctx, mb.ID, state)
+	if previousID != "" && previousID != sub.ID {
+		// The new subscription and its rotated clientState are durable before
+		// the old one is removed. A failed delete only leaves an expiring
+		// subscription behind and never blocks the upgraded stream.
+		_ = manager.DeleteSubscription(ctx, previousID)
+	}
 	s.setEntryState(mb.ID, "active", "")
 }
 
@@ -482,19 +504,46 @@ func (s *Service) HandleGraphEvents(ctx context.Context, events []GraphEvent) {
 					st.Status = "resubscribe"
 					st.Expiration = time.Time{}
 					st.LastError = ev.LifecycleEvent
+					s.saveGraphState(ctx, mb.ID, st)
+					s.setEntryState(mb.ID, st.Status, st.LastError)
+					s.triggerInbox(mb.ID)
+					s.hintInbox(mb.ID)
 				case "reauthorizationRequired":
 					st.Status = "reauth_required"
 					st.LastError = ev.LifecycleEvent
+					s.saveGraphState(ctx, mb.ID, st)
+					s.setEntryState(mb.ID, st.Status, st.LastError)
 				}
-				s.saveGraphState(ctx, mb.ID, st)
-				s.setEntryState(mb.ID, st.Status, st.LastError)
+				break
 			}
-			if s.opts.Trigger != nil {
-				_ = s.opts.Trigger(context.Background(), mb.ID)
+			switch strings.ToLower(strings.TrimSpace(ev.ChangeType)) {
+			case "updated":
+				s.hintInbox(mb.ID)
+			default:
+				// A created notification wakes the Inbox sync for arrivals and
+				// the header-index delta for counts/full headers.
+				s.hintInbox(mb.ID)
+				s.triggerInbox(mb.ID)
+				s.emit(mb.ID, "push")
 			}
-			s.emit(mb.ID, "push")
 			break
 		}
+	}
+}
+
+func (s *Service) triggerInbox(mailboxID string) {
+	if s.opts.Trigger != nil {
+		// Webhook handlers must acknowledge Graph immediately. The scheduler
+		// coalesces overlapping triggers, so a background call is safe.
+		go func() {
+			_ = s.opts.Trigger(context.Background(), mailboxID)
+		}()
+	}
+}
+
+func (s *Service) hintInbox(mailboxID string) {
+	if s.opts.HintInbox != nil {
+		s.opts.HintInbox(mailboxID)
 	}
 }
 

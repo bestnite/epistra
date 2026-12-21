@@ -193,6 +193,30 @@ func (r fFolders) ReplaceFolders(ctx context.Context, mailboxID string, folders 
 	return nil
 }
 
+func (r fFolders) GetFolder(ctx context.Context, mailboxID, providerID string) (*domain.Folder, error) {
+	r.s.lock()
+	defer r.s.unlock()
+	for i := range r.s.data.folders[mailboxID] {
+		f := r.s.data.folders[mailboxID][i]
+		if f.ProviderID == providerID {
+			return &f, nil
+		}
+	}
+	return nil, domain.ErrNotFound
+}
+
+func (r fFolders) UpdateFolderCounts(ctx context.Context, mailboxID, providerID string, total, unread int, countsKnown bool, updatedAt time.Time) error {
+	r.s.lock()
+	defer r.s.unlock()
+	for i := range r.s.data.folders[mailboxID] {
+		f := &r.s.data.folders[mailboxID][i]
+		if f.ProviderID == providerID {
+			f.TotalCount, f.UnreadCount, f.CountsKnown, f.UpdatedAt = total, unread, countsKnown, updatedAt
+		}
+	}
+	return nil
+}
+
 func (r fFolders) DeleteFolders(ctx context.Context, mailboxID string) error {
 	r.s.lock()
 	defer r.s.unlock()
@@ -339,6 +363,22 @@ func (r fMessages) ListMessages(ctx context.Context, q domain.MessageQuery) ([]d
 	})
 	if q.Limit > 0 && len(out) > q.Limit {
 		out = out[:q.Limit]
+	}
+	return out, nil
+}
+
+func (r fMessages) ListMessageFlags(ctx context.Context, mailboxID, folderID string) ([]domain.MessageFlagRow, error) {
+	r.s.lock()
+	defer r.s.unlock()
+	out := []domain.MessageFlagRow{}
+	for _, m := range r.s.data.messages {
+		if m.MailboxID != mailboxID {
+			continue
+		}
+		if folderID != "" && !containsString(m.FolderIDs, folderID) {
+			continue
+		}
+		out = append(out, domain.MessageFlagRow{ID: m.ID, ProviderID: m.ProviderID, Unread: m.Unread, Flagged: m.Flagged})
 	}
 	return out, nil
 }
@@ -806,24 +846,44 @@ func (c *fakeSyncClock) Advance(d time.Duration) {
 }
 
 type fakeProvider struct {
-	mu               sync.Mutex
-	kind             string
-	folders          []domain.Folder
-	listFoldersErr   error
-	listFoldersHook  func(context.Context) ([]domain.Folder, error)
-	boundary         json.RawMessage
-	captureErr       error
-	captureHook      func(context.Context, string) (json.RawMessage, error)
-	syncHook         func(context.Context, domain.SyncPageRequest) (domain.SyncPageResult, error)
-	listHook         func(context.Context, string, string, int) (domain.MessagePage, error)
-	folderCalls      int
-	boundaryCalls    int
-	syncCalls        int
-	listCalls        int
-	requests         []domain.SyncPageRequest
-	folderRequests   []string
-	listFolderTokens []string
-	closed           bool
+	mu                sync.Mutex
+	kind              string
+	folders           []domain.Folder
+	listFoldersErr    error
+	listFoldersHook   func(context.Context) ([]domain.Folder, error)
+	boundary          json.RawMessage
+	captureErr        error
+	captureHook       func(context.Context, string) (json.RawMessage, error)
+	syncHook          func(context.Context, domain.SyncPageRequest) (domain.SyncPageResult, error)
+	listHook          func(context.Context, string, string, int) (domain.MessagePage, error)
+	folderCalls       int
+	boundaryCalls     int
+	syncCalls         int
+	listCalls         int
+	flagSnapshot      domain.FolderFlagSnapshot
+	flagSnapshotErr   error
+	flagSnapshotHook  func(context.Context, string) (domain.FolderFlagSnapshot, error)
+	flagSnapshotCalls int
+	requests          []domain.SyncPageRequest
+	folderRequests    []string
+	listFolderTokens  []string
+	closed            bool
+}
+
+func (p *fakeProvider) FolderFlagSnapshot(ctx context.Context, folderID string) (domain.FolderFlagSnapshot, error) {
+	p.mu.Lock()
+	p.flagSnapshotCalls++
+	hook := p.flagSnapshotHook
+	snapshot := p.flagSnapshot
+	err := p.flagSnapshotErr
+	p.mu.Unlock()
+	if hook != nil {
+		return hook(ctx, folderID)
+	}
+	if err != nil {
+		return domain.FolderFlagSnapshot{}, err
+	}
+	return snapshot, nil
 }
 
 func (p *fakeProvider) Kind() string { return p.kind }

@@ -25,12 +25,32 @@ func (p testProviders) ForMailbox(context.Context, *domain.Mailbox) (domain.Prov
 
 type testProvider struct {
 	domain.Provider
-	pages      map[string][]domain.SyncPageResult
-	requests   []domain.SyncPageRequest
-	captureErr error
+	pages             map[string][]domain.SyncPageResult
+	requests          []domain.SyncPageRequest
+	captureErr        error
+	flagSnapshot      domain.FolderFlagSnapshot
+	flagSnapshotErr   error
+	flagSnapshotCalls int
+	folderCounts      []domain.Folder
+	folderCountsErr   error
 }
 
 func (p *testProvider) Close() error { return nil }
+
+func (p *testProvider) FolderFlagSnapshot(context.Context, string) (domain.FolderFlagSnapshot, error) {
+	p.flagSnapshotCalls++
+	if p.flagSnapshotErr != nil {
+		return domain.FolderFlagSnapshot{}, p.flagSnapshotErr
+	}
+	return p.flagSnapshot, nil
+}
+
+func (p *testProvider) FolderCounts(context.Context) ([]domain.Folder, error) {
+	if p.folderCountsErr != nil {
+		return nil, p.folderCountsErr
+	}
+	return p.folderCounts, nil
+}
 
 func (p *testProvider) CaptureBoundary(_ context.Context, folderID string) (json.RawMessage, error) {
 	if p.captureErr != nil {

@@ -459,6 +459,9 @@ class StatusStore {
       if (reason === 'sync-finished' && mailboxId) this.sseFinished.add(mailboxId);
       this.queueMailInvalidation(mailboxId);
     }
+    if (reason === 'messages-changed') {
+      resources.invalidate({ kind: 'messages', mailboxId });
+    }
     if (this.hidden()) return;
     this.summaryChannel.notifyChange();
     if (reason !== 'push') this.fullChannel.notifyChange();

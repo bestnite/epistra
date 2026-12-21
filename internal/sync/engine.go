@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"strconv"
 	"strings"
 	"time"
 
 	"mail/internal/domain"
+	"mail/internal/flagsync"
 	"mail/internal/notifications"
 	"mail/internal/settings"
 )
@@ -700,6 +702,9 @@ func (s *Scheduler) runIncremental(ctx context.Context, mb *domain.Mailbox, prov
 				}
 				return s.recordFailure(ctx, mb.ID, inbox.ProviderID, now, interval, "apply_failed", 0, false)
 			}
+			if hasIncrementalUpdate(events) {
+				s.refreshFolderCounts(ctx, mb, provider, now)
+			}
 		}
 		s.advanceProgress(mb.ID, len(res.Events), 1)
 		if !res.Done {
@@ -756,7 +761,68 @@ func (s *Scheduler) runIncremental(ctx context.Context, mb *domain.Mailbox, prov
 				return err
 			}
 		}
+		s.syncInboxFlags(ctx, mb, inbox, provider)
 		return nil
+	}
+}
+
+// syncInboxFlags applies a lightweight folder-wide flag snapshot after a
+// successful incremental pass. Failures never change the incremental cursor
+// or mark the mailbox run as failed; the next pass retries.
+func (s *Scheduler) syncInboxFlags(ctx context.Context, mb *domain.Mailbox, inbox *domain.Folder, provider domain.Provider) {
+	snapshotter, ok := provider.(domain.FolderFlagSnapshotter)
+	if !ok {
+		return
+	}
+	callCtx, cancel := s.withRequestTimeout(ctx)
+	snapshot, err := snapshotter.FolderFlagSnapshot(callCtx, inbox.ProviderID)
+	cancel()
+	if err != nil {
+		if ctx.Err() == nil {
+			log.Printf("sync: mailbox %s flag snapshot failed: %v", mb.ID, err)
+		}
+		return
+	}
+	applier := flagsync.Applier{Store: s.store, Now: s.clock}
+	_, err = applier.Apply(ctx, mb.ID, inbox.ProviderID, snapshot)
+	if err != nil {
+		if ctx.Err() == nil {
+			log.Printf("sync: mailbox %s apply flag snapshot failed: %v", mb.ID, err)
+		}
+	}
+}
+
+func hasIncrementalUpdate(events []domain.SyncEvent) bool {
+	for i := range events {
+		if events[i].Kind == domain.SyncEventUpdate {
+			return true
+		}
+	}
+	return false
+}
+
+// refreshFolderCounts updates provider-reported folder counts after a history
+// or delta event changed an existing message. It is best effort and never
+// changes the sync cursor.
+func (s *Scheduler) refreshFolderCounts(ctx context.Context, mb *domain.Mailbox, provider domain.Provider, now time.Time) {
+	reader, ok := provider.(domain.FolderCountReader)
+	if !ok {
+		return
+	}
+	callCtx, cancel := s.withRequestTimeout(ctx)
+	folders, err := reader.FolderCounts(callCtx)
+	cancel()
+	if err != nil {
+		if ctx.Err() == nil {
+			log.Printf("sync: mailbox %s folder counts failed: %v", mb.ID, err)
+		}
+		return
+	}
+	_, err = flagsync.SyncFolderCounts(ctx, s.store, folders, mb.ID, now)
+	if err != nil {
+		if ctx.Err() == nil {
+			log.Printf("sync: mailbox %s apply folder counts failed: %v", mb.ID, err)
+		}
 	}
 }
 

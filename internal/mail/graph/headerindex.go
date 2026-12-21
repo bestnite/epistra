@@ -86,6 +86,20 @@ func (p *Provider) syncHeaderDelta(ctx context.Context, req domain.SyncPageReque
 			continue
 		}
 		meta, ok := p.toMessageMeta(m, folderID)
+		partial := strings.TrimSpace(m.ReceivedDateTime) == "" ||
+			(m.From == nil && strings.TrimSpace(m.Subject) == "" &&
+				strings.TrimSpace(m.ConversationID) == "" && len(m.InternetMessageHeaders) == 0)
+		if !ok || partial {
+			// A delta update can carry only the changed properties. Fetch the
+			// selected message instead of upserting incomplete metadata.
+			q := url.Values{}
+			q.Set("$select", messageSelect)
+			var fetched graphMessage
+			if err := p.getJSON(ctx, graphMessagePath(id, ""), q, &fetched); err != nil {
+				return domain.SyncPageResult{}, err
+			}
+			meta, ok = p.toMessageMeta(&fetched, folderID)
+		}
 		if !ok {
 			continue
 		}

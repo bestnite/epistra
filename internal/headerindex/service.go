@@ -8,12 +8,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"strings"
 	"sync"
 	"time"
 
 	"mail/internal/domain"
 	"mail/internal/events"
+	"mail/internal/flagsync"
 	"mail/internal/settings"
 )
 
@@ -63,6 +65,7 @@ type folderState struct {
 	Total             int               `json:"total,omitempty"`
 	Processed         int               `json:"processed,omitempty"`
 	LastError         string            `json:"lastError,omitempty"`
+	RetryCount        int               `json:"retryCount,omitempty"`
 	LastSuccess       time.Time         `json:"lastSuccessAt,omitempty"`
 	NextCheckAt       time.Time         `json:"nextCheckAt,omitempty"`
 	ReconcileAt       time.Time         `json:"reconcileAt,omitempty"`
@@ -89,12 +92,14 @@ type Service struct {
 	opts Options
 	now  func() time.Time
 
-	mu   sync.Mutex
-	wake chan struct{}
+	mu     sync.Mutex
+	hintMu sync.Mutex
+	hints  map[string]time.Time
+	wake   chan struct{}
 }
 
 func New(opts Options) *Service {
-	s := &Service{opts: opts, wake: make(chan struct{}, 1)}
+	s := &Service{opts: opts, hints: map[string]time.Time{}, wake: make(chan struct{}, 1)}
 	s.now = time.Now
 	if opts.Now != nil {
 		s.now = opts.Now
@@ -273,11 +278,12 @@ func (s *Service) stepMailbox(ctx context.Context, mb *domain.Mailbox) bool {
 		return err == nil
 	}
 	if !st.MailboxWide {
-		if idx, ok := s.pickBaselineFolder(st); ok {
+		if idx, ok := s.pickBaselineFolder(st, now); ok {
 			return s.runBaselinePage(ctx, mb, st, idx)
 		}
 	}
-	if st.MailboxWide && len(st.Folders) == 1 && !st.Folders[0].BaselineDone && st.Folders[0].Status != "failed" {
+	if st.MailboxWide && len(st.Folders) == 1 && !st.Folders[0].BaselineDone &&
+		(st.Folders[0].Status != "failed" || baselineRetryDue(st.Folders[0], now)) {
 		return s.runBaselinePage(ctx, mb, st, 0)
 	}
 	// All baseline pages are complete (or failed and waiting for retry).
@@ -306,6 +312,11 @@ func (s *Service) stepMailbox(ctx context.Context, mb *domain.Mailbox) bool {
 	if idx, ok := s.pickIncrementalFolder(st, now, true); ok {
 		return s.runIncrementalPage(ctx, mb, st, idx, interval)
 	}
+	// Push hints let a Graph Inbox delta run ahead of its periodic check.
+	if idx, ok := s.pickHintedInbox(st, mb.ID, now); ok {
+		s.clearInboxHint(mb.ID)
+		return s.runIncrementalPage(ctx, mb, st, idx, interval)
+	}
 	// IMAP flag/deletion reconcile when due.
 	if mb.Provider == domain.ProviderIMAP {
 		if idx, ok := s.pickReconcileFolder(st, now); ok {
@@ -318,12 +329,94 @@ func (s *Service) stepMailbox(ctx context.Context, mb *domain.Mailbox) bool {
 	return false
 }
 
-func (s *Service) pickBaselineFolder(st *indexState) (int, bool) {
+func (s *Service) pickBaselineFolder(st *indexState, now time.Time) (int, bool) {
 	for i := range st.Folders {
 		f := st.Folders[i]
-		if !f.BaselineDone && f.Status != "failed" {
+		if !f.BaselineDone && (f.Status != "failed" || baselineRetryDue(f, now)) {
 			return i, true
 		}
+	}
+	return 0, false
+}
+
+func baselineBackoff(retries int) time.Duration {
+	switch {
+	case retries <= 1:
+		return time.Minute
+	case retries == 2:
+		return 5 * time.Minute
+	case retries == 3:
+		return 15 * time.Minute
+	default:
+		return time.Hour
+	}
+}
+
+func baselineRetryable(category string) bool {
+	switch category {
+	case "timeout", "rate_limited", "unavailable":
+		return true
+	default:
+		return false
+	}
+}
+
+// baselineRetryDue treats legacy failed rows with no scheduled check as due
+// now so an upgrade recovers directories that previously stopped forever.
+func baselineRetryDue(f folderState, now time.Time) bool {
+	if f.BaselineDone || f.Status != "failed" || !baselineRetryable(f.LastError) {
+		return false
+	}
+	return f.NextCheckAt.IsZero() || !f.NextCheckAt.After(now)
+}
+
+// HintInbox schedules one immediate incremental pass for a mailbox's Inbox
+// folder. It is used by Graph update notifications and is intentionally only
+// an in-memory wake-up; the regular interval remains the fallback.
+func (s *Service) HintInbox(mailboxID string) {
+	if s == nil || strings.TrimSpace(mailboxID) == "" {
+		return
+	}
+	s.hintMu.Lock()
+	if s.hints == nil {
+		s.hints = map[string]time.Time{}
+	}
+	s.hints[mailboxID] = s.now().UTC()
+	s.hintMu.Unlock()
+	s.wakeUp()
+}
+
+func (s *Service) hasInboxHint(mailboxID string) bool {
+	s.hintMu.Lock()
+	defer s.hintMu.Unlock()
+	_, ok := s.hints[mailboxID]
+	return ok
+}
+
+func (s *Service) clearInboxHint(mailboxID string) {
+	s.hintMu.Lock()
+	delete(s.hints, mailboxID)
+	s.hintMu.Unlock()
+}
+
+func (s *Service) pickHintedInbox(st *indexState, mailboxID string, now time.Time) (int, bool) {
+	if !s.hasInboxHint(mailboxID) {
+		return 0, false
+	}
+	for i := range st.Folders {
+		f := st.Folders[i]
+		if f.Role != domain.FolderInbox && !strings.EqualFold(f.FolderID, "INBOX") {
+			continue
+		}
+		if !f.BaselineDone || f.PageToken != "" {
+			continue
+		}
+		// Do not bypass a recent incremental failure; the hint can wait for
+		// the normal backoff without hammering the provider.
+		if f.LastError != "" && f.NextCheckAt.After(now) {
+			return 0, false
+		}
+		return i, true
 	}
 	return 0, false
 }
@@ -566,15 +659,19 @@ func (s *Service) runBaselinePage(ctx context.Context, mb *domain.Mailbox, snaps
 		s.emit(mb.ID, "header-index-progress")
 		return true
 	}
-	processed, err := s.applyEvents(ctx, mb, snapshot, res.Events)
+	processed, _, err := s.applyEvents(ctx, mb, snapshot, res.Events)
 	if err != nil {
 		s.recordBaselineFailureExpected(ctx, mb.ID, idx, expectedCursor, fs.PageToken, "apply_failed")
 		return true
 	}
 	if res.Done {
-		if err := s.pruneStaleBaseline(ctx, mb, snapshot, folder); err != nil {
+		pruned, err := s.pruneStaleBaseline(ctx, mb, snapshot, folder)
+		if err != nil {
 			s.recordBaselineFailureExpected(ctx, mb.ID, idx, expectedCursor, fs.PageToken, "prune_failed")
 			return true
+		}
+		if pruned {
+			s.emitMessagesChanged(mb.ID)
 		}
 	}
 	s.updateFolderState(ctx, mb.ID, idx, expectedCursor, fs.PageToken, func(f *folderState, st *indexState) {
@@ -589,6 +686,7 @@ func (s *Service) runBaselinePage(ctx context.Context, mb *domain.Mailbox, snaps
 			}
 			f.LastSuccess = now
 			f.LastError = ""
+			f.RetryCount = 0
 			f.BaselineStartedAt = time.Time{}
 			f.UpdatedAt = now
 			f.NextCheckAt = now.Add(s.interval(ctx, mb.ID))
@@ -617,10 +715,17 @@ func (s *Service) recordBaselineFailure(ctx context.Context, mailboxID string, i
 
 func (s *Service) recordBaselineFailureExpected(ctx context.Context, mailboxID string, idx int, cursor, pageToken, category string) {
 	s.updateFolderStateRaw(ctx, mailboxID, idx, cursor, pageToken, func(f *folderState, st *indexState) {
+		now := s.now().UTC()
 		f.Status = "failed"
 		f.LastError = category
-		f.UpdatedAt = s.now().UTC()
-		s.recomputeStatus(st, s.now().UTC())
+		f.UpdatedAt = now
+		if baselineRetryable(category) {
+			f.RetryCount++
+			f.NextCheckAt = now.Add(baselineBackoff(f.RetryCount))
+		} else {
+			f.NextCheckAt = time.Time{}
+		}
+		s.recomputeStatus(st, now)
 	})
 	s.emit(mailboxID, "header-index-progress")
 }
@@ -638,7 +743,6 @@ func (s *Service) runIncrementalPage(ctx context.Context, mb *domain.Mailbox, sn
 		release()
 	}()
 	callCtx, cancel := context.WithTimeout(ctx, requestTimeout)
-	defer cancel()
 	res, err := prov.SyncPage(callCtx, domain.SyncPageRequest{
 		Scope:     domain.SyncScopeHeaders,
 		FolderID:  fs.FolderID,
@@ -648,6 +752,7 @@ func (s *Service) runIncrementalPage(ctx context.Context, mb *domain.Mailbox, sn
 		Limit:     100,
 		Now:       now,
 	})
+	cancel()
 	if err != nil {
 		s.recordIncrementalFailure(ctx, mb.ID, idx, fs, errorCategory(err), interval)
 		return true
@@ -667,9 +772,29 @@ func (s *Service) runIncrementalPage(ctx context.Context, mb *domain.Mailbox, sn
 		s.emit(mb.ID, "header-index-progress")
 		return true
 	}
-	if _, err := s.applyEvents(ctx, mb, snapshot, res.Events); err != nil {
+	_, changed, err := s.applyEvents(ctx, mb, snapshot, res.Events)
+	if err != nil {
 		s.recordIncrementalFailure(ctx, mb.ID, idx, fs, "apply_failed", interval)
 		return true
+	}
+	if res.Done {
+		flagsChanged, snapErr := s.syncFolderFlags(ctx, mb, prov, fs.FolderID, now)
+		if snapErr != nil {
+			// Flag work is independent from the new-UID cursor: new mail and
+			// membership updates still commit, and the next pass retries flags.
+			if ctx.Err() == nil {
+				log.Printf("headerindex: mailbox %s folder %s flag snapshot failed: %v", mb.ID, fs.FolderID, snapErr)
+			}
+		}
+		if flagsChanged {
+			changed = true
+		}
+		if changed {
+			if countsChanged := s.refreshFolderCounts(ctx, mb, prov, now); countsChanged {
+				changed = true
+			}
+			s.emitMessagesChanged(mb.ID)
+		}
 	}
 	s.updateFolderStateRaw(ctx, mb.ID, idx, fs.Cursor, fs.PageToken, func(f *folderState, st *indexState) {
 		if res.Done {
@@ -679,6 +804,7 @@ func (s *Service) runIncrementalPage(ctx context.Context, mb *domain.Mailbox, sn
 			}
 			f.LastSuccess = now
 			f.LastError = ""
+			f.RetryCount = 0
 			f.NextCheckAt = now.Add(interval)
 			if mb.Provider == domain.ProviderIMAP && f.ReconcileAt.IsZero() {
 				f.ReconcileAt = now.Add(reconcilePeriod)
@@ -694,6 +820,66 @@ func (s *Service) runIncrementalPage(ctx context.Context, mb *domain.Mailbox, sn
 		f.UpdatedAt = now
 	})
 	return true
+}
+
+// syncFolderFlags applies a lightweight UID/FLAGS snapshot for IMAP folders
+// without fetching headers. Other providers already carry flag changes in
+// their incremental streams.
+func (s *Service) syncFolderFlags(ctx context.Context, mb *domain.Mailbox, prov domain.Provider, folderID string, now time.Time) (bool, error) {
+	snapshotter, ok := prov.(domain.FolderFlagSnapshotter)
+	if !ok {
+		return false, nil
+	}
+	callCtx, cancel := context.WithTimeout(ctx, requestTimeout)
+	snapshot, err := snapshotter.FolderFlagSnapshot(callCtx, folderID)
+	cancel()
+	if err != nil {
+		return false, err
+	}
+	res, err := (flagsync.Applier{Store: s.opts.Store, Now: s.now}).Apply(ctx, mb.ID, folderID, snapshot)
+	if err != nil {
+		return false, err
+	}
+	return res.Changed, nil
+}
+
+// refreshFolderCounts asks providers with a dedicated count source for
+// authoritative folder totals after a change. It is best effort and never
+// advances or blocks the incremental cursor.
+func (s *Service) refreshFolderCounts(ctx context.Context, mb *domain.Mailbox, prov domain.Provider, now time.Time) bool {
+	reader, ok := prov.(domain.FolderCountReader)
+	if !ok {
+		return false
+	}
+	callCtx, cancel := context.WithTimeout(ctx, requestTimeout)
+	folders, err := reader.FolderCounts(callCtx)
+	cancel()
+	if err != nil {
+		if ctx.Err() == nil {
+			log.Printf("headerindex: mailbox %s folder counts failed: %v", mb.ID, err)
+		}
+		return false
+	}
+	changed, err := flagsync.SyncFolderCounts(ctx, s.opts.Store, folders, mb.ID, now)
+	if err != nil {
+		if ctx.Err() == nil {
+			log.Printf("headerindex: mailbox %s apply folder counts failed: %v", mb.ID, err)
+		}
+		return false
+	}
+	return changed
+}
+
+// emitMessagesChanged tells open pages to refresh lists and mailbox counts
+// after an index transaction committed a real row, flag or membership change.
+func (s *Service) emitMessagesChanged(mailboxID string) {
+	if s.opts.Events == nil {
+		return
+	}
+	s.opts.Events.Publish("mailbox-changed", map[string]any{
+		"mailboxId": mailboxID,
+		"reason":    "messages-changed",
+	})
 }
 
 func (s *Service) recordIncrementalFailure(ctx context.Context, mailboxID string, idx int, fs folderState, category string, interval time.Duration) {
@@ -754,9 +940,13 @@ func (s *Service) runReconcile(ctx context.Context, mb *domain.Mailbox, snapshot
 		s.emit(mb.ID, "header-index-progress")
 		return true
 	}
-	if _, err := s.applyEvents(ctx, mb, snapshot, res.Events); err != nil {
+	_, changed, err := s.applyEvents(ctx, mb, snapshot, res.Events)
+	if err != nil {
 		s.recordReconcileFailure(ctx, mb.ID, idx, fs, "apply_failed", interval)
 		return true
+	}
+	if changed {
+		s.emitMessagesChanged(mb.ID)
 	}
 	s.updateFolderStateRaw(ctx, mb.ID, idx, fs.Cursor, fs.PageToken, func(f *folderState, st *indexState) {
 		f.ReconcileAt = now.Add(reconcilePeriod)
@@ -802,10 +992,11 @@ func (s *Service) folderMessages(ctx context.Context, mailboxID, folderID string
 }
 
 // applyEvents upserts headers and removes stale memberships without ever
-// touching arrival records, notifications or body jobs.
-func (s *Service) applyEvents(ctx context.Context, mb *domain.Mailbox, st *indexState, evs []domain.SyncEvent) (int, error) {
+// touching arrival records, notifications or body jobs. The changed result is
+// true only when a local row, membership or deletion actually changed.
+func (s *Service) applyEvents(ctx context.Context, mb *domain.Mailbox, st *indexState, evs []domain.SyncEvent) (int, bool, error) {
 	if len(evs) == 0 {
-		return 0, nil
+		return 0, false, nil
 	}
 	var excluded map[string]bool
 	if st.MailboxWide {
@@ -813,6 +1004,7 @@ func (s *Service) applyEvents(ctx context.Context, mb *domain.Mailbox, st *index
 	}
 	now := s.now().UTC()
 	processed := 0
+	changed := false
 	err := s.opts.Store.InTx(ctx, func(tx domain.Store) error {
 		for i := range evs {
 			ev := evs[i]
@@ -845,6 +1037,7 @@ func (s *Service) applyEvents(ctx context.Context, mb *domain.Mailbox, st *index
 									if derr := tx.Messages().DeleteMessage(ctx, existing.ID); derr != nil {
 										return derr
 									}
+									changed = true
 								} else if !errors.Is(gerr, domain.ErrNotFound) {
 									return gerr
 								}
@@ -856,6 +1049,7 @@ func (s *Service) applyEvents(ctx context.Context, mb *domain.Mailbox, st *index
 					if err := tx.Messages().UpsertMessage(ctx, &m); err != nil {
 						return err
 					}
+					changed = true
 					continue
 				}
 				if ev.ProviderID == "" || len(ev.FolderIDs) == 0 {
@@ -872,9 +1066,13 @@ func (s *Service) applyEvents(ctx context.Context, mb *domain.Mailbox, st *index
 				for _, fid := range ev.FolderIDs {
 					merged = appendUnique(merged, fid)
 				}
+				if len(merged) == len(existing.FolderIDs) {
+					continue
+				}
 				if err := tx.Messages().SetFolderMembership(ctx, existing.ID, merged); err != nil {
 					return err
 				}
+				changed = true
 			case domain.SyncEventRemove:
 				providerID := strings.TrimSpace(ev.ProviderID)
 				if providerID == "" && ev.Message != nil {
@@ -894,6 +1092,7 @@ func (s *Service) applyEvents(ctx context.Context, mb *domain.Mailbox, st *index
 					if err := tx.Messages().DeleteMessage(ctx, existing.ID); err != nil {
 						return err
 					}
+					changed = true
 					continue
 				}
 				drop := make(map[string]bool, len(ev.FolderIDs))
@@ -910,27 +1109,33 @@ func (s *Service) applyEvents(ctx context.Context, mb *domain.Mailbox, st *index
 					if err := tx.Messages().DeleteMessage(ctx, existing.ID); err != nil {
 						return err
 					}
+					changed = true
+					continue
+				}
+				if len(remaining) == len(existing.FolderIDs) {
 					continue
 				}
 				if err := tx.Messages().SetFolderMembership(ctx, existing.ID, remaining); err != nil {
 					return err
 				}
+				changed = true
 			}
 		}
 		return nil
 	})
-	return processed, err
+	return processed, changed, err
 }
 
 // pruneStaleBaseline removes messages that were not returned by a completed
 // baseline. For Gmail's mailbox-wide stream the whole row is stale; for a
 // folder-scoped stream only that folder membership is dropped so a message
 // still present in another folder survives.
-func (s *Service) pruneStaleBaseline(ctx context.Context, mb *domain.Mailbox, st *indexState, folder folderState) error {
+func (s *Service) pruneStaleBaseline(ctx context.Context, mb *domain.Mailbox, st *indexState, folder folderState) (bool, error) {
 	if folder.BaselineStartedAt.IsZero() {
-		return nil
+		return false, nil
 	}
-	return s.opts.Store.InTx(ctx, func(tx domain.Store) error {
+	changed := false
+	err := s.opts.Store.InTx(ctx, func(tx domain.Store) error {
 		var beforeTime time.Time
 		beforeID := ""
 		for pages := 0; pages < 10000; pages++ {
@@ -956,6 +1161,7 @@ func (s *Service) pruneStaleBaseline(ctx context.Context, mb *domain.Mailbox, st
 					if err := tx.Messages().DeleteMessage(ctx, m.ID); err != nil {
 						return err
 					}
+					changed = true
 					continue
 				}
 				remaining := make([]string, 0, len(m.FolderIDs))
@@ -968,12 +1174,14 @@ func (s *Service) pruneStaleBaseline(ctx context.Context, mb *domain.Mailbox, st
 					if err := tx.Messages().DeleteMessage(ctx, m.ID); err != nil {
 						return err
 					}
+					changed = true
 					continue
 				}
 				if len(remaining) != len(m.FolderIDs) {
 					if err := tx.Messages().SetFolderMembership(ctx, m.ID, remaining); err != nil {
 						return err
 					}
+					changed = true
 				}
 			}
 			if len(rows) < 500 {
@@ -985,6 +1193,7 @@ func (s *Service) pruneStaleBaseline(ctx context.Context, mb *domain.Mailbox, st
 		}
 		return nil
 	})
+	return changed, err
 }
 
 func (s *Service) excludedFolderIDs(ctx context.Context, mailboxID string) map[string]bool {
@@ -1258,6 +1467,8 @@ func (s *Service) Start(ctx context.Context, mailboxID string, full bool) error 
 			if !f.BaselineDone && f.Status == "failed" {
 				f.Status = "pending"
 				f.LastError = ""
+				f.NextCheckAt = time.Time{}
+				f.RetryCount = 0
 				f.UpdatedAt = now
 			}
 			if f.BaselineDone && f.LastError != "" {
@@ -1323,6 +1534,7 @@ func (s *Service) Resume(ctx context.Context, mailboxID string) error {
 func (s *Service) OnMailboxRemoved(ctx context.Context, mailboxID string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.clearInboxHint(mailboxID)
 	_ = s.opts.Store.Meta().Delete(ctx, s.metaKey(mailboxID))
 }
 
@@ -1332,5 +1544,6 @@ func (s *Service) OnCacheCleared(ctx context.Context, mailboxID string) {
 	s.mu.Lock()
 	_ = s.opts.Store.Meta().Delete(ctx, s.metaKey(mailboxID))
 	s.mu.Unlock()
+	s.clearInboxHint(mailboxID)
 	s.wakeUp()
 }

@@ -611,3 +611,8 @@ func (p *Provider) ListFolders(ctx context.Context) ([]domain.Folder, error) {
 	}
 	return folders, nil
 }
+
+// FolderCounts returns the label list with authoritative total/unread counts.
+func (p *Provider) FolderCounts(ctx context.Context) ([]domain.Folder, error) {
+	return p.ListFolders(ctx)
+}

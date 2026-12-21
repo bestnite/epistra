@@ -492,6 +492,57 @@ func (r *messageRepo) UpdateFlags(ctx context.Context, id string, unread, flagge
 	return requireAffected(res, "update message flags")
 }
 
+func (r *messageRepo) ListMessageFlags(ctx context.Context, mailboxID, folderID string) ([]domain.MessageFlagRow, error) {
+	query := `SELECT m.id, m.provider_id, m.unread, m.flagged FROM messages m WHERE m.mailbox_id = ?`
+	args := []any{mailboxID}
+	if strings.TrimSpace(folderID) != "" {
+		folderIDs := []string{folderID}
+		rows, err := r.s.query(ctx, `SELECT id, provider_id FROM folders
+			WHERE mailbox_id = ? AND (id = ? OR provider_id = ?)`, mailboxID, folderID, folderID)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var id, providerID string
+			if err := rows.Scan(&id, &providerID); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			folderIDs = append(folderIDs, id, providerID)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		_ = rows.Close()
+		folderIDs = dedupeStrings(folderIDs)
+		query += ` AND m.id IN (SELECT mf.message_id FROM message_folders mf
+			WHERE mf.mailbox_id = ? AND mf.folder_id IN (` + placeholders(len(folderIDs)) + `))`
+		args = append(args, mailboxID)
+		for _, id := range folderIDs {
+			args = append(args, id)
+		}
+	}
+	query += ` ORDER BY m.id ASC`
+	rows, err := r.s.query(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]domain.MessageFlagRow, 0)
+	for rows.Next() {
+		var row domain.MessageFlagRow
+		var unread, flagged int64
+		if err := rows.Scan(&row.ID, &row.ProviderID, &unread, &flagged); err != nil {
+			return nil, err
+		}
+		row.Unread = intBool(unread)
+		row.Flagged = intBool(flagged)
+		out = append(out, row)
+	}
+	return out, rows.Err()
+}
+
 func (r *messageRepo) SetFolderMembership(ctx context.Context, id string, folderIDs []string) error {
 	return r.s.withTx(ctx, func(ts *Store) error {
 		var mailboxID string

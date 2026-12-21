@@ -268,7 +268,7 @@ func (p *Provider) CreateInboxSubscription(ctx context.Context, notificationURL,
 		return domain.PushSubscription{}, fmt.Errorf("%w: subscription callback and state are required", domain.ErrInvalid)
 	}
 	body, _ := json.Marshal(graphSubscriptionRequest{
-		ChangeType:               "created",
+		ChangeType:               "created,updated",
 		NotificationURL:          notificationURL,
 		LifecycleNotificationURL: lifecycleURL,
 		Resource:                 "/me/mailfolders('inbox')/messages",

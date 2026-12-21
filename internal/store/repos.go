@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"time"
 
 	"mail/internal/domain"
 )
@@ -264,6 +265,14 @@ func (r *folderRepo) ListFolders(ctx context.Context, mailboxID string) ([]domai
 func (r *folderRepo) GetFolder(ctx context.Context, mailboxID, providerID string) (*domain.Folder, error) {
 	return scanFolder(r.s.queryRow(ctx, `SELECT `+folderCols+` FROM folders
 		WHERE mailbox_id = ? AND provider_id = ?`, mailboxID, providerID))
+}
+
+func (r *folderRepo) UpdateFolderCounts(ctx context.Context, mailboxID, providerID string, total, unread int, countsKnown bool, updatedAt time.Time) error {
+	_, err := r.s.exec(ctx, `UPDATE folders
+		SET total_count = ?, unread_count = ?, counts_known = ?, updated_at = ?
+		WHERE mailbox_id = ? AND provider_id = ?`,
+		total, unread, boolInt(countsKnown), ms(updatedAt), mailboxID, providerID)
+	return err
 }
 
 func (r *folderRepo) DeleteFolders(ctx context.Context, mailboxID string) error {

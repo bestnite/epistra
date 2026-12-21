@@ -1,5 +1,5 @@
 // Package idlewatch holds a dedicated IMAP connection in IDLE on INBOX and
-// calls notify whenever the selected mailbox's message count changes.
+// calls notify whenever the selected mailbox's message count or flags change.
 package idlewatch
 
 import (
@@ -10,6 +10,7 @@ import (
 	"net"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -120,6 +121,28 @@ func WatchInbox(ctx context.Context, cfg Config, notify func()) error {
 
 	var armed atomic.Bool
 	var last atomic.Uint32
+	var flagPending sync.Mutex
+	flagScheduled := false
+	// notifyFlags coalesces bursts of unilateral FETCH responses into one hint.
+	// It runs from the library's Fetch handler goroutine and never blocks it.
+	notifyFlags := func() {
+		if notify == nil {
+			return
+		}
+		flagPending.Lock()
+		if flagScheduled {
+			flagPending.Unlock()
+			return
+		}
+		flagScheduled = true
+		flagPending.Unlock()
+		time.AfterFunc(200*time.Millisecond, func() {
+			flagPending.Lock()
+			flagScheduled = false
+			flagPending.Unlock()
+			notify()
+		})
+	}
 	options := &imapclient.Options{
 		TLSConfig: tlsCfg,
 		UnilateralDataHandler: &imapclient.UnilateralDataHandler{
@@ -131,6 +154,22 @@ func WatchInbox(ctx context.Context, cfg Config, notify func()) error {
 				prev := last.Swap(n)
 				if n != prev && notify != nil {
 					notify()
+				}
+			},
+			Fetch: func(msg *imapclient.FetchMessageData) {
+				if msg == nil {
+					return
+				}
+				// Installing a Fetch handler replaces the library's default
+				// discard behavior, so every item must be consumed.
+				flagsChanged := false
+				for item := msg.Next(); item != nil; item = msg.Next() {
+					if _, ok := item.(imapclient.FetchItemDataFlags); ok {
+						flagsChanged = true
+					}
+				}
+				if flagsChanged && armed.Load() {
+					notifyFlags()
 				}
 			},
 		},

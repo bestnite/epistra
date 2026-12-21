@@ -97,6 +97,17 @@ func (r fakeFolderRepo) ListFolders(ctx context.Context, mailboxID string) ([]do
 func (r fakeFolderRepo) GetFolder(ctx context.Context, mailboxID, providerID string) (*domain.Folder, error) {
 	return nil, domain.ErrNotFound
 }
+func (r fakeFolderRepo) UpdateFolderCounts(ctx context.Context, mailboxID, providerID string, total, unread int, countsKnown bool, updatedAt time.Time) error {
+	r.s.mu.Lock()
+	defer r.s.mu.Unlock()
+	for i := range r.s.folders[mailboxID] {
+		f := &r.s.folders[mailboxID][i]
+		if f.ProviderID == providerID {
+			f.TotalCount, f.UnreadCount, f.CountsKnown, f.UpdatedAt = total, unread, countsKnown, updatedAt
+		}
+	}
+	return nil
+}
 func (r fakeFolderRepo) DeleteFolders(ctx context.Context, mailboxID string) error { return nil }
 
 type fakeMessageRepo struct{ s *fakeStore }
@@ -130,6 +141,21 @@ func (r fakeMessageRepo) GetMessageByProviderID(ctx context.Context, mailboxID, 
 }
 func (r fakeMessageRepo) ListMessages(ctx context.Context, q domain.MessageQuery) ([]domain.MessageMeta, error) {
 	return nil, nil
+}
+func (r fakeMessageRepo) ListMessageFlags(ctx context.Context, mailboxID, folderID string) ([]domain.MessageFlagRow, error) {
+	r.s.mu.Lock()
+	defer r.s.mu.Unlock()
+	out := []domain.MessageFlagRow{}
+	for _, m := range r.s.messages {
+		if m.MailboxID != mailboxID {
+			continue
+		}
+		if folderID != "" && !containsString(m.FolderIDs, folderID) {
+			continue
+		}
+		out = append(out, domain.MessageFlagRow{ID: m.ID, ProviderID: m.ProviderID, Unread: m.Unread, Flagged: m.Flagged})
+	}
+	return out, nil
 }
 func (r fakeMessageRepo) ListThreads(ctx context.Context, q domain.MessageQuery) ([]domain.MessageThread, error) {
 	return nil, nil

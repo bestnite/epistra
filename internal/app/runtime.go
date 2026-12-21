@@ -380,6 +380,7 @@ func (r *Runtime) assembleCore(profile *bootstrap.Profile, st domain.Store, ciph
 			}
 			return err
 		},
+		HintInbox:     headerIndexSvc.HintInbox,
 		Events:        r.events,
 		PublicBaseURL: r.publicBaseURL,
 		Paused:        r.Paused,
