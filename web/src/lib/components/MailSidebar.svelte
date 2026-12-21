@@ -32,6 +32,7 @@
     mobile = false,
     collapsed = false,
     draftsSelected = false,
+    searchSelected = false,
     onclose,
     oncollapse,
     onunified,
@@ -65,6 +66,7 @@
     mobile?: boolean;
     collapsed?: boolean;
     draftsSelected?: boolean;
+    searchSelected?: boolean;
     onclose?: () => void;
     oncollapse?: () => void;
     onunified: () => void;
@@ -117,7 +119,7 @@
     }
   });
 
-  const unifiedSelected = $derived(!draftsSelected && !mailboxId && !folderId);
+  const unifiedSelected = $derived(!draftsSelected && !searchSelected && !mailboxId && !folderId);
   const unifiedUnread = $derived.by(() => {
     let total = 0;
     for (const m of mailboxes) {
@@ -165,7 +167,7 @@
   }
 
   function folderSelected(m: MailboxView, f: Folder): boolean {
-    if (draftsSelected) return false;
+    if (draftsSelected || searchSelected) return false;
     if (mailboxId !== m.id) return false;
     if (folderId) return folderId === f.id;
     return folderRole === 'inbox' && f.role === 'inbox';
@@ -334,7 +336,7 @@
           {@const unread = mailboxUnread(m)}
           <IconButton
             label={t('sidebar.selectMailbox', { name: mailboxName(m) })}
-            active={mailboxId === m.id}
+            active={!searchSelected && mailboxId === m.id}
             onclick={() => onmailbox(m)}
             oncontextmenu={(event: MouseEvent) => openMenuFromContext(m, event)}
             className="rail-btn"
@@ -457,7 +459,7 @@
         {@const showEmail = showMailboxEmail(m)}
         <section class="sidebar-mailbox">
           <div
-            class={cn('account-btn group mailbox-row', !draftsSelected && mailboxId === m.id && 'active')}
+            class={cn('account-btn group mailbox-row', !draftsSelected && !searchSelected && mailboxId === m.id && 'active')}
           >
             <button
               type="button"
@@ -466,7 +468,7 @@
               oncontextmenu={(event) => openMenuFromContext(m, event)}
               aria-label={t('sidebar.selectMailbox', { name })}
               title={showEmail ? `${name} · ${m.email}` : name}
-              aria-current={!draftsSelected && mailboxId === m.id && !folderId ? 'page' : undefined}
+              aria-current={!draftsSelected && !searchSelected && mailboxId === m.id && !folderId ? 'page' : undefined}
             >
               <span class="account-text">
                 <span class="account-name" title={name}>{name}</span>

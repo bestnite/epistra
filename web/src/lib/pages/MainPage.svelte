@@ -31,6 +31,7 @@
   import PaneSplitter from '$lib/components/PaneSplitter.svelte';
   import ComposeMailboxPicker from '$lib/components/ComposeMailboxPicker.svelte';
   import DraftsWorkspace from '$lib/pages/DraftsWorkspace.svelte';
+  import SearchWorkspace from '$lib/pages/SearchWorkspace.svelte';
   import { senderSearchHref, subjectSearchHref } from '$lib/mail-search';
   import {
     SIDEBAR_WIDTH_KEY, LIST_WIDTH_KEY,
@@ -150,6 +151,7 @@
   const selectedId = $derived(router.route.query.get('message') || null);
   const notice = $derived(router.route.query.get('notice') || '');
   const draftsMode = $derived(router.route.path === '/drafts');
+  const searchMode = $derived(router.route.path === '/search');
   const selectedDraftId = $derived(router.route.query.get('draft') || null);
   const activeReaderId = $derived(draftsMode ? selectedDraftId : selectedId);
 
@@ -214,7 +216,7 @@
       : '';
     return custom || selectedMailbox.email;
   });
-  const pageTitle = $derived(draftsMode ? t('drafts.title') : listTitle);
+  const pageTitle = $derived(searchMode ? t('search.title') : draftsMode ? t('drafts.title') : listTitle);
   const showReader = $derived(!singlePane || Boolean(activeReaderId));
   const showList = $derived(!singlePane || !activeReaderId);
   const sidebarDocked = $derived(!singlePane && !sidebarDrawer);
@@ -411,7 +413,7 @@
       if (active && active.closest('[data-reader-pane]')) return;
       const key = e.key;
       if (key === 'j' || key === 'k' || key === 'ArrowDown' || key === 'ArrowUp') {
-        if (draftsMode) return;
+        if (draftsMode || searchMode) return;
         if (!messages.length || !showList) return;
         e.preventDefault();
         const rows = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-message-row]'));
@@ -425,7 +427,13 @@
         openCompose();
       } else if (key === '/') {
         e.preventDefault();
-        router.navigate('/search');
+        const input = document.querySelector<HTMLInputElement>('[data-mail-search-input]');
+        if (input) {
+          input.focus();
+          input.select();
+          return;
+        }
+        if (!searchMode) router.navigate('/search');
       }
     };
     window.addEventListener('keydown', onKey);
@@ -582,13 +590,13 @@
   }
 
   function handleCacheChange(key: string, reason: string) {
-    if (draftsMode || key !== currentKey || reason === 'reset' || reason === 'purge') return;
+    if (draftsMode || searchMode || key !== currentKey || reason === 'reset' || reason === 'purge') return;
     const snap = inboxCache.snapshot(key);
     if (snap) applySnapshot(snap);
   }
 
   function handleResourceEvent(ev: ResourceEvent) {
-    if (draftsMode) {
+    if (draftsMode || searchMode) {
       if (ev.kind === 'mailboxes' || ev.kind === 'mail' || ev.kind === 'resume' || ev.kind === 'purge') {
         if (!document.hidden) refreshMailboxes();
       }
@@ -634,7 +642,7 @@
   // Context switches load the cached list synchronously, then revalidate it
   // only when it is stale or dirty.
   $effect(() => {
-    if (draftsMode) {
+    if (draftsMode || searchMode) {
       lastContextKey = '';
       return;
     }
@@ -659,7 +667,7 @@
   // Browser back / in-app back from reader restores list scroll.
   $effect(() => {
     const id = selectedId;
-    if (draftsMode) {
+    if (draftsMode || searchMode) {
       prevSelected = id;
       return;
     }
@@ -1213,6 +1221,7 @@
       {timeZone}
       {draftCount}
       draftsSelected={draftsMode}
+      searchSelected={searchMode}
       collapsed={sidebarCollapsed}
       onunified={selectUnified}
       ondrafts={() => { mobileSidebarOpen = false; router.navigate('/drafts'); }}
@@ -1261,6 +1270,7 @@
           {timeZone}
           {draftCount}
           draftsSelected={draftsMode}
+          searchSelected={searchMode}
           mobile
           onclose={() => { mobileSidebarOpen = false; }}
           onunified={selectUnified}
@@ -1299,7 +1309,24 @@
     />
   {/if}
 
-  {#if !draftsMode && showList}
+  {#if searchMode}
+    <SearchWorkspace
+      {singlePane}
+      {dateFormat}
+      {relativeDates}
+      {timeZone}
+      {pageSize}
+      listWidth={effectiveListWidth}
+      {maxListWidth}
+      showmenu={sidebarDrawer || singlePane}
+      onmenu={() => { mobileSidebarOpen = true; }}
+      oncompose={openCompose}
+      onresize={setListWidth}
+      onreset={resetListWidth}
+    />
+  {/if}
+
+  {#if !draftsMode && !searchMode && showList}
     <section class="list-pane" aria-label={listTitle}>
       <header class="pane-head list-head">
         {#if sidebarDrawer || singlePane}
@@ -1328,7 +1355,7 @@
       <div class="list-tools">
         <form class="search-box" role="search" onsubmit={(e) => { e.preventDefault(); submitQuickSearch(); }}>
           <Search aria-hidden="true" />
-          <input type="search" bind:value={quickSearch} placeholder={t('sidebar.search')} aria-label={t('sidebar.search')} />
+          <input type="search" bind:value={quickSearch} data-mail-search-input placeholder={t('sidebar.search')} aria-label={t('sidebar.search')} />
           <IconButton label={t('search.advanced.open')} size="sm" className="search-box-action" onclick={openAdvancedSearch}>
             <SlidersHorizontal class="size-4" aria-hidden="true" />
           </IconButton>
@@ -1611,7 +1638,7 @@
     </section>
   {/if}
 
-  {#if !draftsMode && showList && showReader && !singlePane}
+  {#if !draftsMode && !searchMode && showList && showReader && !singlePane}
     <PaneSplitter
       value={effectiveListWidth}
       min={LIST_MIN}
@@ -1622,7 +1649,7 @@
     />
   {/if}
 
-  {#if !draftsMode && showReader}
+  {#if !draftsMode && !searchMode && showReader}
     <section
       class="reader-pane"
       data-reader-pane

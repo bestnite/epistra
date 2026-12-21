@@ -1147,7 +1147,7 @@ export const zhCN = {
   'search.advancedFilters': '高级筛选',
   'search.filterSummary': '已应用筛选',
   'search.resultsTitle': '搜索结果',
-  'search.noQuery': '使用高级搜索设置关键词与条件。',
+  'search.noQuery': '在搜索框输入关键词，或打开高级搜索设置条件。',
   'search.providersNote': '本地搜索覆盖已索引的邮件头；打开未缓存正文时按需获取。',
   'search.providerBodyUnsupported': '正文搜索',
   'search.providerFilter.from': '发件人',

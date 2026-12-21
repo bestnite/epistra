@@ -14,7 +14,6 @@
   import UnavailablePage from '$lib/pages/UnavailablePage.svelte';
   import NotFoundPage from '$lib/pages/NotFoundPage.svelte';
   import MainPage from '$lib/pages/MainPage.svelte';
-  import SearchPage from '$lib/pages/SearchPage.svelte';
   import ComposePage from '$lib/pages/ComposePage.svelte';
   import SettingsPage from '$lib/pages/SettingsPage.svelte';
   import StatusDock from '$lib/components/StatusDock.svelte';
@@ -132,10 +131,8 @@
     {#key app.session.sessionId}
       <div class="flex h-dvh w-full flex-col overflow-hidden bg-background text-foreground">
         <div class="min-h-0 flex-1 overflow-hidden">
-          {#if isMain || isDrafts}
+          {#if isMain || isDrafts || isSearch}
             <MainPage />
-          {:else if isSearch}
-            <SearchPage />
           {:else if isCompose}
             <ComposePage />
           {:else if isSettings}
