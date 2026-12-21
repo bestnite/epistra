@@ -4,7 +4,7 @@
   import { ApiError, api, type MailboxView, type SettingsResponse } from '$lib/api';
   import { t, localizeError, localizeApiErrorWithCode, settingLabel } from '$lib/i18n/index.svelte';
   import { app } from '$lib/state.svelte';
-  import { cn, formatBytes } from '$lib/utils';
+  import { cn, formatBytes, jsonEqual } from '$lib/utils';
   import RegistryFields from '$lib/components/settings/RegistryFields.svelte';
   import RichEditor from '$lib/components/RichEditor.svelte';
   import Button from '$lib/components/ui/Button.svelte';
@@ -66,7 +66,12 @@
     };
   });
   const sigKey = $derived(`${mailboxId || 'global'}|${JSON.stringify(effectiveSig)}`);
-  const hasOverride = $derived(Boolean(mailboxId) ? signatureItem?.mailbox !== undefined && signatureItem?.mailbox !== null : signatureItem?.global !== undefined && signatureItem?.global !== null);
+  const hasOverride = $derived.by(() => {
+    if (mailboxId) return signatureItem?.mailbox !== undefined && signatureItem?.mailbox !== null;
+    if (signatureItem?.global === undefined || signatureItem?.global === null) return false;
+    const defValue = signatureItem.default !== undefined ? signatureItem.default : { html: '', text: '', inlineUploadIds: [] };
+    return !jsonEqual(signatureItem.global, defValue);
+  });
   const sigScopeLabel = $derived(mailboxId ? t('settings.privacy.exceptionsMailboxScope', { mailbox: mailboxes.find((m) => m.id === mailboxId)?.name || mailboxId }) : t('settings.globalScope'));
   const signatureHelp = $derived([
     t('settings.composition.signatureHint', { scope: sigScopeLabel }),
@@ -251,7 +256,7 @@
     try {
       const resp = await api.settings.deleteOverride(mailboxId ? 'mailbox' : 'global', mailboxId || 'global', 'compose.signature');
       onSaved(resp);
-      app.toast({ title: t('common.done'), variant: 'success', duration: 1600 });
+      app.toast({ title: t(mailboxId ? 'settings.resetDone' : 'settings.resetDefaultDone'), variant: 'success', duration: 1600 });
     } catch (err) {
       sigError = localizeError(err);
     } finally {
@@ -285,9 +290,9 @@
         <Badge variant={mailboxId ? 'primary' : 'secondary'}>{sigScopeLabel}</Badge>
         {#if hasOverride}
           <Badge variant="outline">{t('settings.overridden')}</Badge>
-          <Button variant="ghost" size="sm" loading={resetting} disabled={savingSig} onclick={resetSignature}><RotateCcw class="size-3.5" aria-hidden="true" /> {t('settings.resetOverride')}</Button>
+          <Button variant="ghost" size="sm" loading={resetting} disabled={savingSig} onclick={resetSignature}><RotateCcw class="size-3.5" aria-hidden="true" /> {mailboxId ? t('settings.resetOverride') : t('settings.resetDefault')}</Button>
         {:else}
-          <Badge variant="outline">{t('settings.inherited')}</Badge>
+          <Badge variant="outline">{t(mailboxId ? 'settings.inherited' : 'settings.sourceDefault')}</Badge>
         {/if}
       </div>
     </div>

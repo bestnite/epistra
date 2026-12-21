@@ -2,7 +2,7 @@
   import { ApiError, api, type Destination, type SettingsResponse, type StatusResponse } from '$lib/api';
   import { t, localizeError, localizeApiErrorWithCode, hasKey } from '$lib/i18n/index.svelte';
   import { app } from '$lib/state.svelte';
-  import { cn } from '$lib/utils';
+  import { cn, jsonEqual } from '$lib/utils';
   import RegistryFields from '$lib/components/settings/RegistryFields.svelte';
   import Button from '$lib/components/ui/Button.svelte';
   import IconButton from '$lib/components/ui/IconButton.svelte';
@@ -101,12 +101,18 @@
   let lastFallbackKey = '';
 
   const fallbackItem = $derived(response.snapshot?.items?.['notifications.fallbackDestinationIds'] || null);
+  const fallbackDef = $derived(response.definitions.find((d) => d.key === 'notifications.fallbackDestinationIds'));
   const fallbackEffective = $derived.by<string[]>(() => {
     const v = fallbackItem?.value;
     return Array.isArray(v) ? v.map((x) => String(x)) : [];
   });
   const fallbackKey = $derived(`${mailboxId || 'global'}|${JSON.stringify([...fallbackEffective].sort())}`);
-  const fallbackHasOverride = $derived(Boolean(mailboxId) ? fallbackItem?.mailbox !== undefined && fallbackItem?.mailbox !== null : fallbackItem?.global !== undefined && fallbackItem?.global !== null);
+  const fallbackHasOverride = $derived.by(() => {
+    if (mailboxId) return fallbackItem?.mailbox !== undefined && fallbackItem?.mailbox !== null;
+    if (fallbackItem?.global === undefined || fallbackItem?.global === null) return false;
+    const defValue = fallbackItem.default !== undefined ? fallbackItem.default : fallbackDef?.default;
+    return !jsonEqual(fallbackItem.global, defValue);
+  });
   const fallbackBaselineSorted = $derived([...fallbackSelection].sort().join(','));
   const fallbackEffectiveSorted = $derived([...fallbackEffective].sort().join(','));
 
@@ -453,7 +459,7 @@
       const resp = await api.settings.deleteOverride(mailboxId ? 'mailbox' : 'global', mailboxId || 'global', 'notifications.fallbackDestinationIds');
       lastFallbackKey = '';
       onSaved(resp);
-      app.toast({ title: t('common.done'), variant: 'success', duration: 1600 });
+      app.toast({ title: t(mailboxId ? 'settings.resetDone' : 'settings.resetDefaultDone'), variant: 'success', duration: 1600 });
     } catch (err) {
       fallbackError = localizeError(err);
     } finally {
@@ -652,7 +658,7 @@
       {/if}
       <div class="mt-3 flex flex-wrap justify-end gap-2">
         {#if fallbackHasOverride}
-          <Button variant="ghost" size="sm" disabled={fallbackSaving} onclick={resetFallback}>{t('settings.resetOverride')}</Button>
+          <Button variant="ghost" size="sm" disabled={fallbackSaving} onclick={resetFallback}>{mailboxId ? t('settings.resetOverride') : t('settings.resetDefault')}</Button>
         {/if}
         <Button variant="outline" size="sm" loading={fallbackSaving} disabled={fallbackBaselineSorted === fallbackEffectiveSorted} onclick={saveFallback}>{t('common.save')}</Button>
       </div>

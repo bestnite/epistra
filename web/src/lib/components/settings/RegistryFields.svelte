@@ -1,11 +1,11 @@
 <script lang="ts">
-  import { ApiError, api, type SettingDefinition, type SettingsResponse } from '$lib/api';
+  import { ApiError, api, type ResolvedSetting, type SettingDefinition, type SettingsResponse } from '$lib/api';
   import {
     t, localizeApiErrorWithCode, localizeError, hasKey, settingLabel, settingDescription, enumLabel,
     settingUnit
   } from '$lib/i18n/index.svelte';
   import { app } from '$lib/state.svelte';
-  import { cn, formatMailboxLabel } from '$lib/utils';
+  import { cn, formatMailboxLabel, jsonEqual } from '$lib/utils';
   import Button from '$lib/components/ui/Button.svelte';
   import Input from '$lib/components/ui/Input.svelte';
   import Select from '$lib/components/ui/Select.svelte';
@@ -47,6 +47,16 @@
 
   const isMailboxScope = $derived(Boolean(mailboxId));
 
+  function mailboxOverridden(item: ResolvedSetting | undefined): boolean {
+    return item?.mailbox !== undefined && item?.mailbox !== null;
+  }
+
+  function globalResettable(def: SettingDefinition, item: ResolvedSetting | undefined): boolean {
+    if (item?.global === undefined || item?.global === null) return false;
+    const defValue = item.default !== undefined ? item.default : def.default;
+    return !jsonEqual(item.global, defValue);
+  }
+
   const defs = $derived.by(() => {
     const byKey = new Map(response.definitions.map((d) => [d.key, d]));
     return keys.map((k) => byKey.get(k)).filter((d): d is SettingDefinition => Boolean(d));
@@ -55,8 +65,11 @@
   const hasAdvanced = $derived(defs.some((d) => d.advanced));
   const anyOverrides = $derived(defs.some((d) => {
     const item = response.snapshot?.items?.[d.key];
-    return isMailboxScope ? item?.mailbox !== undefined && item?.mailbox !== null : item?.global !== undefined && item?.global !== null;
+    return isMailboxScope ? mailboxOverridden(item) : globalResettable(d, item);
   }));
+  const resetAllLabel = $derived(isMailboxScope ? t('settings.resetAll') : t('settings.resetDefaultAll'));
+  const resetConfirmTitle = $derived(isMailboxScope ? t('settings.resetConfirmTitle') : t('settings.resetDefaultConfirmTitle'));
+  const resetConfirmBody = $derived(isMailboxScope ? t('settings.resetConfirmBody') : t('settings.resetDefaultConfirmBody'));
   const pendingCount = $derived(Object.keys(edits).filter((k) => changed(k)).length);
   const localTimeZone = browserTimeZone();
   const baseTimeZones = timeZoneNames();
@@ -234,7 +247,7 @@
       const resp = await api.settings.deleteOverride(isMailboxScope ? 'mailbox' : 'global', isMailboxScope ? mailboxId : 'global', key);
       clearEdit(key);
       onSaved(resp);
-      app.toast({ title: t('common.done'), variant: 'success', duration: 1600 });
+      app.toast({ title: t(isMailboxScope ? 'settings.resetDone' : 'settings.resetDefaultDone'), variant: 'success', duration: 1600 });
     } catch (err) {
       saveError = localizeError(err);
     } finally {
@@ -249,7 +262,7 @@
     try {
       const keysToReset = defs.filter((d) => {
         const item = response.snapshot?.items?.[d.key];
-        return isMailboxScope ? item?.mailbox !== undefined && item?.mailbox !== null : item?.global !== undefined && item?.global !== null;
+        return isMailboxScope ? mailboxOverridden(item) : globalResettable(d, item);
       }).map((d) => d.key);
       const resp = await api.settings.reset({ scope: isMailboxScope ? 'mailbox' : 'global', ownerId: isMailboxScope ? mailboxId : 'global', keys: keysToReset });
       edits = {};
@@ -257,7 +270,7 @@
       serverFieldErrors = {};
       resetAllOpen = false;
       onSaved(resp);
-      app.toast({ title: t('settings.resetDone'), variant: 'success' });
+      app.toast({ title: t(isMailboxScope ? 'settings.resetDone' : 'settings.resetDefaultDone'), variant: 'success' });
     } catch (err) {
       resetAllOpen = false;
       saveError = localizeError(err);
@@ -286,7 +299,7 @@
       {@const item = itemFor(def.key)}
       {@const ro = readOnlyDefinition(def)}
       {@const value = displayValue(def.key)}
-      {@const overridden = isMailboxScope ? item?.mailbox !== undefined && item?.mailbox !== null : item?.global !== undefined && item?.global !== null}
+      {@const overridden = isMailboxScope ? mailboxOverridden(item) : globalResettable(def, item)}
       {@const error = clientErrors[def.key] || serverFieldErrors[def.key] || ''}
       <div class="setting-row" id={`setting-${def.key}`} data-setting-key={def.key}>
         <div class="setting-copy">
@@ -305,7 +318,7 @@
                 class="text-xs text-muted-foreground underline underline-offset-2 hover:text-foreground disabled:opacity-50"
                 disabled={resetting}
                 onclick={() => resetOne(def.key)}
-              >{t('settings.resetOverride')}</button>
+              >{isMailboxScope ? t('settings.resetOverride') : t('settings.resetDefault')}</button>
             {/if}
           </div>
           {#if error}<p class="field-error mt-1" role="alert">{error}</p>{/if}
@@ -388,7 +401,7 @@
       <span class="unsaved-note">{t('settings.unsavedNotice', { count: pendingCount })}</span>
     {/if}
     {#if anyOverrides}
-      <Button variant="ghost" size="sm" onclick={() => { resetAllOpen = true; }}>{t('settings.resetAll')}</Button>
+      <Button variant="ghost" size="sm" onclick={() => { resetAllOpen = true; }}>{resetAllLabel}</Button>
     {/if}
     {#if pendingCount > 0}
       <Button variant="ghost" size="sm" disabled={saving} onclick={() => { edits = {}; clientErrors = {}; serverFieldErrors = {}; saveError = ''; }}>{t('settings.discardChanges')}</Button>
@@ -402,9 +415,9 @@
 
 <AlertDialog
   bind:open={resetAllOpen}
-  title={t('settings.resetConfirmTitle')}
-  description={t('settings.resetConfirmBody')}
-  confirmLabel={t('settings.resetAll')}
+  title={resetConfirmTitle}
+  description={resetConfirmBody}
+  confirmLabel={resetAllLabel}
   pending={resettingAll}
   destructive
   onConfirm={resetAllOverrides}
