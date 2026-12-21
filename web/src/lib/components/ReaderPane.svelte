@@ -83,6 +83,9 @@
     timeZone: ''
   };
 
+  const propsUid = $props.id();
+  const remoteNoticeRegionId = `${propsUid}-remote-notice`;
+
   let detail = $state<MessageDetail | null>(null);
   let loading = $state(false);
   let loadError = $state('');
@@ -90,6 +93,7 @@
   let contentMode = $state<Mode>('html');
   let actionBusy = $state('');
   let draftBusy = $state('');
+  let remoteNoticeOpen = $state(false);
   let seq = 0;
   let activeId: string | null = null;
   let markTimer: ReturnType<typeof setTimeout> | null = null;
@@ -416,6 +420,7 @@
     loadError = '';
     loading = true;
     contentMode = 'html';
+    remoteNoticeOpen = false;
     hoveredLink = null;
     headersOpen = false;
     moveOpen = false;
@@ -1828,13 +1833,25 @@ hr{border:0;border-top:1px solid ${border};margin:1em 0;}
             </div>
           </Banner>
         {:else if remoteHasBlocked && contentMode === 'html'}
-          <div class="rounded-lg border border-border bg-muted/45 p-2.5" role="status" aria-label={t('remote.blockedTitle')}>
+          <div class="rounded-lg border border-border bg-muted/45" role="status" aria-label={t('remote.blockedTitle')}>
+            <button
+              type="button"
+              class="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left hover:bg-accent/50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+              aria-expanded={remoteNoticeOpen}
+              aria-controls={remoteNoticeRegionId}
+              onclick={() => (remoteNoticeOpen = !remoteNoticeOpen)}
+            >
+              <ImageOff class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+              <span class="min-w-0 flex-1 text-xs font-semibold">
+                {t('remote.blockedTitle')} <span class="font-normal text-muted-foreground">· {t('remote.blockedSites', { sites: remoteBlockedSites.length, resources: remoteBlockedSites.reduce((n, s) => n + s.count, 0) })}</span>
+              </span>
+              <ChevronDown class={cn('size-4 shrink-0 text-muted-foreground transition-transform', !remoteNoticeOpen && '-rotate-90')} aria-hidden="true" />
+            </button>
+            <div id={remoteNoticeRegionId} class="border-t border-border p-2.5" hidden={!remoteNoticeOpen}>
             <div class="flex flex-col gap-2 sm:flex-row sm:items-start">
               <div class="flex min-w-0 flex-1 items-start gap-2">
-                <ImageOff class="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
                 <div class="min-w-0 flex-1">
-                  <p class="text-xs font-semibold">{t('remote.blockedTitle')} <span class="font-normal text-muted-foreground">· {t('remote.blockedSites', { sites: remoteBlockedSites.length, resources: remoteBlockedSites.reduce((n, s) => n + s.count, 0) })}</span></p>
-                  <p class="mt-0.5 text-xs leading-relaxed text-muted-foreground">{t('remote.noticeWarning')}</p>
+                  <p class="text-xs leading-relaxed text-muted-foreground">{t('remote.noticeWarning')}</p>
                 </div>
               </div>
               <div class="flex flex-wrap items-center gap-1.5">
@@ -1889,6 +1906,7 @@ hr{border:0;border-top:1px solid ${border};margin:1em 0;}
                 {/each}
               </ul>
             {/if}
+            </div>
           </div>
         {/if}
 
