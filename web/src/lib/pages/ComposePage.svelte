@@ -9,7 +9,7 @@
   import { app } from '$lib/state.svelte';
   import { resources } from '$lib/resources.svelte';
   import { router, type RouteState } from '$lib/router.svelte';
-  import { cn, formatBytes, formatMailboxLabel, formatSenderLine, isEmail, uuid } from '$lib/utils';
+  import { cn, formatBytes, formatMailboxLabel, formatSenderLine, isEmail, safeNext, uuid } from '$lib/utils';
   import RichEditor from '$lib/components/RichEditor.svelte';
   import EmailChips from '$lib/components/EmailChips.svelte';
   import Button from '$lib/components/ui/Button.svelte';
@@ -1696,13 +1696,20 @@
   }
 
   // ---------------- Navigation / discard ----------------
+  function draftsReturnHref(): string {
+    const candidate = safeNext(router.route.query.get('returnTo'), '');
+    if (candidate === '/drafts' || candidate.startsWith('/drafts?')) return candidate;
+    return '';
+  }
+
   function returnsToDrafts(): boolean {
-    return router.route.query.get('returnTo') === '/drafts';
+    return Boolean(draftsReturnHref());
   }
 
   function composeHref(id: string): string {
     const qs = new URLSearchParams({ id });
-    if (returnsToDrafts()) qs.set('returnTo', '/drafts');
+    const back = draftsReturnHref();
+    if (back) qs.set('returnTo', back);
     return `/compose?${qs.toString()}`;
   }
 
@@ -1714,8 +1721,9 @@
     pendingPopHref = '';
     leaveOpen = false;
     clearAutosave();
-    if (returnsToDrafts()) {
-      router.navigate('/drafts');
+    const draftsBack = draftsReturnHref();
+    if (draftsBack) {
+      router.navigate(draftsBack);
       return;
     }
     const mainHref = router.mainHref();

@@ -16,7 +16,6 @@
   import MainPage from '$lib/pages/MainPage.svelte';
   import SearchPage from '$lib/pages/SearchPage.svelte';
   import ComposePage from '$lib/pages/ComposePage.svelte';
-  import DraftsPage from '$lib/pages/DraftsPage.svelte';
   import SettingsPage from '$lib/pages/SettingsPage.svelte';
   import StatusDock from '$lib/components/StatusDock.svelte';
 
@@ -133,14 +132,12 @@
     {#key app.session.sessionId}
       <div class="flex h-dvh w-full flex-col overflow-hidden bg-background text-foreground">
         <div class="min-h-0 flex-1 overflow-hidden">
-          {#if isMain}
+          {#if isMain || isDrafts}
             <MainPage />
           {:else if isSearch}
             <SearchPage />
           {:else if isCompose}
             <ComposePage />
-          {:else if isDrafts}
-            <DraftsPage />
           {:else if isSettings}
             <SettingsPage />
           {:else if isNotFound}

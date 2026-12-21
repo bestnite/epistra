@@ -30,6 +30,7 @@
   import ReaderPane from '$lib/components/ReaderPane.svelte';
   import PaneSplitter from '$lib/components/PaneSplitter.svelte';
   import ComposeMailboxPicker from '$lib/components/ComposeMailboxPicker.svelte';
+  import DraftsWorkspace from '$lib/pages/DraftsWorkspace.svelte';
   import { senderSearchHref, subjectSearchHref } from '$lib/mail-search';
   import {
     SIDEBAR_WIDTH_KEY, LIST_WIDTH_KEY,
@@ -148,6 +149,9 @@
   const filter = $derived<Filter>(rawFilter === 'unread' || rawFilter === 'flagged' ? rawFilter : 'all');
   const selectedId = $derived(router.route.query.get('message') || null);
   const notice = $derived(router.route.query.get('notice') || '');
+  const draftsMode = $derived(router.route.path === '/drafts');
+  const selectedDraftId = $derived(router.route.query.get('draft') || null);
+  const activeReaderId = $derived(draftsMode ? selectedDraftId : selectedId);
 
   const unified = $derived(!mailboxId && !folderId);
   const singlePane = $derived(isNarrow || layout === 'single');
@@ -210,8 +214,9 @@
       : '';
     return custom || selectedMailbox.email;
   });
-  const showReader = $derived(!singlePane || Boolean(selectedId));
-  const showList = $derived(!singlePane || !selectedId);
+  const pageTitle = $derived(draftsMode ? t('drafts.title') : listTitle);
+  const showReader = $derived(!singlePane || Boolean(activeReaderId));
+  const showList = $derived(!singlePane || !activeReaderId);
   const sidebarDocked = $derived(!singlePane && !sidebarDrawer);
   const viewportW = $derived(viewportWidth || 1280);
   const sidebarMaxWidth = $derived.by(() => {
@@ -406,6 +411,7 @@
       if (active && active.closest('[data-reader-pane]')) return;
       const key = e.key;
       if (key === 'j' || key === 'k' || key === 'ArrowDown' || key === 'ArrowUp') {
+        if (draftsMode) return;
         if (!messages.length || !showList) return;
         e.preventDefault();
         const rows = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-message-row]'));
@@ -576,12 +582,20 @@
   }
 
   function handleCacheChange(key: string, reason: string) {
-    if (key !== currentKey || reason === 'reset' || reason === 'purge') return;
+    if (draftsMode || key !== currentKey || reason === 'reset' || reason === 'purge') return;
     const snap = inboxCache.snapshot(key);
     if (snap) applySnapshot(snap);
   }
 
   function handleResourceEvent(ev: ResourceEvent) {
+    if (draftsMode) {
+      if (ev.kind === 'mailboxes' || ev.kind === 'mail' || ev.kind === 'resume' || ev.kind === 'purge') {
+        if (!document.hidden) refreshMailboxes();
+      }
+      if (ev.kind === 'resume' && !document.hidden) void loadGlobalSettings();
+      else if (ev.kind === 'settings' && !document.hidden && !ev.mailboxId && ev.op !== 'privacy') void loadGlobalSettings();
+      return;
+    }
     switch (ev.kind) {
       case 'reset':
         clearVisibleList();
@@ -620,6 +634,10 @@
   // Context switches load the cached list synchronously, then revalidate it
   // only when it is stale or dirty.
   $effect(() => {
+    if (draftsMode) {
+      lastContextKey = '';
+      return;
+    }
     const key = contextKey;
     if (key === lastContextKey) return;
     lastContextKey = key;
@@ -641,6 +659,10 @@
   // Browser back / in-app back from reader restores list scroll.
   $effect(() => {
     const id = selectedId;
+    if (draftsMode) {
+      prevSelected = id;
+      return;
+    }
     if (prevSelected && !id) {
       const pos = inboxCache.getScroll(contextKey);
       restorePending = pos;
@@ -759,6 +781,26 @@
 
   function openCompose() {
     mobileSidebarOpen = false;
+    if (draftsMode) {
+      const returnTo = router.route.query.get('draftQ') || router.route.query.get('draftMailbox')
+        ? buildDraftsReturnHref()
+        : '/drafts';
+      const draftMailbox = router.route.query.get('draftMailbox') || '';
+      if (draftMailbox) {
+        router.navigate(`/compose?mailboxId=${encodeURIComponent(draftMailbox)}&returnTo=${encodeURIComponent(returnTo)}`);
+        return;
+      }
+      if (mailboxes.length === 0) {
+        router.navigate(`/compose?returnTo=${encodeURIComponent(returnTo)}`);
+        return;
+      }
+      if (mailboxes.length === 1) {
+        router.navigate(`/compose?mailboxId=${encodeURIComponent(mailboxes[0].id)}&returnTo=${encodeURIComponent(returnTo)}`);
+        return;
+      }
+      composePickerOpen = true;
+      return;
+    }
     if (mailboxId) {
       router.navigate(`/compose?mailboxId=${encodeURIComponent(mailboxId)}`);
       return;
@@ -776,7 +818,19 @@
 
   function pickComposeMailbox(id: string) {
     composePickerOpen = false;
-    router.navigate(`/compose?mailboxId=${encodeURIComponent(id)}`);
+    const qs = new URLSearchParams({ mailboxId: id });
+    if (draftsMode) qs.set('returnTo', buildDraftsReturnHref());
+    router.navigate(`/compose?${qs.toString()}`);
+  }
+
+  function buildDraftsReturnHref(): string {
+    const qs = new URLSearchParams();
+    const q = router.route.query.get('draftQ') || '';
+    const mailbox = router.route.query.get('draftMailbox') || '';
+    if (q) qs.set('draftQ', q);
+    if (mailbox) qs.set('draftMailbox', mailbox);
+    const value = qs.toString();
+    return value ? `/drafts?${value}` : '/drafts';
   }
 
   function setSidebarWidth(next: number) {
@@ -1136,12 +1190,12 @@
   }
 </script>
 
-<svelte:head><title>{listTitle} · {t('common.appName')}</title></svelte:head>
+<svelte:head><title>{pageTitle} · {t('common.appName')}</title></svelte:head>
 
 <div class={cn(
   'mail-shell',
   singlePane && 'single-pane',
-  singlePane && selectedId && 'show-reader',
+  singlePane && activeReaderId && 'show-reader',
   mobileSidebarOpen && 'sidebar-open'
 )} style={`--sidebar-w:${effectiveSidebarWidth}px;--list-w:${effectiveListWidth}px`}>
   {#if sidebarDocked}
@@ -1158,9 +1212,10 @@
       {dateFormat}
       {timeZone}
       {draftCount}
+      draftsSelected={draftsMode}
       collapsed={sidebarCollapsed}
       onunified={selectUnified}
-      ondrafts={() => router.navigate('/drafts')}
+      ondrafts={() => { mobileSidebarOpen = false; router.navigate('/drafts'); }}
       onmailbox={selectMailbox}
       onfolder={selectFolder}
       oncompose={openCompose}
@@ -1204,6 +1259,7 @@
           {dateFormat}
           {timeZone}
           {draftCount}
+          draftsSelected={draftsMode}
           mobile
           onclose={() => { mobileSidebarOpen = false; }}
           onunified={selectUnified}
@@ -1225,7 +1281,23 @@
     </div>
   {/if}
 
-  {#if showList}
+  {#if draftsMode}
+    <DraftsWorkspace
+      {mailboxes}
+      {singlePane}
+      {dateFormat}
+      {relativeDates}
+      {timeZone}
+      listWidth={effectiveListWidth}
+      {maxListWidth}
+      showmenu={sidebarDrawer || singlePane}
+      onmenu={() => { mobileSidebarOpen = true; }}
+      onresize={setListWidth}
+      onreset={resetListWidth}
+    />
+  {/if}
+
+  {#if !draftsMode && showList}
     <section class="list-pane" aria-label={listTitle}>
       <header class="pane-head list-head">
         {#if sidebarDrawer || singlePane}
@@ -1537,7 +1609,7 @@
     </section>
   {/if}
 
-  {#if showList && showReader && !singlePane}
+  {#if !draftsMode && showList && showReader && !singlePane}
     <PaneSplitter
       value={effectiveListWidth}
       min={LIST_MIN}
@@ -1548,7 +1620,7 @@
     />
   {/if}
 
-  {#if showReader}
+  {#if !draftsMode && showReader}
     <section
       class="reader-pane"
       data-reader-pane

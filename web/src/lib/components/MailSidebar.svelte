@@ -29,6 +29,7 @@
     onretry,
     mobile = false,
     collapsed = false,
+    draftsSelected = false,
     onclose,
     oncollapse,
     onunified,
@@ -60,6 +61,7 @@
     onretry: () => void;
     mobile?: boolean;
     collapsed?: boolean;
+    draftsSelected?: boolean;
     onclose?: () => void;
     oncollapse?: () => void;
     onunified: () => void;
@@ -123,7 +125,7 @@
     }
   });
 
-  const unifiedSelected = $derived(!mailboxId && !folderId);
+  const unifiedSelected = $derived(!draftsSelected && !mailboxId && !folderId);
   const unifiedUnread = $derived.by(() => {
     let total = 0;
     for (const m of mailboxes) {
@@ -171,6 +173,7 @@
   }
 
   function folderSelected(m: MailboxView, f: Folder): boolean {
+    if (draftsSelected) return false;
     if (mailboxId !== m.id) return false;
     if (folderId) return folderId === f.id;
     return folderRole === 'inbox' && f.role === 'inbox';
@@ -311,7 +314,7 @@
           <Inbox class="size-4" aria-hidden="true" />
           {#if unifiedUnread > 0}<span class="rail-badge">{badgeCount(unifiedUnread)}</span>{/if}
         </IconButton>
-        <IconButton label={t('sidebar.drafts')} onclick={ondrafts} className="rail-btn">
+        <IconButton label={t('sidebar.drafts')} active={draftsSelected} onclick={ondrafts} className="rail-btn">
           <FileText class="size-4" aria-hidden="true" />
           {#if draftCount > 0}<span class="rail-badge">{badgeCount(draftCount)}</span>{/if}
         </IconButton>
@@ -418,7 +421,8 @@
       </button>
       <button
         type="button"
-        class="nav-item"
+        class={cn('nav-item', draftsSelected && 'active')}
+        aria-current={draftsSelected ? 'page' : undefined}
         onclick={ondrafts}
       >
         <FileText class="size-4 shrink-0" aria-hidden="true" />
@@ -452,7 +456,7 @@
         {@const showEmail = showMailboxEmail(m)}
         <section class="sidebar-mailbox">
           <div
-            class={cn('account-btn group mailbox-row', mailboxId === m.id && 'active')}
+            class={cn('account-btn group mailbox-row', !draftsSelected && mailboxId === m.id && 'active')}
           >
             <button
               type="button"
@@ -461,7 +465,7 @@
               oncontextmenu={(event) => openMenuFromContext(m, event)}
               aria-label={t('sidebar.selectMailbox', { name })}
               title={showEmail ? `${name} · ${m.email}` : name}
-              aria-current={mailboxId === m.id && !folderId ? 'page' : undefined}
+              aria-current={!draftsSelected && mailboxId === m.id && !folderId ? 'page' : undefined}
             >
               <span class="account-text">
                 <span class="account-name" title={name}>{name}</span>
