@@ -2156,6 +2156,7 @@ export const zhCN = {
   'statusDock.resume': '继续',
   'statusDock.retry': '重试',
   'statusDock.dismiss': '关闭',
+  'statusDock.dismissFailures': '忽略失败',
   'statusDock.noFailures': '没有失败项。',
   'statusDock.failedItems': '{count} 项下载失败。',
   'statusDock.error.unauthorized': '授权已失效，请重新连接邮箱。',

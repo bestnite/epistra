@@ -339,7 +339,7 @@
     }
   }
 
-  async function act(mailboxId: string, action: 'start' | 'pause' | 'resume'): Promise<void> {
+  async function act(mailboxId: string, action: 'start' | 'pause' | 'resume' | 'dismiss'): Promise<void> {
     if (busyId) return;
     busyId = mailboxId;
     actionError = null;
@@ -349,7 +349,8 @@
         await api.mailboxes.archiveStart(mailboxId, since ? { mode: 'since', since } : { mode: 'all' });
       }
       else if (action === 'pause') await api.mailboxes.archivePause(mailboxId);
-      else await api.mailboxes.archiveResume(mailboxId);
+      else if (action === 'resume') await api.mailboxes.archiveResume(mailboxId);
+      else await api.mailboxes.archiveDismiss(mailboxId);
       await refreshStatus();
     } catch {
       actionError = mailboxId;
@@ -564,6 +565,17 @@
                         >
                           <RotateCcw class="size-3" aria-hidden="true" /> {t('statusDock.retry')}
                         </button>
+                        {#if a.enumerationDone}
+                          <button
+                            type="button"
+                            class="inline-flex h-7 items-center gap-1 rounded border border-border bg-background px-2 text-xs hover:bg-muted disabled:opacity-50"
+                            disabled={busyId === mailbox.id}
+                            onclick={() => act(mailbox.id, 'dismiss')}
+                            aria-label={`${t('statusDock.dismissFailures')} ${mailbox.name || mailbox.email}`}
+                          >
+                            <X class="size-3" aria-hidden="true" /> {t('statusDock.dismissFailures')}
+                          </button>
+                        {/if}
                       {/if}
                     </div>
                     {#if a.lastError}

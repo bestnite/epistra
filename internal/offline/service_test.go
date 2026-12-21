@@ -2,6 +2,7 @@ package offline
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -131,6 +132,20 @@ func (p *archivePrefetcher) Prefetch(ctx context.Context, mailboxID, messageID, 
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.calls = append(p.calls, messageID)
+	return 42, nil
+}
+
+type selectivePrefetcher struct {
+	mu   sync.Mutex
+	fail map[string]error
+}
+
+func (p *selectivePrefetcher) Prefetch(ctx context.Context, mailboxID, messageID, providerID string) (int64, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if err := p.fail[providerID]; err != nil {
+		return 0, err
+	}
 	return 42, nil
 }
 
@@ -532,6 +547,98 @@ func TestArchiveEnumerationDoesNotRetryPermanentFailure(t *testing.T) {
 	prov.mu.Unlock()
 	if inboxCalls != 1 {
 		t.Fatalf("INBOX listing calls = %d, want 1 for a permanent error", inboxCalls)
+	}
+	if err := svc.Dismiss(ctx, "mb1"); !errors.Is(err, domain.ErrConflict) {
+		t.Fatalf("Dismiss unfinished archive error = %v, want conflict", err)
+	}
+}
+
+func TestArchiveDismissClearsFailureNoticeAndKeepsFailedJobs(t *testing.T) {
+	ctx := context.Background()
+	st := openOfflineStore(t)
+	now := time.Now().UTC()
+	mb := &domain.Mailbox{
+		ID: "mb1", Name: "Test", Email: "owner@example.com", Provider: domain.ProviderIMAP,
+		State: domain.MailboxActive, CreatedAt: now,
+	}
+	if err := st.Mailboxes().CreateMailbox(ctx, mb); err != nil {
+		t.Fatalf("CreateMailbox: %v", err)
+	}
+	prov := &archiveProvider{folders: map[string][]domain.MessageMeta{
+		"INBOX":   {{ProviderID: "m1"}, {ProviderID: "m2"}},
+		"Archive": {},
+	}}
+	prefetch := &selectivePrefetcher{fail: map[string]error{
+		"m2": domain.Errorf(domain.ErrInvalid, "bad message"),
+	}}
+	svc := New(Options{
+		Store: st, Providers: archiveProviders{p: prov}, Prefetcher: prefetch,
+		Events:          events.New(),
+		EnumRetryDelays: []time.Duration{0, 0},
+	})
+	if err := svc.Start(ctx, "mb1", time.Time{}); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	var progress *domain.ArchiveProgress
+	for {
+		svc.tick(ctx)
+		var err error
+		progress, err = svc.Progress(ctx, "mb1")
+		if err != nil {
+			t.Fatalf("Progress: %v", err)
+		}
+		if progress != nil && progress.Status == domain.ArchiveFailed {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("archive did not finish with a failure: %+v", progress)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !progress.EnumerationDone || progress.Failed != 1 || progress.LastError != "partial_failure" || len(progress.Failures) != 1 {
+		t.Fatalf("partial failure progress = %+v", progress)
+	}
+	if err := svc.Dismiss(ctx, "mb1"); err != nil {
+		t.Fatalf("Dismiss: %v", err)
+	}
+	progress, err := svc.Progress(ctx, "mb1")
+	if err != nil {
+		t.Fatalf("Progress after dismiss: %v", err)
+	}
+	if progress.Status != domain.ArchiveDone || progress.LastError != "" {
+		t.Fatalf("dismissed progress = %+v, want done without last error", progress)
+	}
+	if progress.Failed != 1 || len(progress.Failures) != 1 {
+		t.Fatalf("failed jobs were lost on dismiss: %+v", progress)
+	}
+	if err := svc.Dismiss(ctx, "mb1"); !errors.Is(err, domain.ErrConflict) {
+		t.Fatalf("second Dismiss error = %v, want conflict", err)
+	}
+	prefetch.mu.Lock()
+	delete(prefetch.fail, "m2")
+	prefetch.mu.Unlock()
+	if err := svc.Start(ctx, "mb1", time.Time{}); err != nil {
+		t.Fatalf("Start retry: %v", err)
+	}
+	deadline = time.Now().Add(3 * time.Second)
+	for {
+		svc.tick(ctx)
+		var err error
+		progress, err = svc.Progress(ctx, "mb1")
+		if err != nil {
+			t.Fatalf("Progress after retry: %v", err)
+		}
+		if progress != nil && progress.Status == domain.ArchiveDone {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("archive did not recover after retry: %+v", progress)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if progress.Total != 2 || progress.Processed != 2 || progress.Failed != 0 {
+		t.Fatalf("retried progress = %+v", progress)
 	}
 }
 
