@@ -1211,20 +1211,20 @@
       </label>
       {#if form.sentPolicy === 'append'}
         <div class="flex flex-col gap-1">
-          <div class="flex items-center justify-between gap-2">
-            <span class="label-text">{t('settings.connections.sentFolder')}</span>
-            <Button variant="ghost" size="sm" disabled={testBusy || creating} onclick={() => void loadFolders()}>
+          <span class="label-text">{t('settings.connections.sentFolder')}</span>
+          <div class="flex items-center gap-1.5">
+            <Select
+              className="min-w-0 flex-1"
+              value={form.sentFolderId}
+              options={[{ value: '', label: t('settings.identity.folderNone') }, ...folderCandidates.map((f) => ({ value: f.id, label: f.name }))]}
+              disabled={folderCandidates.length === 0}
+              ariaLabel={t('settings.connections.sentFolder')}
+              onValueChange={(v) => { form.sentFolderId = v; }}
+            />
+            <IconButton label={t('settings.connections.folderRefresh')} disabled={testBusy || creating} onclick={() => void loadFolders()}>
               <RefreshCw class="size-3.5 {testBusy ? 'animate-spin' : ''}" aria-hidden="true" />
-              {t('settings.connections.folderRefresh')}
-            </Button>
+            </IconButton>
           </div>
-          <Select
-            value={form.sentFolderId}
-            options={[{ value: '', label: t('settings.identity.folderNone') }, ...folderCandidates.map((f) => ({ value: f.id, label: f.name }))]}
-            disabled={folderCandidates.length === 0}
-            ariaLabel={t('settings.connections.sentFolder')}
-            onValueChange={(v) => { form.sentFolderId = v; }}
-          />
           {#if testBusy}
             <p class="text-xs text-muted-foreground" role="status">{t('settings.connections.folderLoading')}</p>
           {:else if folderError}
