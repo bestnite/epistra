@@ -2152,7 +2152,6 @@ export const zhCN = {
   'statusDock.processed': '已处理 {processed} / {total} 封邮件',
   'statusDock.processedUnknown': '已处理 {processed} 封邮件',
   'statusDock.failedCount': '{count} 封失败',
-  'statusDock.details': '详情',
   'statusDock.pause': '暂停',
   'statusDock.resume': '继续',
   'statusDock.retry': '重试',
