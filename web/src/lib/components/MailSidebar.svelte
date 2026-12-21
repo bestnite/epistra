@@ -2,7 +2,7 @@
   import { untrack } from 'svelte';
   import type { Component } from 'svelte';
   import type { Folder, MailboxView, StatusResponse } from '$lib/api';
-  import { t, errorCategory, folderRoleLabel, mailboxStateLabel, providerName } from '$lib/i18n/index.svelte';
+  import { t, errorCategory, folderRoleLabel, mailboxStateLabel } from '$lib/i18n/index.svelte';
   import { app } from '$lib/state.svelte';
   import { cn, formatDate, copyText } from '$lib/utils';
   import Button from '$lib/components/ui/Button.svelte';
@@ -170,12 +170,13 @@
     return folderRole === 'inbox' && f.role === 'inbox';
   }
 
-  function customMailboxName(m: MailboxView): string {
-    const name = (m.name || '').trim();
-    if (!name) return '';
-    if (name === (m.email || '').trim()) return '';
-    if (name === providerName(m.provider)) return '';
-    return name;
+  function mailboxName(m: MailboxView): string {
+    return (m.name || '').trim() || m.email;
+  }
+
+  function showMailboxEmail(m: MailboxView): boolean {
+    const email = (m.email || '').trim();
+    return Boolean(email) && email.toLowerCase() !== mailboxName(m).toLowerCase();
   }
 
   function isExpanded(id: string): boolean {
@@ -322,13 +323,13 @@
         {#each mailboxes as m (m.id)}
           {@const unread = mailboxUnread(m)}
           <IconButton
-            label={t('sidebar.selectMailbox', { name: m.email })}
+            label={t('sidebar.selectMailbox', { name: mailboxName(m) })}
             active={mailboxId === m.id}
             onclick={() => onmailbox(m)}
             oncontextmenu={(event: MouseEvent) => openMenuFromContext(m, event)}
             className="rail-btn"
           >
-            <span class="avatar avatar-sm" aria-hidden="true">{m.email.slice(0, 1).toUpperCase()}</span>
+            <span class="avatar avatar-sm" aria-hidden="true">{mailboxName(m).slice(0, 1).toUpperCase()}</span>
             {#if unread > 0}<span class="rail-badge">{badgeCount(unread)}</span>{/if}
             {#if m.state !== 'active'}
               <span class={cn('rail-state-dot', m.state === 'error' && 'error')} aria-hidden="true"></span>
@@ -421,7 +422,8 @@
       {#each mailboxes as m (m.id)}
         {@const unread = mailboxUnread(m)}
         {@const expanded = isExpanded(m.id)}
-        {@const customName = customMailboxName(m)}
+        {@const name = mailboxName(m)}
+        {@const showEmail = showMailboxEmail(m)}
         <section class="sidebar-mailbox">
           <div
             class={cn('account-btn group mailbox-row', mailboxId === m.id && 'active')}
@@ -431,14 +433,14 @@
               class="mailbox-main"
               onclick={() => onmailbox(m)}
               oncontextmenu={(event) => openMenuFromContext(m, event)}
-              aria-label={t('sidebar.selectMailbox', { name: m.email })}
-              title={m.email}
+              aria-label={t('sidebar.selectMailbox', { name })}
+              title={showEmail ? `${name} · ${m.email}` : name}
               aria-current={mailboxId === m.id && !folderId ? 'page' : undefined}
             >
               <span class="account-text">
-                <span class="account-name" title={m.email}>{m.email}</span>
-                {#if customName}
-                  <span class="account-sub" title={customName}>{customName}</span>
+                <span class="account-name" title={name}>{name}</span>
+                {#if showEmail}
+                  <span class="account-sub" title={m.email}>{m.email}</span>
                 {/if}
               </span>
               {#if unread > 0}<span class="count">{unread}</span>{/if}
@@ -451,7 +453,7 @@
             <button
               type="button"
               class="mailbox-action mailbox-more"
-              aria-label={`${t('mailbox.menuLabel')} · ${m.email}`}
+              aria-label={`${t('mailbox.menuLabel')} · ${name}`}
               title={t('mailbox.menuLabel')}
               aria-haspopup="menu"
               aria-expanded={menuOpen && menuMailboxId === m.id}
@@ -463,8 +465,8 @@
             <button
               type="button"
               class="mailbox-action mailbox-chevron"
-              aria-label={expanded ? t('mailbox.collapseFolders', { mailbox: m.email }) : t('mailbox.expandFolders', { mailbox: m.email })}
-              title={expanded ? t('mailbox.collapseFolders', { mailbox: m.email }) : t('mailbox.expandFolders', { mailbox: m.email })}
+              aria-label={expanded ? t('mailbox.collapseFolders', { mailbox: name }) : t('mailbox.expandFolders', { mailbox: name })}
+              title={expanded ? t('mailbox.collapseFolders', { mailbox: name }) : t('mailbox.expandFolders', { mailbox: name })}
               aria-expanded={expanded}
               aria-controls={`mailbox-folders-${m.id}`}
               onclick={() => toggleExpanded(m.id)}
