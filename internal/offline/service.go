@@ -36,15 +36,18 @@ type Limiter interface {
 }
 
 type Options struct {
-	Store      domain.Store
-	Providers  ProviderSource
-	Prefetcher Prefetcher
-	Limiter    Limiter
-	Events     *events.Broker
-	Paused     func() bool
-	Now        func() time.Time
-	Tick       time.Duration
+	Store           domain.Store
+	Providers       ProviderSource
+	Prefetcher      Prefetcher
+	Limiter         Limiter
+	Events          *events.Broker
+	Paused          func() bool
+	Now             func() time.Time
+	Tick            time.Duration
+	EnumRetryDelays []time.Duration
 }
+
+var defaultEnumRetryDelays = []time.Duration{2 * time.Second, 5 * time.Second}
 
 type Service struct {
 	opts Options
@@ -268,7 +271,9 @@ func (s *Service) enumerate(ctx context.Context, mb *domain.Mailbox, since time.
 		return domain.Errorf(domain.ErrUnavailable, "mail provider unavailable")
 	}
 	defer prov.Close()
-	folders, err := prov.ListFolders(ctx)
+	folders, err := retryEnumeration(ctx, s, func() ([]domain.Folder, error) {
+		return prov.ListFolders(ctx)
+	})
 	if err != nil {
 		return err
 	}
@@ -300,13 +305,12 @@ func (s *Service) enumerate(ctx context.Context, mb *domain.Mailbox, since time.
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			var page domain.MessagePage
-			var perr error
-			if lister, ok := prov.(domain.ArchivePageLister); ok {
-				page, perr = lister.ListArchivePage(ctx, folder.ProviderID, pageToken, 50, since)
-			} else {
-				page, perr = prov.ListFolderPage(ctx, folder.ProviderID, pageToken, 50)
-			}
+			page, perr := retryEnumeration(ctx, s, func() (domain.MessagePage, error) {
+				if lister, ok := prov.(domain.ArchivePageLister); ok {
+					return lister.ListArchivePage(ctx, folder.ProviderID, pageToken, 50, since)
+				}
+				return prov.ListFolderPage(ctx, folder.ProviderID, pageToken, 50)
+			})
 			if perr != nil {
 				return perr
 			}
@@ -338,6 +342,56 @@ func (s *Service) enumerate(ctx context.Context, mb *domain.Mailbox, since time.
 		}
 	}
 	return nil
+}
+
+// retryEnumeration retries transient listing failures with a bounded,
+// context-aware delay so a single timeout does not abandon a large archive.
+func retryEnumeration[T any](ctx context.Context, s *Service, call func() (T, error)) (T, error) {
+	var zero T
+	delays := s.opts.EnumRetryDelays
+	if delays == nil {
+		delays = defaultEnumRetryDelays
+	}
+	for attempt := 0; ; attempt++ {
+		value, err := call()
+		if err == nil {
+			return value, nil
+		}
+		if attempt >= len(delays) || !retryableEnumerationError(err) {
+			return zero, err
+		}
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return zero, ctxErr
+		}
+		delay := delays[attempt]
+		if delay < 0 {
+			delay = 0
+		}
+		var retryAfter interface{ RetryAfter() time.Duration }
+		if errors.As(err, &retryAfter) {
+			if wait := retryAfter.RetryAfter(); wait > delay {
+				delay = min(wait, time.Minute)
+			}
+		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return zero, ctx.Err()
+		case <-timer.C:
+		}
+	}
+}
+
+func retryableEnumerationError(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, domain.ErrRateLimited) || errors.Is(err, domain.ErrUnavailable) {
+		return true
+	}
+	var temporary interface{ Temporary() bool }
+	return errors.As(err, &temporary) && temporary.Temporary()
 }
 
 func (s *Service) storeArchivePage(ctx context.Context, mb *domain.Mailbox, folder *domain.Folder, msgs []domain.MessageMeta, cq domain.ContentQueueRepo) error {
