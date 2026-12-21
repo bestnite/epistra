@@ -161,6 +161,14 @@ export const api = {
       POST<{ progress?: import('./types').ArchiveProgress | null }>(`/api/mailboxes/${enc(id)}/archive/pause`),
     archiveResume: (id: string) =>
       POST<{ progress?: import('./types').ArchiveProgress | null }>(`/api/mailboxes/${enc(id)}/archive/resume`),
+    headerIndex: (id: string) =>
+      GET<{ progress?: import('./types').HeaderIndexProgress | null }>(`/api/mailboxes/${enc(id)}/header-index`),
+    headerIndexStart: (id: string, body: { mode?: 'missing' | 'full' } = {}) =>
+      POST<{ progress?: import('./types').HeaderIndexProgress | null }>(`/api/mailboxes/${enc(id)}/header-index`, body),
+    headerIndexPause: (id: string) =>
+      POST<{ progress?: import('./types').HeaderIndexProgress | null }>(`/api/mailboxes/${enc(id)}/header-index/pause`),
+    headerIndexResume: (id: string) =>
+      POST<{ progress?: import('./types').HeaderIndexProgress | null }>(`/api/mailboxes/${enc(id)}/header-index/resume`),
     sync: (id: string) => GET<{ mailboxId: string; states: import('./types').SyncState[]; paused: boolean; possibleGap: boolean; progress?: import('./types').SyncProgress }>(`/api/mailboxes/${enc(id)}/sync`),
     folders: (id: string) => GET<{ folders: Folder[]; countsKnown: boolean }>(`/api/mailboxes/${enc(id)}/folders`),
     folderOlder: (id: string, folderId: string, pageToken?: string, limit?: number) =>

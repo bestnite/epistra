@@ -684,7 +684,6 @@ func newFakeSyncSettings() *fakeSyncSettings {
 			settings.KeySyncInterval:     5,
 			settings.KeyScanOverlap:      5,
 			settings.KeyReconcileEvery:   60,
-			settings.KeyRetentionDays:    30,
 			settings.KeyNotifyEnabled:    true,
 			settings.KeyNotifyUnreadOnly: true,
 			settings.KeyNotifyFallback:   []string{},

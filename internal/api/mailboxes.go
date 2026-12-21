@@ -645,6 +645,9 @@ func (s *Server) handleMailboxDelete(ctx context.Context, in *mailboxDeleteInput
 	if core.Offline != nil {
 		core.Offline.OnMailboxRemoved(ctx, mailboxID)
 	}
+	if core.HeaderIndex != nil {
+		core.HeaderIndex.OnMailboxRemoved(ctx, mailboxID)
+	}
 	if core.Reader != nil {
 		_, _ = core.Reader.ClearContentCache(ctx, mailboxID)
 	}
@@ -863,6 +866,9 @@ func (s *Server) handleMailboxClearCache(ctx context.Context, in *mailboxIDInput
 	}
 	if err := core.Sync.ClearCache(ctx, in.ID); err != nil {
 		return nil, MapError(err)
+	}
+	if core.HeaderIndex != nil {
+		core.HeaderIndex.OnCacheCleared(ctx, in.ID)
 	}
 	out := &mailboxClearCacheOutput{}
 	out.Body.OK = true

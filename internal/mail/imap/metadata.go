@@ -305,12 +305,7 @@ func (a *adapter) isJunkFolder(name string) bool {
 func headerSectionSpec() *imap.FetchItemBodySection {
 	return &imap.FetchItemBodySection{
 		Specifier: imap.PartSpecifierHeader,
-		HeaderFields: []string{
-			"From", "To", "Cc", "Reply-To", "Subject", "List-ID",
-			"Message-ID", "In-Reply-To", "References", "Date", "Content-Type", "Content-Disposition",
-			"Content-Transfer-Encoding",
-		},
-		Peek: true,
+		Peek:      true,
 	}
 }
 
@@ -495,7 +490,10 @@ func (a *adapter) metaFromBuffer(folder string, uidValidity uint32, buf *imapcli
 
 	var headers textproto.MIMEHeader
 	if section := headerSectionSpec(); section != nil {
-		headers = parseHeaderBlock(buf.FindBodySection(section))
+		if raw := buf.FindBodySection(section); len(raw) > 0 {
+			meta.RawHeaders = append([]byte(nil), raw...)
+			headers = parseHeaderBlock(raw)
+		}
 	}
 
 	env := buf.Envelope

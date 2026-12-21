@@ -295,20 +295,8 @@ func TestBaselineSyncPaginationAndMetadataMapping(t *testing.T) {
 			if r.URL.Query().Get("format") != "metadata" {
 				t.Errorf("m1 format = %q", r.URL.Query().Get("format"))
 			}
-			headers := r.URL.Query()["metadataHeaders"]
-			if len(headers) != 10 {
-				t.Errorf("metadataHeaders = %v", headers)
-			}
-			for _, want := range []string{"From", "To", "Cc", "Reply-To", "Subject", "List-ID", "Message-ID", "In-Reply-To", "References", "Date"} {
-				found := false
-				for _, h := range headers {
-					if h == want {
-						found = true
-					}
-				}
-				if !found {
-					t.Errorf("metadataHeaders missing %s: %v", want, headers)
-				}
+			if headers := r.URL.Query()["metadataHeaders"]; len(headers) != 0 {
+				t.Errorf("metadataHeaders must be omitted for full headers, got %v", headers)
 			}
 			jsonReply(http.StatusOK, testMetadataResponse)(w, r)
 		case r.URL.Path == "/gmail/v1/users/me/messages/m2":

@@ -629,11 +629,6 @@ func (s *Scheduler) runIncremental(ctx context.Context, mb *domain.Mailbox, prov
 	} else if ms, perr := strconv.ParseInt(raw, 10, 64); perr != nil || now.UnixMilli()-ms >= int64(reconcileMin)*60*1000 {
 		reconcileDue = true
 	}
-	retentionDays, err := s.settingsInt(ctx, mb.ID, settings.KeyRetentionDays, 30, 1, 365)
-	if err != nil {
-		return err
-	}
-
 	pageToken := ""
 	visited := map[string]bool{}
 	for pages := 0; ; pages++ {
@@ -644,17 +639,15 @@ func (s *Scheduler) runIncremental(ctx context.Context, mb *domain.Mailbox, prov
 			return s.recordFailure(ctx, mb.ID, inbox.ProviderID, now, interval, "page_limit", 0, false)
 		}
 		req := domain.SyncPageRequest{
-			Scope:       inboxScope,
-			FolderID:    inbox.ProviderID,
-			Baseline:    false,
-			Reconcile:   reconcileDue,
-			State:       json.RawMessage(state.Cursor),
-			PageToken:   pageToken,
-			Limit:       100,
-			Now:         now,
-			Overlap:     overlap,
-			RecentDays:  retentionDays,
-			RetainLimit: 0,
+			Scope:     inboxScope,
+			FolderID:  inbox.ProviderID,
+			Baseline:  false,
+			Reconcile: reconcileDue,
+			State:     json.RawMessage(state.Cursor),
+			PageToken: pageToken,
+			Limit:     100,
+			Now:       now,
+			Overlap:   overlap,
 		}
 		callCtx, cancel := s.withRequestTimeout(ctx)
 		res, err := provider.SyncPage(callCtx, req)

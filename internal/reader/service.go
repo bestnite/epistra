@@ -1,6 +1,7 @@
 package reader
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net/http"
@@ -356,6 +357,9 @@ func (s *Service) fetchMessageContent(ctx context.Context, mb *domain.Mailbox, p
 	if int64(len(bc.Raw)) > s.maxRawBytes {
 		return nil, domain.Errorf(domain.ErrTooLarge, "message exceeds size limit")
 	}
+	if bc.Complete {
+		s.fillStoredHeaders(ctx, mb.ID, providerID, bc.Raw)
+	}
 	capsOK := cerr == nil
 	if cerr != nil {
 		caps = domain.CapabilitySet{}
@@ -388,7 +392,27 @@ func (s *Service) verificationRaw(ctx context.Context, lm *loadedMessage) ([]byt
 	if int64(len(raw)) > s.maxRawBytes {
 		return nil, domain.Errorf(domain.ErrTooLarge, "message exceeds size limit")
 	}
+	s.fillStoredHeaders(ctx, lm.mailboxID, lm.providerID, raw)
 	return raw, nil
+}
+
+// fillStoredHeaders backfills a missing or truncated header block when a
+// complete original message was downloaded. Failures are best-effort: the
+// header index worker treats them as missing and can refetch later.
+func (s *Service) fillStoredHeaders(ctx context.Context, mailboxID, providerID string, raw []byte) {
+	updater, ok := s.cfg.Store.(domain.MessageHeaderUpdater)
+	if !ok || mailboxID == "" || providerID == "" || len(raw) == 0 {
+		return
+	}
+	end := bytes.Index(raw, []byte("\r\n\r\n"))
+	if end < 0 {
+		end = bytes.Index(raw, []byte("\n\n"))
+	}
+	if end < 0 {
+		return
+	}
+	header := raw[:end]
+	_ = updater.UpdateMessageHeaders(ctx, domain.MessageID(mailboxID, providerID), header)
 }
 
 func (s *Service) buildMessageContent(mailboxID, providerID string, raw []byte, caps domain.CapabilitySet, capsOK bool, fallback time.Time) (*messageContent, error) {

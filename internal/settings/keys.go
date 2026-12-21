@@ -18,7 +18,7 @@ const (
 	KeyScanOverlap       = "sync.scanOverlapMinutes"
 	KeyReconcileEvery    = "sync.reconcileIntervalMinutes"
 	KeyPrefetchNewBodies = "sync.prefetchNewBodies"
-	KeyRetentionDays     = "cache.retentionDays"
+	KeyHeaderIndex       = "sync.headerIndexMinutes"
 	KeyReadingMode       = "reading.mode"
 	KeyMarkReadDelay     = "reading.markReadDelaySeconds"
 	KeyMarkReadPolicy    = "reading.markReadPolicy"

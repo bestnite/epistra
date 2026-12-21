@@ -198,9 +198,9 @@ const REGISTRY = [
   sdef('appearance.relativeDates', 'appearance', 'bool', true),
   sdef('appearance.timeZone', 'appearance', 'string', ''),
   sdef('sync.intervalMinutes', 'sync', 'int', 5, undefined, { min: 1, max: 1440, unit: 'minutes' }),
+  sdef('sync.headerIndexMinutes', 'sync', 'int', 30, undefined, { min: 5, max: 1440, unit: 'minutes' }),
   sdef('sync.scanOverlapMinutes', 'sync', 'int', 5, undefined, { min: 0, max: 60, unit: 'minutes', advanced: true }),
   sdef('sync.reconcileIntervalMinutes', 'sync', 'int', 60, undefined, { min: 5, max: 1440, unit: 'minutes', advanced: true }),
-  sdef('cache.retentionDays', 'cache', 'int', 30, undefined, { min: 1, max: 365, unit: 'days' }),
   sdef('reading.mode', 'reading', 'string', 'sanitized', undefined, { enum: ['sanitized', 'simplified', 'text'] }),
   sdef('reading.markReadDelaySeconds', 'reading', 'int', 2, undefined, { min: 0, max: 120, unit: 'seconds' }),
   sdef('reading.markReadPolicy', 'reading', 'string', 'delay', undefined, { enum: ['delay', 'manual'] }),
@@ -1468,7 +1468,13 @@ async function handleApi(req, res, url) {
       mailboxes: state.mailboxes.map((m) => ({
         id: m.id, name: m.name, email: m.email, provider: m.provider, state: m.state,
         lastSuccessAt: m.lastSuccessAt, nextRunAt: m.nextRunAt, lastError: m.lastError,
-        possibleGap: Boolean(m.possibleGap), gapNote: m.gapNote
+        possibleGap: Boolean(m.possibleGap), gapNote: m.gapNote,
+        headerIndex: {
+          status: 'complete',
+          foldersTotal: m.provider === 'gmail' ? 1 : 4,
+          foldersDone: m.provider === 'gmail' ? 1 : 4,
+          messagesIndexed: state.messages.filter((msg) => msg.mailboxId === m.id).length
+        }
       })),
       syncStates: [],
       cache: {

@@ -20,22 +20,23 @@ type statusDatabase struct {
 }
 
 type statusMailbox struct {
-	ID            string                  `json:"id"`
-	Name          string                  `json:"name"`
-	Provider      string                  `json:"provider"`
-	Email         string                  `json:"email"`
-	State         string                  `json:"state"`
-	LastSuccessAt *time.Time              `json:"lastSuccessAt,omitempty"`
-	LastAttemptAt *time.Time              `json:"lastAttemptAt,omitempty"`
-	NextRunAt     *time.Time              `json:"nextRunAt,omitempty"`
-	LastError     string                  `json:"lastError,omitempty"`
-	PossibleGap   bool                    `json:"possibleGap,omitempty"`
-	GapNote       string                  `json:"gapNote,omitempty"`
-	InitialSync   bool                    `json:"initialSync"`
-	Running       bool                    `json:"running"`
-	Progress      *domain.SyncProgress    `json:"progress,omitempty"`
-	Archive       *domain.ArchiveProgress `json:"archive,omitempty"`
-	Realtime      *statusRealtime         `json:"realtime,omitempty"`
+	ID            string                      `json:"id"`
+	Name          string                      `json:"name"`
+	Provider      string                      `json:"provider"`
+	Email         string                      `json:"email"`
+	State         string                      `json:"state"`
+	LastSuccessAt *time.Time                  `json:"lastSuccessAt,omitempty"`
+	LastAttemptAt *time.Time                  `json:"lastAttemptAt,omitempty"`
+	NextRunAt     *time.Time                  `json:"nextRunAt,omitempty"`
+	LastError     string                      `json:"lastError,omitempty"`
+	PossibleGap   bool                        `json:"possibleGap,omitempty"`
+	GapNote       string                      `json:"gapNote,omitempty"`
+	InitialSync   bool                        `json:"initialSync"`
+	Running       bool                        `json:"running"`
+	Progress      *domain.SyncProgress        `json:"progress,omitempty"`
+	Archive       *domain.ArchiveProgress     `json:"archive,omitempty"`
+	HeaderIndex   *domain.HeaderIndexProgress `json:"headerIndex,omitempty"`
+	Realtime      *statusRealtime             `json:"realtime,omitempty"`
 }
 
 type statusRealtime struct {
@@ -233,6 +234,11 @@ func (s *Server) buildStatus(ctx context.Context, core *app.Core) (*statusRespon
 				view.Archive = archive
 			}
 		}
+		if core.HeaderIndex != nil {
+			if progress, herr := core.HeaderIndex.Progress(ctx, mb.ID); herr == nil {
+				view.HeaderIndex = progress
+			}
+		}
 		if core.Realtime != nil {
 			state, lastErr := core.Realtime.Status(mb.ID)
 			if state != "" {
@@ -343,6 +349,9 @@ func (s *Server) handleClearCache(ctx context.Context, in *maintenanceInput) (*c
 		if err := core.Sync.ClearCache(ctx, id); err != nil {
 			return nil, MapError(err)
 		}
+		if core.HeaderIndex != nil {
+			core.HeaderIndex.OnCacheCleared(ctx, id)
+		}
 		cleared += count
 	}
 	out := &clearCacheOutput{}
@@ -385,6 +394,9 @@ func (s *Server) handleRebuildCache(ctx context.Context, in *maintenanceInput) (
 		}
 		if res.Started {
 			started++
+			if core.HeaderIndex != nil {
+				core.HeaderIndex.OnCacheCleared(ctx, id)
+			}
 		} else if res.Coalesced {
 			coalesced = append(coalesced, id)
 		}

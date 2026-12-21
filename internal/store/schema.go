@@ -1,7 +1,7 @@
 package store
 
 // SchemaVersion is the latest schema version known to this binary.
-const SchemaVersion int64 = 6
+const SchemaVersion int64 = 7
 
 type migration struct {
 	Version    int64
@@ -382,6 +382,18 @@ var migrations = []migration{
 				last_used_at BIGINT NOT NULL DEFAULT 0
 			)`,
 			`CREATE INDEX IF NOT EXISTS idx_mcp_tokens_created ON mcp_tokens(created_at DESC, id DESC)`,
+		},
+	},
+	{
+		Version: 7,
+		Statements: []string{
+			`CREATE TABLE IF NOT EXISTS message_headers (
+				message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+				raw BYTEA NOT NULL,
+				size BIGINT NOT NULL DEFAULT 0,
+				truncated INTEGER NOT NULL DEFAULT 0,
+				fetched_at BIGINT NOT NULL DEFAULT 0
+			)`,
 		},
 	},
 }

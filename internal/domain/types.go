@@ -173,6 +173,9 @@ type MessageMeta struct {
 	HasAttachments   bool      `json:"hasAttachments,omitempty"`
 	Size             int64     `json:"size,omitempty"`
 	CachedAt         time.Time `json:"cachedAt"`
+	// RawHeaders carries the complete RFC 5322 header block for persistence.
+	// It is never serialized to API responses.
+	RawHeaders []byte `json:"-"`
 }
 
 // MessageThread groups cached messages of one conversation inside a single
@@ -386,6 +389,23 @@ type SyncProgress struct {
 	Total     int       `json:"total,omitempty"`
 	StartedAt time.Time `json:"startedAt"`
 	UpdatedAt time.Time `json:"updatedAt"`
+}
+
+// HeaderIndexProgress is the persisted progress snapshot for one mailbox's
+// full-folder header index.
+type HeaderIndexProgress struct {
+	// Status is one of not_started, indexing, paused, complete or failed.
+	Status          string     `json:"status"`
+	FoldersTotal    int        `json:"foldersTotal"`
+	FoldersDone     int        `json:"foldersDone"`
+	FailedFolders   int        `json:"failedFolders,omitempty"`
+	MessagesIndexed int        `json:"messagesIndexed"`
+	MessagesTotal   int        `json:"messagesTotal,omitempty"`
+	CurrentFolder   string     `json:"currentFolder,omitempty"`
+	LastError       string     `json:"lastError,omitempty"`
+	StartedAt       *time.Time `json:"startedAt,omitempty"`
+	UpdatedAt       *time.Time `json:"updatedAt,omitempty"`
+	FinishedAt      *time.Time `json:"finishedAt,omitempty"`
 }
 
 // Setting is one row of the versioned preference store. Scope is "global" or

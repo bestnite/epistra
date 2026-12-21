@@ -13,6 +13,12 @@ import (
 
 type messageRepo struct{ s *Store }
 
+// maxStoredHeaderBytes bounds one persisted raw header block. Headers are
+// normally a few KB; the cap keeps a hostile or malformed message from
+// inflating the database while the full original remains available via
+// FetchRaw when needed.
+const maxStoredHeaderBytes = 256 << 10
+
 const messageCols = `id, mailbox_id, provider_id, thread_id, thread_key, subject, from_name,
 	from_address, reply_to, to_json, cc_json, list_id, snippet, received_ms, date_ms,
 	unread, flagged, junk, phishing, has_attachments, size, cached_at`
@@ -161,6 +167,27 @@ func (r *messageRepo) upsertOne(ctx context.Context, ts *Store, m *domain.Messag
 		return mapWriteError("upsert message", err)
 	}
 	m.ID = id
+	if len(m.RawHeaders) > 0 {
+		raw := m.RawHeaders
+		truncated := false
+		if len(raw) > maxStoredHeaderBytes {
+			raw = raw[:maxStoredHeaderBytes]
+			truncated = true
+		}
+		fetchedAt := ms(m.CachedAt)
+		if fetchedAt == 0 {
+			fetchedAt = ms(time.Now())
+		}
+		if _, err := ts.exec(ctx, `INSERT INTO message_headers (message_id, raw, size, truncated, fetched_at)
+			VALUES (?, ?, ?, ?, ?)
+			ON CONFLICT(message_id) DO UPDATE SET
+				raw = excluded.raw,
+				size = excluded.size,
+				truncated = excluded.truncated,
+				fetched_at = excluded.fetched_at`, id, raw, len(raw), boolInt(truncated), fetchedAt); err != nil {
+			return mapWriteError("upsert message headers", err)
+		}
+	}
 	if _, err := ts.exec(ctx, `DELETE FROM message_folders WHERE message_id = ?`, id); err != nil {
 		return err
 	}
@@ -174,6 +201,39 @@ func (r *messageRepo) upsertOne(ctx context.Context, ts *Store, m *domain.Messag
 		return err
 	}
 	return nil
+}
+
+// GetMessageHeaders returns the stored raw header block for a message.
+func (s *Store) GetMessageHeaders(ctx context.Context, messageID string) ([]byte, bool, error) {
+	var raw []byte
+	var truncated int64
+	if err := s.queryRow(ctx, `SELECT raw, truncated FROM message_headers WHERE message_id = ?`, messageID).Scan(&raw, &truncated); err != nil {
+		return nil, false, mapNotFound(err)
+	}
+	return raw, truncated != 0, nil
+}
+
+// UpdateMessageHeaders stores raw headers only when the message has no stored
+// header block yet or the previous block was truncated.
+func (s *Store) UpdateMessageHeaders(ctx context.Context, messageID string, raw []byte) error {
+	if messageID == "" || len(raw) == 0 {
+		return nil
+	}
+	truncated := false
+	if len(raw) > maxStoredHeaderBytes {
+		raw = raw[:maxStoredHeaderBytes]
+		truncated = true
+	}
+	_, err := s.exec(ctx, `INSERT INTO message_headers (message_id, raw, size, truncated, fetched_at)
+		VALUES (?, ?, ?, ?, ?)
+		ON CONFLICT(message_id) DO UPDATE SET
+			raw = excluded.raw,
+			size = excluded.size,
+			truncated = excluded.truncated,
+			fetched_at = excluded.fetched_at
+		WHERE message_headers.size = 0 OR message_headers.truncated = 1`,
+		messageID, raw, len(raw), boolInt(truncated), ms(time.Now()))
+	return err
 }
 
 func (r *messageRepo) UpsertMessage(ctx context.Context, m *domain.MessageMeta) error {
@@ -371,6 +431,9 @@ func (r *messageRepo) ListMessages(ctx context.Context, q domain.MessageQuery) (
 			`LOWER(m.from_address) LIKE ? ESCAPE '!'`,
 			`LOWER(REPLACE(REPLACE(m.to_json, '"email":', ''), '"name":', '')) LIKE ? ESCAPE '!'`,
 			`LOWER(REPLACE(REPLACE(m.cc_json, '"email":', ''), '"name":', '')) LIKE ? ESCAPE '!'`,
+			`LOWER(m.reply_to) LIKE ? ESCAPE '!'`,
+			`LOWER(m.list_id) LIKE ? ESCAPE '!'`,
+			`LOWER(m.rfc_message_id) LIKE ? ESCAPE '!'`,
 			`LOWER(m.snippet) LIKE ? ESCAPE '!'`,
 		}
 		where = append(where, `(`+strings.Join(clauses, ` OR `)+`)`)

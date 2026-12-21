@@ -355,7 +355,6 @@ func newTestSettings() *fakeSettings {
 			settings.KeyNotifyFallback:   []string{},
 			settings.KeyNotifyDisclosure: PrivacyGeneric,
 			settings.KeyNotifyCatchUp:    24,
-			settings.KeyRetentionDays:    30,
 			settings.KeyRequestTimeout:   20,
 			settings.KeyRetryBudget:      3,
 			settings.KeyScanOverlap:      5,

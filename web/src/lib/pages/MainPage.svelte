@@ -690,7 +690,7 @@
       } else {
         messages = rows;
         nextCursor = res.nextCursor ?? null;
-        exhausted = false;
+        exhausted = Boolean(res.exhausted);
         moreError = '';
         providerErrors = [];
         moreSeq += 1;

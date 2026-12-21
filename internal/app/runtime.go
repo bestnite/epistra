@@ -25,6 +25,7 @@ import (
 	"mail/internal/domain"
 	"mail/internal/events"
 	"mail/internal/files"
+	"mail/internal/headerindex"
 	"mail/internal/mail/factory"
 	"mail/internal/mail/oauth"
 	"mail/internal/notifications"
@@ -47,20 +48,21 @@ type Options struct {
 
 // Core holds the initialized application services for the active database.
 type Core struct {
-	Store    domain.Store
-	Cipher   *crypto.Cipher
-	Settings *settings.Service
-	Auth     *auth.Service
-	Factory  *factory.Factory
-	OAuth    *oauth.Manager
-	Compose  *compose.Service
-	Reader   *reader.Service
-	Sync     *mailsync.Scheduler
-	Notify   *notifications.Engine
-	Files    *files.Store
-	Events   *events.Broker
-	Offline  *offline.Service
-	Realtime *realtime.Service
+	Store       domain.Store
+	Cipher      *crypto.Cipher
+	Settings    *settings.Service
+	Auth        *auth.Service
+	Factory     *factory.Factory
+	OAuth       *oauth.Manager
+	Compose     *compose.Service
+	Reader      *reader.Service
+	Sync        *mailsync.Scheduler
+	Notify      *notifications.Engine
+	Files       *files.Store
+	Events      *events.Broker
+	Offline     *offline.Service
+	HeaderIndex *headerindex.Service
+	Realtime    *realtime.Service
 
 	bgCancel context.CancelFunc
 	bgWG     sync.WaitGroup
@@ -331,6 +333,14 @@ func (r *Runtime) assembleCore(profile *bootstrap.Profile, st domain.Store, ciph
 		return nil, err
 	}
 	throttle := mailsync.NewThrottle(4, 2)
+	headerIndexSvc := headerindex.New(headerindex.Options{
+		Store:     st,
+		Providers: fac,
+		Settings:  set,
+		Limiter:   throttle,
+		Events:    r.events,
+		Paused:    r.Paused,
+	})
 	offlineSvc := offline.New(offline.Options{
 		Store:      st,
 		Providers:  fac,
@@ -371,20 +381,21 @@ func (r *Runtime) assembleCore(profile *bootstrap.Profile, st domain.Store, ciph
 		Paused:        r.Paused,
 	})
 	return &Core{
-		Store:    st,
-		Cipher:   cipher,
-		Settings: set,
-		Auth:     authSvc,
-		Factory:  fac,
-		OAuth:    oauthMgr,
-		Compose:  composeSvc,
-		Reader:   readerSvc,
-		Sync:     scheduler,
-		Notify:   notifyEngine,
-		Files:    fs,
-		Events:   r.events,
-		Offline:  offlineSvc,
-		Realtime: realtimeSvc,
+		Store:       st,
+		Cipher:      cipher,
+		Settings:    set,
+		Auth:        authSvc,
+		Factory:     fac,
+		OAuth:       oauthMgr,
+		Compose:     composeSvc,
+		Reader:      readerSvc,
+		Sync:        scheduler,
+		Notify:      notifyEngine,
+		Files:       fs,
+		Events:      r.events,
+		Offline:     offlineSvc,
+		HeaderIndex: headerIndexSvc,
+		Realtime:    realtimeSvc,
 	}, nil
 }
 
@@ -420,7 +431,7 @@ func (r *Runtime) startCoreWorkers(core *Core) {
 	bgCtx, cancel := context.WithCancel(r.baseCtx)
 	core.bgCancel = cancel
 	maintenance := newMaintenanceWorker(r, core)
-	core.bgWG.Add(5)
+	core.bgWG.Add(6)
 	go func() {
 		defer core.bgWG.Done()
 		core.Sync.Run(bgCtx)
@@ -436,6 +447,10 @@ func (r *Runtime) startCoreWorkers(core *Core) {
 	go func() {
 		defer core.bgWG.Done()
 		core.Offline.Run(bgCtx)
+	}()
+	go func() {
+		defer core.bgWG.Done()
+		core.HeaderIndex.Run(bgCtx)
 	}()
 	go func() {
 		defer core.bgWG.Done()

@@ -38,7 +38,8 @@ internal/files/       private upload file storage (atomic writes, path confineme
 internal/mail/        provider adapters: gmail/, graph/, imap/, oauth/, factory;
                       bodyfmt/ reduced MIME builder, idlewatch/ shared IMAP IDLE loop
 internal/mimeparse/   raw MIME parsing helpers shared by reader and compose
-internal/sync/        scheduler, pagination/checkpoint engine, arrival decisions, cache retention
+internal/sync/        scheduler, pagination/checkpoint engine, arrival decisions, cache clear/rebuild
+internal/headerindex/ durable full-header index worker, per-folder progress/cursors and incremental sync
 internal/events/      in-process SSE fan-out broker for coarse UI refresh hints
 internal/offline/     durable body-prefetch queue and full-history archive worker
 internal/realtime/    IMAP/Gmail watchers and Microsoft Graph subscription manager/webhook
@@ -334,7 +335,7 @@ func Migrate(ctx context.Context, st domain.Store) error // idempotent, versione
 Both engines use the same SQL schema and migration set (rebind `?` to `$n` for
 PostgreSQL). SQLite pragmas: WAL, foreign_keys=ON, busy_timeout, synchronous=NORMAL.
 PostgreSQL requires TLS per profile SSL mode; `pgx` stdlib driver with pure Go.
-`Meta` keys: `installation_id`, `schema_version`. `InTx` implementation returns a
+`Meta` keys: `installation_id`, `schema_version`, `header.index.state.<mailboxId>`. `InTx` implementation returns a
 tx-scoped Store sharing all repos. Reject nested `InTx` inside a tx by reusing the
 existing tx (no savepoints required). Use RETURNING/ON CONFLICT as available on both.
 Unique constraints must back:
@@ -472,9 +473,9 @@ range, wrong scope reject the whole save.
 | appearance.relativeDates | bool `true` | G+M | messages younger than 7 days use relative time in list, reader, search and related views; older messages use `appearance.dateFormat` |
 | appearance.timeZone | string `""` | G+M | IANA zone or empty = browser local |
 | sync.intervalMinutes | int `5` | G+M | 1–1440; due times recomputed without restart |
+| sync.headerIndexMinutes | int `30` | G+M | 5–1440; incremental header index refresh interval |
 | sync.scanOverlapMinutes | int `5` | G only | 0–60 (advanced) |
 | sync.reconcileIntervalMinutes | int `60` | G only | 5–1440 (advanced) |
-| cache.retentionDays | int `30` | G+M | 1–365; increasing backfills silently, decreasing never drops drafts/uploads |
 | reading.mode | string `"sanitized"` | G+M | `sanitized`,`simplified`,`text` (default viewer mode only, switching does not persist) |
 | reading.markReadDelaySeconds | int `2` | G+M | 0–120 |
 | reading.markReadPolicy | string `"delay"` | G+M | `delay`,`manual` |
@@ -535,6 +536,11 @@ restart or launch overlapping runs.
   (`p:`) or RFC 5322 `Message-ID`/`In-Reply-To`/`References` (`r:`/`m:`), and
   groups are merged when a later message links them.
 - `message_folders` (message_id, mailbox_id, folder_id; PK(message_id, folder_id)).
+- `message_headers` (message_id PK FK messages ON DELETE CASCADE, raw bytea,
+  size, truncated, fetched_at). Schema migration 7 adds this table. Raw header
+  blocks are capped at 256 KiB, flagged `truncated` when capped, and backfilled
+  by a complete original-message fetch; metadata-only upserts never overwrite
+  them.
 - `message_refs` (mailbox_id, ref_id, message_id; PK(mailbox_id, ref_id, message_id))
   indexes normalized RFC references so replies arriving before their parents or
   siblings can still join the same thread. Subject text is never used.
@@ -547,9 +553,9 @@ restart or launch overlapping runs.
 - `content_jobs` (id PK, mailbox_id, message_id, provider_id, folder_id, source,
   state, attempts, bytes, last_error, next_attempt_at, created_at, updated_at,
   finished_at; UNIQUE(mailbox_id, message_id, source)). Schema migration 3 adds
-  this table. `source='archive'` rows are durable archive-membership markers, so
-  metadata retention pruning preserves messages that have one. Archive state and
-  Graph subscription state are stored as JSON in `meta` under
+  this table. `source='archive'` rows are durable archive-membership markers.
+  Header-index state, archive state and Graph subscription state are stored as
+  JSON in `meta` under `header.index.state.<mailboxId>`,
   `offline.archive.state.<mailboxId>` and `realtime.graph.<mailboxId>`.
 - `settings` (scope, owner_id, key, value, updated_at; PK(scope, owner_id, key)).
 - `drafts` (id PK, mailbox_id, version, mode, subject, to_json, cc_json, bcc_json,
@@ -649,6 +655,7 @@ opaque notification token and redirect to a validated local SPA route
 - `PATCH /api/mailboxes/{id}` `{name?, displayName?, sortOrder?, sentPolicy?, sentFolderId?, folderMapping?}` → updates identity/folders.
 - `DELETE /api/mailboxes/{id}` → 409 `{status:409, title:"mailbox_busy", detail, unresolvedAttempts, draftCount}` when unresolved send attempt or local draft remains; otherwise deletes credentials/config/cache/queued alerts/mailbox-scoped rules+settings/attempts history while leaving provider mail untouched. `{ok:true}`.
 - `POST /api/mailboxes/{id}/pause` → state paused, stops background checks. `POST .../resume` → active, recompute due time. `POST .../reconnect` → clears error, triggers immediate sync (for OAuth needing reauth returns authorize URL via `/api/connections/.../authorize` instead). `POST .../clear-cache` → deletes cached metadata for mailbox without replaying alerts. `POST .../refresh` → starts a coalesced manual inbox check and returns `{started, coalesced, skipped, reason?}` without waiting for the provider; the run continues if the page closes.
+- `GET /api/mailboxes/{id}/header-index` → `{progress?:HeaderIndexProgress}`. `POST /api/mailboxes/{id}/header-index` (fresh auth, CSRF) `{mode?:"missing"|"full"}` (default `missing`) starts or resumes a header baseline for missing/failed folders or rebuilds every folder, returning `{progress}`; rejects a paused worker with 409 `workers_paused`. `POST /api/mailboxes/{id}/header-index/pause|resume` pauses or resumes without discarding cursors. `HeaderIndexProgress` = `{status:"not_started"|"indexing"|"paused"|"complete"|"failed", foldersTotal, foldersDone, failedFolders?, messagesIndexed, messagesTotal?, currentFolder?, lastError?, startedAt?, updatedAt?, finishedAt?}`. Active mailboxes are indexed automatically after upgrade so existing instances backfill without manual action; the API/UI entry exists for retries and explicit rebuilds.
 - `POST /api/mailboxes/{id}/archive/start|pause|resume` (fresh auth, CSRF) → starts/retries, pauses or resumes a history download for an active mailbox; returns `{progress}`. Start accepts `{mode:"all"|"since", since?}` where `since` is an inclusive received-time lower bound required for `mode:"since"`. Nothing starts automatically when a mailbox is added: the UI asks once after connecting for full history, messages since a chosen date (30 days, 6 months, 1 year or a custom date; default last year), or no history, and closing the dialog skips history. Existing mailboxes use the same range dialog from settings. The chosen `since` is persisted in the archive state; enumeration excludes Junk and Trash, keeps only messages received at or after `since`, stores metadata with merged memberships, enqueues idempotent `archive` content jobs, downloads display bodies and privacy-permitted images, and never downloads ordinary attachments. Providers apply server-side date bounds (Gmail `after:`, Graph `receivedDateTime ge`, IMAP `SINCE`) with one day of slack, and the worker filters on the exact received timestamp. Archive jobs start downloading while enumeration is still running; Gmail archive pages reuse metadata across overlapping labels and fetch metadata with bounded concurrency. Folder and page listings retry transient timeout, rate-limit and unavailable failures with bounded context-aware backoff before an enumeration is marked failed. `ArchiveProgress` on `/api/status` contains `{status, enumerationDone,since,total,processed,failed,pending,bytes,lastError,startedAt,updatedAt,finishedAt,folders:[{folderId,name,total,processed,failed,pending,bytes}],failures:[{messageId,folderId,error}]}`; during enumeration `total`/`processed` mean discovered/downloaded so far. Pause stops further enumeration and archive jobs while arrival prefetch continues; failed jobs retry with backoff and stop after three attempts or on permanent errors.
 - `SyncProgress` = `{phase:"preparing"|"baseline"|"incremental"|"rebuild", processed, pages, total?, startedAt, updatedAt}`. It is transient, present on `MailboxView.progress` / `/api/status` / `/api/mailboxes/{id}/sync` only while that mailbox's run is in flight, and cleared when the run finishes. `total` is the provider-reported inbox size when known.
 - `GET /api/mailboxes/{id}/sync` → `{mailboxId, states:[SyncState], paused, possibleGap, progress?}`.
@@ -657,7 +664,7 @@ opaque notification token and redirect to a validated local SPA route
 
 ### 6.3 Messages, search, reader actions
 
-- `GET /api/messages?mailboxId=&folderId=&folderRole=&filter=all|unread|flagged&q=&beforeTime=&beforeId=&limit=&fallback=&threaded=` → `{messages:[MessageRow], threads?:[{key,mailboxId,threadKey,latestId,messageCount,unreadCount,flaggedCount,hasAttachments,messages:[MessageRow]}], nextCursor?:{beforeTime,beforeId}, source:"cache"|"provider", exhausted?:bool, providerErrors?:[{mailboxId, mailboxName?, mailboxEmail?, error}]}`. Default folderRole=inbox (unified inbox across mailboxes); each row includes `mailboxName`, `mailboxEmail` and `threadKey`. `beforeTime` RFC3339 + `beforeId`. Without `fallback` the endpoint only reads cached metadata. With `fallback=true` and cache exhausted for the scope, it asks each backing provider (`ListOlder`: Gmail `before:` query, Graph `receivedDateTime le` filter, IMAP `SEARCH BEFORE` with overlap; all apply unread/flagged filters server-side and re-check exact timestamps) for older rows, upserts metadata with merged folder membership (no arrivals, notifications or archive jobs), and re-queries the cache under the same cursor. The response uses `source:"provider"` when providers were consulted, sets `exhausted:true` only when the cache and every mailbox provider have no older matches, and reports per-mailbox failures in `providerErrors` without ending the list or dropping successful rows. Scopes that cannot be mapped to a provider (text search, non-Inbox aggregate roles) remain cache-only. With `threaded=true`, pages are ordered and paginated by each thread's newest matching message; every thread carries all cached messages of that thread in the same folder scope (oldest first), while unread/flagged/search filters decide whether the thread appears without hiding other members. The threaded response always carries a boundary `nextCursor` when it contains threads so the client can request older provider pages. Search endpoints never group results.
+- `GET /api/messages?mailboxId=&folderId=&folderRole=&filter=all|unread|flagged&q=&beforeTime=&beforeId=&limit=&fallback=&threaded=` → `{messages:[MessageRow], threads?:[{key,mailboxId,threadKey,latestId,messageCount,unreadCount,flaggedCount,hasAttachments,messages:[MessageRow]}], nextCursor?:{beforeTime,beforeId}, source:"cache"|"provider", exhausted?:bool, providerErrors?:[{mailboxId, mailboxName?, mailboxEmail?, error}]}`. Default folderRole=inbox (unified inbox across mailboxes); each row includes `mailboxName`, `mailboxEmail` and `threadKey`. `beforeTime` RFC3339 + `beforeId`. Without `fallback` the endpoint only reads local metadata; it sets `exhausted:true` when the result has no more rows and every backing folder's header index is complete. With `fallback=true`: if every backing folder index is complete, no provider is contacted and the response is locally `exhausted:true`; otherwise only incomplete backing folders ask their provider (`ListOlder`: Gmail `before:` query, Graph `receivedDateTime le` filter, IMAP `SEARCH BEFORE` with overlap; all apply unread/flagged filters server-side and re-check exact timestamps) for older rows, upsert metadata with merged folder membership (no arrivals, notifications or archive jobs), and re-query the cache under the same cursor. The response uses `source:"provider"` when providers were consulted, sets `exhausted:true` only when every incomplete backing provider has no older matches, and reports per-mailbox failures in `providerErrors` without ending the list or dropping successful rows. Scopes that cannot be mapped to a provider (text search, non-Inbox aggregate roles) remain cache-only. With `threaded=true`, pages are ordered and paginated by each thread's newest matching message; every thread carries all cached messages of that thread in the same folder scope (oldest first), while unread/flagged/search filters decide whether the thread appears without hiding other members. The threaded response always carries a boundary `nextCursor` when it contains threads so the client can request older provider pages. Search endpoints never group results.
 - `GET /api/messages/{id}` (read-only, never marks read or creates arrivals; fetch body on open; works for uncached search results without writing metadata) → `MessageDetail`. Provider-derived content is kept in a bounded process-memory LRU (24 messages, 64 MiB, 10 minutes) and persisted as gzip-compressed raw MIME plus a capability header under `<dataDir>/reader-cache/`, keyed by hashed mailbox/message IDs (0600, atomic writes). Persistent entries never expire or get evicted automatically; clearing metadata or rebuilding leaves them intact, while explicit body-cache clear or mailbox removal deletes them. Flags, settings, exceptions and one-time grants are evaluated fresh on every request; unsubscribe/receipt action preparation and confirmation bypass the cache.
 - Prefetch and archive cache a partial MIME body for messages with ordinary attachments: display headers, text/plain and text/html parts, and referenced `cid:` inline images only. Attachment metadata (filename, type, size, inline) is persisted alongside the body with a private provider reference; attachment bytes are fetched only when the user downloads or opens the attachment through `GET /api/messages/{id}/attachments/{partId}`. Gmail and Graph body-only messages (no ordinary attachments or inline images) reuse the fetched full payload to build a body-only MIME without a second raw request; the exact original raw MIME is fetched on demand for DKIM verification actions or raw export. Messages with inline images only keep the original raw MIME in one fetch, and IMAP keeps the complete raw MIME when no attachments exist. Prefetched remote images are stored in the same private reader cache under hashed `ri_...` keys. `GET /api/messages/{id}/remote-images/{imageId}` serves a cached image only after re-evaluating the current persistent privacy policy and session; one-time grants are not used by prefetch. Settings `sync.prefetchNewBodies` (default true) enqueue arrival jobs only for genuine new arrivals. History download is per-mailbox and starts only from the post-add range dialog or the settings action.
   ```
@@ -696,7 +703,7 @@ opaque notification token and redirect to a validated local SPA route
 - `GET /api/messages/{id}/eml` → raw RFC 5322 attachment: `application/octet-stream`, `Content-Disposition: attachment; filename="message.eml"`, nosniff.
 - `GET /api/messages/{id}/attachments/{partId}` → attachment bytes streamed with `Content-Disposition: attachment`, sanitized filename, nosniff. Not inline HTML; only safe raster content may be inline.
 - `POST /api/messages/mutate` `{ids:[...], op:"read"|"unread"|"flag"|"unflag"|"archive"|"trash"|"junk"|"not_junk"|"move"|"add_label"|"remove_label", folderId?}` → `{results:[{id, ok, error?, unsupported?:bool}]}`. Per-message failures; unsupported capability returns `unsupported:true` and changes nothing. `junk`/`not_junk` require `CapabilitySet.junk` and evict the local cache row after success (Gmail SPAM/INBOX labels, Graph junkemail/inbox, IMAP move to junk/inbox). Updates cache flags on success but never fabricates success. Read marking is invoked by the UI only after successful display and the configured delay; list fetch/preview/notification never calls it.
-- `GET /api/search/local?q=&mailboxId=&folderId=&conditions=<JSON>&match=all|any&...&limit=` → `{messages:[MessageRow], total?, nextCursor?}` over cached metadata and snippets (no local body index). `conditions` is a JSON array of `{field,op,value?}` rows (max 20): text fields `from|to|cc|subject` accept `contains|not_contains|equals|not_equals|begins_with|ends_with`; `body` is provider-only; `date` accepts `before|after` with a UTC `YYYY-MM-DD` day; `size` accepts `larger|smaller` in bytes; `unread|flagged|attachment` accept `is|is_not`. `match` selects AND/OR across all condition rows; legacy `from/to/cc/subject/q` text fields still use the legacy semantics and are ANDed with the condition group. `nextCursor` preserves the scan-cap pagination contract.
+- `GET /api/search/local?q=&mailboxId=&folderId=&conditions=<JSON>&match=all|any&...&limit=` → `{messages:[MessageRow], total?, nextCursor?}` over persisted headers, metadata and snippets (no local body index); free-text `q` also matches Reply-To, List-ID and Message-ID. `conditions` is a JSON array of `{field,op,value?}` rows (max 20): text fields `from|to|cc|subject` accept `contains|not_contains|equals|not_equals|begins_with|ends_with`; `body` is provider-only; `date` accepts `before|after` with a UTC `YYYY-MM-DD` day; `size` accepts `larger|smaller` in bytes; `unread|flagged|attachment` accept `is|is_not`. `match` selects AND/OR across all condition rows; legacy `from/to/cc/subject/q` text fields still use the legacy semantics and are ANDed with the condition group. `nextCursor` preserves the scan-cap pagination contract.
 - `POST /api/search/providers` `{query:{text?,conditions?:[{field,op,value?}],from?,to?,cc?,subject?,body?:bool,hasAttachment?:bool,matchAny?:bool,since?,before?,unreadOnly?,flaggedOnly?:bool}, mailboxes:[{mailboxId, pageToken?}], limit?}` → `{results:[{mailboxId, mailboxName, status:"ok"|"error"|"timeout", error?, unsupported:[], partial:bool, warning?, messages:[MessageRow], nextPageToken?}]}`. Never fail the whole request for one mailbox; failed/timed-out mailboxes return explicit non-ok status with empty messages and must not be shown as zero results. Condition rows use the same schema as local search; `matchAny` selects AND/OR across the condition group. Filters or operators unsupported by a provider are listed in `unsupported` (never silently dropped), using `field:op` tokens for condition rows; partial results labelled. Use a bounded timeout per mailbox. Gmail/Graph implement attachment and status conditions where supported; IMAP reports attachment conditions as unsupported.
 - Unsubscribe:
   - `POST /api/messages/{id}/unsubscribe/prepare` `{method:"one_click"|"https"|"mailto", uriIndex?:int}` →
@@ -746,12 +753,12 @@ opaque notification token and redirect to a validated local SPA route
 - `DELETE /api/notifications/rules/{id}`; `PUT /api/notifications/rules/order` `{ids:[...]}` full permutation.
 - `POST /api/notifications/rules/preview` `{rule?: RuleInput, event:{mailboxId, from?, listId?, subject?, receivedAt?, unread?}, destinationIds?}` → `{decision, decidingRule?, wouldBeOverriddenBy?, selectedDestinations:[{id,name,privacyMax,allowedFields,title,body}], skippedTargets:[{id,name,reason}], payloadPreview}`. Dry run only; no delivery/job/ledger writes.
 - `GET /api/notifications/jobs?mailboxId=&destinationId=&status=&limit=` → `{jobs:[JobView]}` (sanitized errors/payload); `POST /api/notifications/jobs/{id}/replay` `{confirm:true}` → revalidates current destination/permissions and re-queues terminal failed/canceled job to the same destination (creates/reuses same event+destination; if destination config changed, privacy intersected; never to a different endpoint). `POST /api/notifications/jobs/{id}/cancel` optional. `GET /api/notifications/events?mailboxId=&limit=` → arrival ledger.
-- `GET /api/status` → `{version, startedAt, setupComplete, database:{engine,healthy}, workersPaused, mailboxes:[{id,name,provider,email,state,lastSuccessAt,lastAttemptAt,nextRunAt,lastError,possibleGap,gapNote,initialSync,running,progress?,archive?,realtime?}], syncStates:[...], cache:CacheStats, notifications:{pendingJobs,failedJobs}, pendingListener?}`. `cache` includes `messageImages` and `messageImageBytes` for the durable image cache; `realtime` reports `{state,lastError}` for push channels.
+- `GET /api/status` → `{version, startedAt, setupComplete, database:{engine,healthy}, workersPaused, mailboxes:[{id,name,provider,email,state,lastSuccessAt,lastAttemptAt,nextRunAt,lastError,possibleGap,gapNote,initialSync,running,progress?,archive?,headerIndex?,realtime?}], syncStates:[...], cache:CacheStats, notifications:{pendingJobs,failedJobs}, pendingListener?}`. `headerIndex` is `HeaderIndexProgress`; `cache` includes `messageImages` and `messageImageBytes` for the durable image cache; `realtime` reports `{state,lastError}` for push channels.
 - `GET /api/events` (session cookie, SSE) → long-lived `text/event-stream` carrying coarse JSON hints `{kind,id,mailboxId?,reason?}` such as `mailbox-changed`, never message content or credentials. The stream sends heartbeat comments every 20 seconds and is excluded from the runtime request gate. UI clients share one EventSource and refresh authoritative state from the API; polling remains the fallback.
 - `POST /api/providers/graph/notifications` (public raw route, no session or CSRF) → Microsoft Graph validation handshake (`?validationToken=`) echoes the URL-decoded token as `text/plain` 200; change/lifecycle notifications verify `subscriptionId` and constant-time SHA-256 `clientState`, return 202 promptly, and only wake Inbox sync or renew subscription state. Request body is capped at 1 MiB.
-- `POST /api/maintenance/pause-workers` / `POST /api/maintenance/resume-workers` → pause/resume background sync, retention and notification dispatch (and outbound work). `{workersPaused:true}`; UI disables/indicates paused.
-- `POST /api/maintenance/clear-cache` `{mailboxId?}` → clears recent metadata / folders; keeps drafts, uploads, arrival ledger, attempts, settings and durable message bodies. `{cleared:int64}`.
-- `POST /api/maintenance/rebuild-cache` `{mailboxId?}` → queues a background rebuild for each target that clears metadata and resets the baseline cursor so a fresh baseline is taken without replaying old alerts; flags possible gap where needed. Returns immediately `{rebuilding:true, started?, coalesced?}`; an in-flight or queued rebuild is coalesced rather than duplicated, and the run continues if the page closes. While running it is visible through `MailboxView.progress` / `/api/status` with `phase:"rebuild"`.
+- `POST /api/maintenance/pause-workers` / `POST /api/maintenance/resume-workers` → pause/resume background sync, header indexing and notification dispatch (and outbound work). `{workersPaused:true}`; UI disables/indicates paused.
+- `POST /api/maintenance/clear-cache` `{mailboxId?}` → clears local metadata, headers and folders and drops header-index state so the worker re-baselines; keeps drafts, uploads, arrival ledger, attempts, settings and durable message bodies. `{cleared:int64}`.
+- `POST /api/maintenance/rebuild-cache` `{mailboxId?}` → queues a background rebuild for each target that clears metadata and resets the baseline cursor so a fresh baseline is taken without replaying old alerts; drops header-index state so it rebuilds from a fresh baseline and flags possible gap where needed. Returns immediately `{rebuilding:true, started?, coalesced?}`; an in-flight or queued rebuild is coalesced rather than duplicated, and the run continues if the page closes. While running it is visible through `MailboxView.progress` / `/api/status` with `phase:"rebuild"`.
 - `POST /api/maintenance/clear-body-cache` `{mailboxId?}` → deletes durable cached message bodies and prefetched remote images for one or all mailboxes (cache files only; metadata, drafts, uploads and settings stay intact). `{cleared:int64}`. `GET /api/status` `cache.messageBodies` / `cache.messageBodyBytes` report the body cache count and disk bytes; `cache.messageImages` / `cache.messageImageBytes` report the image cache. Content jobs for deleted mailboxes are removed with the mailbox.
 - `GET /api/instance` → `{listener, pendingListener?, listenerDeadline?, publicBaseUrl, dataDir, database:{engine, sqlitePath?, postgres:{host,port,database,user,sslMode,caCertConfigured,connectTimeoutSeconds,poolSize}}, allowlist:[{service,host,port}], callbacks:{gmail,graph}, oauth:{gmail:{clientId,hasSecret,callbackUrl}, graph:{...}}}` (never secret values).
 - `PUT /api/instance/network` `{publicBaseUrl?, privateAllowlist?}` → validates URL/entries, clears allowlist entries replaced (lists replace), returns instance view. Changing publicBaseUrl previews callback URL changes (response includes callbacks).
@@ -822,13 +829,14 @@ opaque notification token and redirect to a validated local SPA route
   window, recovery credential unlock flow. Password hash Argon2id. Recovery credential
   independent of password.
 - **providers**: Gmail REST (history sync, list/get raw, labels/modify, trash, send
-  raw MIME, search q mapping, metadata headers incl. List-ID), Microsoft Graph REST
+  raw MIME, search q mapping, full metadata headers incl. List-ID without field
+  filtering, mailbox-wide history header sync), Microsoft Graph REST
   (immutable IDs `Prefer: IdType="ImmutableId"`, paginated message listing with
   received-time window + overlap, folder listing/well-known folders, raw MIME via
   `/$value`, move/delete/flag, sendMail 202, search limitations surfaced, List-ID via
-  internetMessageHeaders where available), IMAP/SMTP (IMAP4rev2 client library:
+  internetMessageHeaders where available, per-folder delta header sync), IMAP/SMTP (IMAP4rev2 client library:
   mandatory TLS/STARTTLS, EXAMINE/select UIDVALIDITY+UIDNEXT, uid fetch with flags,
-  envelope + BODY.PEEK headers, body/attachments on demand, SEARCH mappings, safe
+  envelope + full BODY.PEEK[HEADER] fetch, body/attachments on demand, SEARCH mappings, safe
   targeted MOVE/COPY/STORE flags, archive mapping, trash; SMTP submission with
   implicit TLS or mandatory STARTTLS, per-recipient RCPT outcomes for partial
   acceptance, Sent policy server or APPEND to mapped Sent folder, append failure is
@@ -852,9 +860,19 @@ opaque notification token and redirect to a validated local SPA route
   manual rebuild re-baselines silently with possible-gap flag; page changes, ledger
   claims, matched jobs and completed cursor are persisted in short transactions
   (network outside tx; cursor committed when done; crash between pages is safe);
-  retention pruning per mailbox (increasing backfills silently, decreasing never
-  deletes drafts/uploads); arrival evaluation passes only: mailbox enable, catch-up
+  arrival evaluation passes only: mailbox enable, catch-up
   age, unread policy, then rules.
+- **header index**: durable `header.index.state.<mailboxId>` progress in meta
+  (status, paused, folder list with baseline flag, cursor, page token, next check
+  and reconcile times). Active mailboxes are initialized automatically on upgrade;
+  Junk and Trash are skipped. Gmail uses one mailbox-wide history stream over all
+  labels; Graph uses a per-folder delta stream with `@removed` handling and
+  expired-cursor rebuild; IMAP reuses UID/UIDVALIDITY sync plus a 12-hour UID/FLAGS
+  reconcile. Pages persist events with merged memberships and raw headers only:
+  no arrivals, notifications, content jobs or read state. Incremental checks run
+  at `sync.headerIndexMinutes` (default 30); failed folders are retryable via the
+  API or UI and cache clear/rebuild removes the state. Complete folders make list
+  requests local-only and set `exhausted` without provider calls.
 - **notifications**: rule matching semantics from DESIGN §5 (disabled rules skipped;
   first match wins; mute ends evaluation; every populated field must match, OR within
   a field; parsed addresses/domains; exact List-ID identifier; case-insensitive
@@ -867,7 +885,7 @@ opaque notification token and redirect to a validated local SPA route
   deep link; topic alone is not access control warning), webhook: fixed HTTPS URL,
   versioned JSON `{version,event_id,type,received_at,url,...allowed fields}` optional
   bearer secret header; `event_id` stable on retry; opaque deep link token (random,
-  hashed in notify_links, expires by retention). Job per event+destination unique;
+  hashed in notify_links, expires after 30 days). Job per event+destination unique;
   attempt recorded (attempts, next retry, sanitized error/status); retries on
   timeout/429/5xx/transient with exponential backoff+jitter bounded by maxAttempts;
   permanent errors stop; cancel before every attempt (including first) if
@@ -1075,13 +1093,13 @@ This is getting long; let's continue but avoid overanalyzing inside doc. Worker 
     copy; unsaved input preserved on errors); send result states accepted, partial
     (list failed recipients), rejected, unknown (never auto-resend; retry explicit
     with confirmation), Sent-append warning; reply/forward quick actions.
-  - Search: local search across cached metadata (mailbox/folder/sender/recipient/
-    Cc/subject/content snippet/date/flags/attachments) with match-all/any text
+  - Search: local search across indexed headers and metadata (mailbox/folder/sender/recipient/
+    Cc/Reply-To/List-ID/Message-ID/subject/content snippet/date/flags/attachments) with match-all/any text
     conditions. Provider search tab checks selected mailboxes, shows
     per-mailbox status (ok/error/timeout, unsupported filters, partial warning),
     results with mailbox name, continuation ("load more") per mailbox; never shows
-    a failed mailbox as zero results; opening old result does not cache metadata/
-    expand retention; "Search older mail" from Inbox. Message rows expose a
+    a failed mailbox as zero results; opening an old result does not create
+    arrival records or memberships; "Search older mail" from Inbox. Message rows expose a
     right-click and More menu for open, reply/reply-all/forward, read/unread,
     flag, archive, move-to-folder, junk/not-junk and trash. Switching mailbox,
     folder or filter immediately clears the previous list and shows a loading
