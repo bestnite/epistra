@@ -1053,7 +1053,7 @@
 </Dialog>
 
 <!-- IMAP/SMTP add dialog -->
-<Dialog bind:open={addOpen} title={t('settings.connections.addImapTitle')} size="xl">
+<Dialog bind:open={addOpen} title={t('settings.connections.addImapTitle')} size="xl" closeOnOutsideClick={false}>
   <form class="flex flex-col gap-3" onsubmit={(e) => { e.preventDefault(); void createMailbox(); }}>
     {#if createError}
       <Banner variant="destructive" role="alert">
