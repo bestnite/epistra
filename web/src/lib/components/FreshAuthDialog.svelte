@@ -40,8 +40,8 @@
 
 <Dialog.Root bind:open={app.reauth.open} onOpenChange={handleOpenChange}>
   <Dialog.Portal>
-    <Dialog.Overlay class="dialog-overlay" />
-    <Dialog.Content class="dialog-content max-w-[28rem] animate-in" interactOutsideBehavior="ignore" onEscapeKeydown={(e) => { if (app.reauth.pending) e.preventDefault(); }}>
+    <Dialog.Overlay class="dialog-overlay dialog-overlay-top" />
+    <Dialog.Content class="dialog-content dialog-content-top max-w-[28rem] animate-in" interactOutsideBehavior="ignore" onEscapeKeydown={(e) => { if (app.reauth.pending) e.preventDefault(); }}>
       <div class="dialog-header">
         <div class="flex items-start gap-2.5">
           <span class="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-full bg-muted"><ShieldCheck class="size-4 text-muted-foreground" aria-hidden="true" /></span>

@@ -532,6 +532,11 @@
     box-shadow: var(--shadow-pop);
     outline: none;
   }
+  /* Fresh-auth prompts must stay above any dialog that triggered them. Portals
+     share one stacking context on <body>; source order alone is not enough
+     because the trigger dialog's portal may have been mounted later. */
+  .dialog-overlay-top { z-index: 100; }
+  .dialog-content-top { z-index: 105; }
   @media (max-width: 640px) {
     .advanced-search-dialog {
       width: calc(100vw - 1rem);

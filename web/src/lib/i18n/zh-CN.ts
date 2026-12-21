@@ -1516,7 +1516,7 @@ export const zhCN = {
   'settings.notifications.topic': 'ntfy 主题',
   'settings.notifications.priority': '优先级（1–5）',
   'settings.notifications.titleFormat': '标题格式（仅纯文本）',
-  'settings.notifications.titleFormatHint': '支持 {mailbox_label}、{from}、{subject} 占位符。',
+  'settings.notifications.titleFormatHint': '支持 {mailbox_label}、{from}、{subject} 占位符。留空时，完整内容等级使用邮件主题，其他等级使用邮箱名称；都不可用时显示 New mail。',
   'settings.notifications.clickLink': '包含返回邮件的登录后链接',
   'settings.notifications.token': 'ntfy 访问令牌（只写）',
   'settings.notifications.webhookSecret': 'Webhook Bearer 密钥（只写）',

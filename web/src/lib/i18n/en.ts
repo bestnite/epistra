@@ -1517,7 +1517,7 @@ export const en: Record<MessageKey, string> = {
   'settings.notifications.topic': 'ntfy topic',
   'settings.notifications.priority': 'Priority (1–5)',
   'settings.notifications.titleFormat': 'Title format (plain text only)',
-  'settings.notifications.titleFormatHint': 'Supports {mailbox_label}, {from} and {subject} placeholders.',
+  'settings.notifications.titleFormatHint': 'Supports {mailbox_label}, {from} and {subject} placeholders. When empty, full disclosure uses the subject; other levels use the mailbox name, falling back to New mail.',
   'settings.notifications.clickLink': 'Include a signed-in link to the message',
   'settings.notifications.token': 'ntfy access token (write-only)',
   'settings.notifications.webhookSecret': 'Webhook bearer secret (write-only)',

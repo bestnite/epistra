@@ -699,7 +699,7 @@
           <span class="label-text">{t('settings.notifications.titleFormat')}</span>
           <HintTip text={t('settings.notifications.titleFormatHint')} ariaLabel={t('common.helpLabel', { label: t('settings.notifications.titleFormat') })} />
         </span>
-        <Input bind:value={form.titleFormat} placeholder={"{sender} · {subject}"} aria-label={t('settings.notifications.titleFormat')} />
+        <Input bind:value={form.titleFormat} aria-label={t('settings.notifications.titleFormat')} />
       </label>
       {#if form.kind !== 'webpush'}
         <label class="flex items-center gap-2 self-end pb-1 text-xs">
