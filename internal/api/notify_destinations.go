@@ -16,6 +16,7 @@ import (
 	"mail/internal/app"
 	"mail/internal/domain"
 	"mail/internal/notifications"
+	"mail/internal/settings"
 )
 
 const (
@@ -751,6 +752,9 @@ func (s *Server) handleNotifyDestinationDelete(ctx context.Context, in *notifyDe
 			return err
 		}
 		canceled = n
+		if err := settings.PruneNotifyFallbackDestination(ctx, st, in.ID); err != nil {
+			return err
+		}
 		return st.Destinations().DeleteDestination(ctx, in.ID)
 	})
 	if err != nil {

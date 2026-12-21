@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -780,6 +781,67 @@ func TestNotifyDestinationsAPI(t *testing.T) {
 	}
 	status, _, body = f.mutate(http.MethodDelete, "/api/notifications/destinations/"+hookID, nil)
 	notifyTestExpect(t, "delete missing", status, http.StatusNotFound, body)
+}
+
+func TestNotifyDestinationDeletePrunesFallbackSettings(t *testing.T) {
+	f := newNotifyTestFixture(t)
+	keep := f.addDestination(&domain.Destination{
+		ID: "dst_fallback_keep", Name: "Keep", Kind: notifications.KindNtfy, Enabled: true,
+		PrivacyMax: notifications.PrivacySubject, Endpoint: "https://ntfy.example", Topic: "alerts",
+	})
+	drop := f.addDestination(&domain.Destination{
+		ID: "dst_fallback_drop", Name: "Drop", Kind: notifications.KindNtfy, Enabled: true,
+		PrivacyMax: notifications.PrivacySubject, Endpoint: "https://ntfy.example", Topic: "drop",
+	})
+	other := &domain.Mailbox{
+		ID: "mb_notify_other", Name: "Other", Provider: domain.ProviderGmail,
+		Email: "other@example.test", State: domain.MailboxActive,
+	}
+	if err := f.core.Store.Mailboxes().CreateMailbox(f.ctx, other); err != nil {
+		t.Fatalf("create other mailbox: %v", err)
+	}
+	setFallback := func(scope settings.Scope, owner string, ids []string) {
+		t.Helper()
+		raw, err := json.Marshal(ids)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := f.core.Settings.Set(f.ctx, scope, owner, map[string]json.RawMessage{
+			settings.KeyNotifyFallback: raw,
+		}); err != nil {
+			t.Fatalf("set %s %s fallback: %v", scope, owner, err)
+		}
+	}
+	setFallback(settings.ScopeGlobal, "global", []string{drop.ID, keep.ID})
+	setFallback(settings.ScopeMailbox, f.mailbox.ID, []string{keep.ID, drop.ID})
+	setFallback(settings.ScopeMailbox, other.ID, []string{keep.ID})
+
+	f.makeFresh(t)
+	status, _, body := f.mutate(http.MethodDelete, "/api/notifications/destinations/"+drop.ID, nil)
+	notifyTestExpect(t, "delete referenced destination", status, http.StatusOK, body)
+
+	globalIDs, err := f.core.Settings.Strings(f.ctx, "", settings.KeyNotifyFallback)
+	if err != nil || !slices.Equal(globalIDs, []string{keep.ID}) {
+		t.Fatalf("global fallback after delete = %v, err=%v", globalIDs, err)
+	}
+	mailboxIDs, err := f.core.Settings.Strings(f.ctx, f.mailbox.ID, settings.KeyNotifyFallback)
+	if err != nil || !slices.Equal(mailboxIDs, []string{keep.ID}) {
+		t.Fatalf("mailbox fallback after delete = %v, err=%v", mailboxIDs, err)
+	}
+	otherIDs, err := f.core.Settings.Strings(f.ctx, other.ID, settings.KeyNotifyFallback)
+	if err != nil || !slices.Equal(otherIDs, []string{keep.ID}) {
+		t.Fatalf("unrelated fallback after delete = %v, err=%v", otherIDs, err)
+	}
+
+	raw, err := json.Marshal([]string{keep.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.core.Settings.Set(f.ctx, settings.ScopeGlobal, "global", map[string]json.RawMessage{
+		settings.KeyNotifyFallback: raw,
+	}); err != nil {
+		t.Fatalf("save fallback after delete: %v", err)
+	}
 }
 
 func TestNotifyRulesAPI(t *testing.T) {
