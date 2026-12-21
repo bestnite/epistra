@@ -4,6 +4,16 @@
 
 Epistra 是面向个人的自托管网页邮箱客户端，用一个本地账号管理多个邮箱。支持 Gmail、Outlook / Microsoft 365 和通用 IMAP/SMTP，后端是单个 Go 可执行文件并内嵌 Svelte 单页应用，数据保存在本地 SQLite（默认）或 PostgreSQL。
 
+## 截图
+
+| 统一收件箱 | 远程内容控制 |
+| :---: | :---: |
+| ![统一收件箱与阅读器](screenshots/inbox.png) | ![远程内容控制](screenshots/remote-content.png) |
+| **撰写邮件** | **本地搜索** |
+| ![撰写邮件](screenshots/compose.png) | ![本地搜索](screenshots/search.png) |
+| **通知路由** | **连接与邮箱** |
+| ![通知路由](screenshots/routing.png) | ![连接与邮箱](screenshots/connections.png) |
+
 ## 功能
 
 - **多邮箱**：通过 OAuth 接入 Gmail 与 Microsoft Graph，也支持通用 IMAP/SMTP；统一收件箱配合单邮箱文件夹、筛选与会话聚合。

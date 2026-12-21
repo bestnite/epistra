@@ -4,6 +4,16 @@ English | [简体中文](README.zh.md)
 
 Epistra is a self-hosted, web-first personal webmail client for one owner with multiple mailboxes. It connects to Gmail, Outlook / Microsoft 365 and generic IMAP/SMTP accounts, runs as a single Go binary with the Svelte SPA embedded, and stores its data locally in SQLite (default) or PostgreSQL.
 
+## Screenshots
+
+| Unified inbox | Remote content controls |
+| :---: | :---: |
+| ![Unified inbox and reader](screenshots/inbox.png) | ![Remote content controls](screenshots/remote-content.png) |
+| **Compose** | **Local search** |
+| ![Compose](screenshots/compose.png) | ![Local search](screenshots/search.png) |
+| **Notification routing** | **Connections and mailboxes** |
+| ![Notification routing](screenshots/routing.png) | ![Connections and mailboxes](screenshots/connections.png) |
+
 ## Features
 
 - **Multiple mailboxes** — Gmail and Microsoft Graph via OAuth, plus generic IMAP/SMTP, all in one unified inbox with per-mailbox folders, filters and conversation threads.
