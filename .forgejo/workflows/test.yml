@@ -1,4 +1,4 @@
-name: ci
+name: test
 on:
   push:
   pull_request:
@@ -49,40 +49,3 @@ jobs:
           pnpm gen:api
           cd ..
           git diff --exit-code -- web/openapi.json web/src/lib/api/schema.d.ts
-  release:
-    needs: test
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - {goos: linux, goarch: amd64}
-          - {goos: linux, goarch: arm64}
-          - {goos: darwin, goarch: amd64}
-          - {goos: darwin, goarch: arm64}
-          - {goos: windows, goarch: amd64}
-          - {goos: freebsd, goarch: amd64}
-    env:
-      CGO_ENABLED: "0"
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-          check-latest: true
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 10
-      - name: Build embedded frontend
-        run: |
-          cd web
-          pnpm install --frozen-lockfile
-          pnpm build
-      - name: Build release binary
-        run: |
-          suffix=""
-          if [ "${{ matrix.goos }}" = "windows" ]; then suffix=".exe"; fi
-          GOOS=${{ matrix.goos }} GOARCH=${{ matrix.goarch }} go build -trimpath -o "dist/mail-${{ matrix.goos }}-${{ matrix.goarch }}${suffix}" ./cmd/mail
