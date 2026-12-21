@@ -1221,6 +1221,7 @@
       oncompose={openCompose}
       onsearch={() => router.navigate('/search')}
       onconnect={() => openSettings('connections')}
+      onshortcut={(section) => openSettings(section)}
       onsettings={() => openSettings()}
       oneditidentity={(m) => openIdentitySettings(m, 'identity')}
       oneditfolders={(m) => openIdentitySettings(m, 'folders')}
@@ -1269,6 +1270,7 @@
           oncompose={openCompose}
           onsearch={() => { mobileSidebarOpen = false; router.navigate('/search'); }}
           onconnect={() => openSettings('connections')}
+          onshortcut={(section) => openSettings(section)}
           onsettings={() => openSettings()}
           oneditidentity={(m) => openIdentitySettings(m, 'identity')}
           oneditfolders={(m) => openIdentitySettings(m, 'folders')}

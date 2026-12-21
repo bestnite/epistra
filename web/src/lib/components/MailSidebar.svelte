@@ -11,8 +11,10 @@
   import {
     Inbox, Send, FileText, Trash2, ShieldAlert, Archive, Folder as FolderIcon, Mail, Pencil, Settings,
     LogOut, Sun, Moon, PanelLeftClose, PanelLeftOpen, Plus, X, Pause, TriangleAlert, Clock, LoaderCircle,
-    ChevronDown, MoreHorizontal, AtSign, FolderCog, RefreshCw, Plug, Copy
+    ChevronDown, MoreHorizontal, AtSign, FolderCog, RefreshCw, Plug, Copy, Mailbox, BellRing, Activity
   } from '@lucide/svelte';
+
+  type ShortcutSection = 'connections' | 'notifications' | 'maintenance';
 
   let {
     mailboxes = [],
@@ -39,6 +41,7 @@
     oncompose,
     onsearch,
     onconnect,
+    onshortcut,
     onsettings,
     onlogout,
     onresumeWorkers,
@@ -71,6 +74,7 @@
     oncompose: () => void;
     onsearch?: () => void;
     onconnect: () => void;
+    onshortcut: (section: ShortcutSection) => void;
     onsettings: () => void;
     onlogout: () => void;
     onresumeWorkers: () => void;
@@ -376,6 +380,16 @@
       {/if}
     </div>
     <div class="rail-foot">
+      <IconButton label={t('sidebar.manageMailboxes')} size="sm" onclick={() => onshortcut('connections')}>
+        <Mailbox class="size-4" aria-hidden="true" />
+      </IconButton>
+      <IconButton label={t('sidebar.notificationSettings')} size="sm" onclick={() => onshortcut('notifications')}>
+        <BellRing class="size-4" aria-hidden="true" />
+      </IconButton>
+      <IconButton label={t('sidebar.maintenance')} size="sm" onclick={() => onshortcut('maintenance')}>
+        <Activity class="size-4" aria-hidden="true" />
+      </IconButton>
+      <div class="rail-divider" aria-hidden="true"></div>
       <IconButton label={t('sidebar.settings')} size="sm" onclick={onsettings}>
         <Settings class="size-4" aria-hidden="true" />
       </IconButton>
@@ -552,16 +566,28 @@
   {/if}
 
   <div class="sidebar-foot">
-    <IconButton label={t('sidebar.settings')} size="sm" onclick={onsettings}>
-      <Settings class="size-4" aria-hidden="true" />
-    </IconButton>
-    <span class="spacer"></span>
-    <IconButton label={t('app.themeToggle')} size="sm" onclick={() => app.toggleTheme()}>
-      {#if app.isDark}<Sun class="size-3.5" aria-hidden="true" />{:else}<Moon class="size-3.5" aria-hidden="true" />{/if}
-    </IconButton>
-    <IconButton label={t('app.logout')} size="sm" onclick={onlogout}>
-      <LogOut class="size-3.5" aria-hidden="true" />
-    </IconButton>
+    <div class="foot-group">
+      <IconButton label={t('sidebar.manageMailboxes')} size="sm" onclick={() => onshortcut('connections')}>
+        <Mailbox class="size-4" aria-hidden="true" />
+      </IconButton>
+      <IconButton label={t('sidebar.notificationSettings')} size="sm" onclick={() => onshortcut('notifications')}>
+        <BellRing class="size-4" aria-hidden="true" />
+      </IconButton>
+      <IconButton label={t('sidebar.maintenance')} size="sm" onclick={() => onshortcut('maintenance')}>
+        <Activity class="size-4" aria-hidden="true" />
+      </IconButton>
+      <IconButton label={t('sidebar.settings')} size="sm" onclick={onsettings}>
+        <Settings class="size-4" aria-hidden="true" />
+      </IconButton>
+    </div>
+    <div class="foot-group foot-actions">
+      <IconButton label={t('app.themeToggle')} size="sm" onclick={() => app.toggleTheme()}>
+        {#if app.isDark}<Sun class="size-3.5" aria-hidden="true" />{:else}<Moon class="size-3.5" aria-hidden="true" />{/if}
+      </IconButton>
+      <IconButton label={t('app.logout')} size="sm" onclick={onlogout}>
+        <LogOut class="size-3.5" aria-hidden="true" />
+      </IconButton>
+    </div>
   </div>
   {/if}
 
