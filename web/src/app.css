@@ -1011,17 +1011,46 @@
   .tab.active { background: var(--popover); color: var(--foreground); }
 
   .batch-bar {
-    display: flex;
-    align-items: center;
-    gap: 0.25rem;
-    padding: 0.375rem 0.625rem 0.375rem 0.875rem;
-    border-top: 1px solid var(--border);
-    border-bottom: 1px solid var(--border);
-    background: var(--muted);
-    font-size: 0.75rem;
+    --batch-action-size: var(--control-h-sm);
+    margin: 0 0.75rem 0.5rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--card);
     flex: 0 0 auto;
+    overflow: hidden;
+  }
+  .batch-actions {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(var(--batch-action-size), 1fr));
+    gap: 0.125rem;
+    padding: 0.375rem;
+  }
+  .batch-actions .icon-btn {
+    width: 100%;
+    border-radius: var(--radius-sm);
+  }
+  .batch-actions .icon-btn:hover:not(:disabled) { background: var(--muted); color: var(--foreground); }
+  .select-toggle { position: relative; display: inline-flex; }
+  .select-count {
+    position: absolute;
+    top: -0.25rem;
+    right: -0.25rem;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 1rem;
+    height: 1rem;
+    padding: 0 0.25rem;
+    border-radius: 999px;
+    background: var(--primary);
+    color: var(--primary-foreground);
+    font-size: 0.625rem;
+    font-weight: 600;
+    line-height: 1;
+    pointer-events: none;
   }
   .message-scroll { flex: 1; min-height: 0; padding: 2px 0.75rem 1rem; }
+  .message-scroll.has-batch-toolbar { padding-top: 0; }
   .message-list { display: flex; flex-direction: column; gap: 0.5rem; }
   .thread-group { display: flex; flex-direction: column; gap: 0.375rem; }
   .thread-toggle, .thread-toggle-spacer { flex: 0 0 auto; width: 22px; height: 22px; margin-top: 1px; }
@@ -1340,6 +1369,7 @@
     .message-scroll { padding: 2px 0.625rem 1rem; }
     .list-tools { padding: 0 0.625rem 0.5rem; }
     .tabs-row { padding: 0 0.625rem 0.625rem; }
+    .batch-bar { margin: 0 0.625rem 0.5rem; }
     .pane-head { padding: 0 0.5rem 0 0.75rem; }
   }
   @media (max-width: 900px) {
@@ -1360,6 +1390,7 @@
     :root, :root.density-compact { --control-h: 2.5rem; --control-h-sm: 2.25rem; }
     .icon-btn { width: 2.5rem; height: 2.5rem; }
     .icon-btn-sm { width: 2.25rem; height: 2.25rem; }
+    .batch-bar { --batch-action-size: 2.25rem; }
     .nav-item { height: 40px; }
     .settings-nav button { height: 40px; }
     .folder-list .nav-item { height: 38px; }
