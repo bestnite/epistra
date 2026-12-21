@@ -19,14 +19,21 @@ Epistra 是面向个人的自托管网页邮箱客户端，用一个本地账号
 
 ### Docker
 
+使用 [compose.yaml](compose.yaml) 通过 Docker Compose 运行：
+
 ```bash
-mkdir -p data
-docker build -t epistra .
-docker run -d --name epistra --user "$(id -u):$(id -g)" -p 8080:8080 -v "$PWD/data:/data" epistra
+docker compose up -d
+docker compose logs epistra
+```
+
+或直接运行已发布的镜像：
+
+```bash
+docker run -d --name epistra -p 8080:8080 -v epistra-data:/data docker.io/nite07/epistra:latest
 docker logs epistra
 ```
 
-首次启动会在日志中输出一次性初始化代码。打开 `http://localhost:8080`，输入代码并完成初始化向导。镜像默认以非 root 用户运行；上面的 `--user` 使用宿主机当前用户 UID 启动，确保绑定挂载的数据目录可写。使用该镜像时请把监听地址保持为 `0.0.0.0:8080`，确保映射端口可访问；正式部署请配置 HTTPS 公开地址。
+首次启动会在日志中输出一次性初始化代码。打开 `http://localhost:8080`，输入代码并完成初始化向导。镜像以非 root 用户（UID 65532）运行，数据全部保存在 `/data`；上面的命名卷对该用户可写。使用该镜像时请把监听地址保持为 `0.0.0.0:8080`，确保映射端口可访问；正式部署请配置 HTTPS 公开地址。
 
 ### 从源码构建
 

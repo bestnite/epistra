@@ -1,0 +1,13 @@
+services:
+  epistra:
+    image: docker.io/nite07/epistra:latest
+    container_name: epistra
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    volumes:
+      # The image runs as UID 65532; a fresh named volume inherits /data ownership from the image.
+      - epistra-data:/data
+
+volumes:
+  epistra-data:

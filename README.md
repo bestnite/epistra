@@ -19,14 +19,21 @@ Epistra is a self-hosted, web-first personal webmail client for one owner with m
 
 ### Docker
 
+Run with Docker Compose using [compose.yaml](compose.yaml):
+
 ```bash
-mkdir -p data
-docker build -t epistra .
-docker run -d --name epistra --user "$(id -u):$(id -g)" -p 8080:8080 -v "$PWD/data:/data" epistra
+docker compose up -d
+docker compose logs epistra
+```
+
+Or run the published image directly:
+
+```bash
+docker run -d --name epistra -p 8080:8080 -v epistra-data:/data docker.io/nite07/epistra:latest
 docker logs epistra
 ```
 
-The first start prints a one-time setup code in the logs. Open `http://localhost:8080`, enter the code, and complete the setup wizard. The image runs as a non-root user; `--user` above runs it with your host UID so the bind-mounted data directory is writable. Keep the listener on `0.0.0.0:8080` when running this image so the published port stays reachable. Use an HTTPS public base URL for a real deployment.
+The first start prints a one-time setup code in the logs. Open `http://localhost:8080`, enter the code, and complete the setup wizard. The image runs as a non-root user (UID 65532) and keeps all data under `/data`; the named volume above is writable by that user. Keep the listener on `0.0.0.0:8080` when running this image so the published port stays reachable. Use an HTTPS public base URL for a real deployment.
 
 ### From source
 
