@@ -789,13 +789,20 @@
   }
   .sidebar-foot {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 2px;
     padding: 0.5rem 0.625rem;
     border-top: 1px solid var(--border);
     flex: 0 0 auto;
   }
-  .sidebar-foot .spacer { flex: 1; }
+  .foot-group {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    flex: 0 0 auto;
+  }
+  .foot-actions { margin-left: auto; }
   .sidebar.collapsed {
     width: 56px;
     flex: 0 0 56px;
