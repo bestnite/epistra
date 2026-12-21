@@ -30,6 +30,7 @@
   import IconButton from '$lib/components/ui/IconButton.svelte';
   import Dialog from '$lib/components/ui/Dialog.svelte';
   import AlertDialog from '$lib/components/ui/AlertDialog.svelte';
+  import HintTip from '$lib/components/ui/HintTip.svelte';
   import DropdownMenu, { type MenuItem } from '$lib/components/ui/DropdownMenu.svelte';
   import Tabs from '$lib/components/ui/Tabs.svelte';
   import Input from '$lib/components/ui/Input.svelte';
@@ -121,14 +122,13 @@
   let unsubAttempts = $state<UnsubscribeAttempt[]>([]);
   let unsubAttemptsLoading = $state(false);
   let unsubPrepared = $state<
-    | { kind: 'confirm'; actionId: string; targetHost: string; listId?: string; warning?: string; expiresAt?: string }
-    | { kind: 'open'; url: string; host: string; warning?: string }
+    | { kind: 'confirm'; actionId: string; targetHost: string; listId?: string; expiresAt?: string }
+    | { kind: 'open'; url: string; host: string }
     | null
   >(null);
   let unsubBusy = $state('');
   let unsubConfirming = $state(false);
   let unsubError = $state('');
-  let unsubOutcome = $state<{ status: string; httpStatus?: number; detail?: string; targetHost?: string; at?: string } | null>(null);
   let junkBusy = $state(false);
 
   // Related dialog
@@ -221,11 +221,6 @@
     if (showVia) parts.push(t('reader.receivedVia', { address: mailboxEmail }));
     return parts.length ? parts.join(' · ') : '—';
   });
-  const latestAttempt = $derived.by(() => {
-    if (!unsubAttempts.length) return null;
-    return [...unsubAttempts].sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''))[0] ?? null;
-  });
-
   const modeItems = $derived.by(() => {
     const modes = detail?.viewer.modes?.length ? detail.viewer.modes : ['html', 'simplified', 'text'];
     const names: Record<string, string> = { html: t('reader.modeHtml'), simplified: t('reader.modeSimplified'), text: t('reader.modeText') };
@@ -1245,7 +1240,6 @@
     const u = detail.viewer.shortcuts.unsubscribe;
     unsubOptions = [...(u.options || [])];
     unsubPrepared = null;
-    unsubOutcome = null;
     unsubError = '';
     unsubBusy = '';
     unsubConfirming = false;
@@ -1326,7 +1320,6 @@
             actionId: res.actionId,
             targetHost: res.targetHost,
             listId: res.listId,
-            warning: res.warning,
             expiresAt: res.expiresAt
           };
         } else {
@@ -1334,7 +1327,7 @@
         }
       } else if (opt.method === 'https') {
         if (res.kind === 'open') {
-          unsubPrepared = { kind: 'open', url: res.url, host: res.host, warning: res.warning };
+          unsubPrepared = { kind: 'open', url: res.url, host: res.host };
         } else {
           unsubError = t('unsub.prepareFailed', { reason: t('error.generic') });
         }
@@ -1362,13 +1355,25 @@
     try {
       const res = await api.unsubscribe.confirm(unsubPrepared.actionId);
       const att = res.attempt;
-      unsubOutcome = {
-        status: att.status,
-        httpStatus: att.httpStatus,
-        detail: att.detail,
-        targetHost: att.targetHost,
-        at: att.updatedAt || att.createdAt
-      };
+      const toastTitle = att.status === 'accepted'
+        ? t('unsub.oneClickAccepted')
+        : att.status === 'rejected'
+          ? t('unsub.oneClickRejected')
+          : att.status === 'unknown'
+            ? t('unsub.oneClickUnknown')
+            : attemptStatusText(att.status);
+      const toastBody = att.status === 'accepted'
+        ? t('unsub.oneClickAcceptedBody')
+        : att.status === 'rejected'
+          ? t('unsub.oneClickRejectedBody')
+          : att.status === 'unknown'
+            ? t('unsub.oneClickUnknownBody')
+            : '';
+      app.toast({
+        title: toastTitle,
+        description: [att.httpStatus ? `HTTP ${att.httpStatus}` : '', toastBody].filter(Boolean).join(' · ') || undefined,
+        variant: att.status === 'accepted' ? 'success' : att.status === 'rejected' ? 'destructive' : 'warning'
+      });
       unsubPrepared = null;
       await loadUnsubAttempts();
     } catch (err) {
@@ -2460,7 +2465,7 @@ hr{border:0;border-top:1px solid ${border};margin:1em 0;}
 </Dialog>
 
 <!-- Unsubscribe dialog -->
-<Dialog bind:open={unsubOpen} title={t('unsub.dialogTitle')} description={t('unsub.intro')} size="lg">
+<Dialog bind:open={unsubOpen} title={t('unsub.dialogTitle')} size="lg">
   {#if detail}
     <div class="flex flex-col gap-3">
       {#if (dataUrl?.bodyHint || Boolean(dataUrl?.bodyHintLinkIds?.length)) && !junkBlocked}
@@ -2476,34 +2481,17 @@ hr{border:0;border-top:1px solid ${border};margin:1em 0;}
         <span>{t('unsub.forwardedWarning')}</span>
       </Banner>
       {#if unsubError}<Banner variant="destructive">{unsubError}</Banner>{/if}
-      {#if unsubOutcome}
-        <div class={cn('rounded-md border p-3 text-xs', unsubOutcome.status === 'accepted' ? 'border-success-border bg-success-bg' : unsubOutcome.status === 'rejected' ? 'border-destructive/40 bg-destructive/5' : 'border-warning-border bg-warning-bg')} role="status">
-          <p class="flex items-center gap-1.5 font-semibold">
-            {#if unsubOutcome.status === 'accepted'}<CheckCircle2 class="size-4 text-success-fg" aria-hidden="true" />{:else if unsubOutcome.status === 'rejected'}<CircleAlert class="size-4 text-destructive" aria-hidden="true" />{:else}<Info class="size-4 text-warning-fg" aria-hidden="true" />{/if}
-            {unsubOutcome.status === 'accepted' ? t('unsub.oneClickAccepted') : unsubOutcome.status === 'rejected' ? t('unsub.oneClickRejected') : unsubOutcome.status === 'unknown' ? t('unsub.oneClickUnknown') : attemptStatusText(unsubOutcome.status)}
-          </p>
-          <p class="mt-1 leading-relaxed">
-            {unsubOutcome.status === 'accepted' ? t('unsub.oneClickAcceptedBody') : unsubOutcome.status === 'rejected' ? t('unsub.oneClickRejectedBody') : unsubOutcome.status === 'unknown' ? t('unsub.oneClickUnknownBody') : ''}
-          </p>
-          {#if unsubOutcome.httpStatus}<p class="mt-1 text-xs text-muted-foreground">HTTP {unsubOutcome.httpStatus}</p>{/if}
-        </div>
-      {:else if latestAttempt}
-        <div class="rounded-md border border-border bg-muted/35 p-2.5 text-xs" role="status">
-          <p class="font-semibold">{t('unsub.lastOutcome')}</p>
-          <p class="mt-0.5 flex flex-wrap items-center gap-1.5">
-            <Badge variant={latestAttempt.status === 'accepted' ? 'success' : latestAttempt.status === 'rejected' ? 'destructive' : 'warning'}>{attemptStatusText(latestAttempt.status)}</Badge>
-            <span class="text-muted-foreground">{methodLabel(latestAttempt.method)} · {latestAttempt.targetHost}</span>
-          </p>
-        </div>
-      {/if}
 
       <div>
-        <p class="mb-1.5 text-xs font-semibold">{t('unsub.method')}</p>
+        <p class="mb-1.5 flex items-center gap-1 text-xs font-semibold">
+          {t('unsub.method')}
+          <HintTip text={`${t('unsub.advertisedOrder')} ${t('unsub.listTokenNote')}`} ariaLabel={t('common.helpLabel', { label: t('unsub.method') })} />
+        </p>
         {#if unsubOptions.length === 0}
           <p class="text-xs text-muted-foreground">{t('unsub.noOptions')}</p>
         {:else}
           <ul class="flex flex-col gap-2">
-            {#each unsubOptions as opt, i (opt.method)}
+            {#each unsubOptions as opt (opt.method)}
               {@const blocked = opt.method === 'one_click' ? oneClickBlockReason(opt) : !opt.eligible ? (opt.reason || t('unsub.methodUnavailable')) : ''}
               {@const disabled = Boolean(blocked) || Boolean(unsubBusy) || unsubConfirming}
               <li class="rounded-md border border-border bg-background p-2.5">
@@ -2511,19 +2499,19 @@ hr{border:0;border-top:1px solid ${border};margin:1em 0;}
                   <div class="min-w-0 flex-1">
                     <p class="flex flex-wrap items-center gap-1.5 text-sm font-medium">
                       <span>{methodLabel(opt.method)}</span>
-                      <Badge variant={blocked ? 'warning' : 'success'}>{blocked ? t('unsub.ineligible') : t('unsub.eligible')}</Badge>
+                      {#if opt.method === 'one_click'}
+                        <HintTip text={t('unsub.oneClickWarning')} ariaLabel={t('common.helpLabel', { label: t('unsub.method.one_click') })} />
+                      {:else if opt.method === 'https'}
+                        <HintTip text={t('unsub.openPageHint', { host: opt.host || '…' })} ariaLabel={t('common.helpLabel', { label: t('unsub.method.https') })} />
+                      {:else if opt.method === 'mailto'}
+                        <HintTip text={t('unsub.prepareEmailHint')} ariaLabel={t('common.helpLabel', { label: t('unsub.method.mailto') })} />
+                      {/if}
+                      {#if blocked}<Badge variant="warning">{t('unsub.ineligible')}</Badge>{/if}
                     </p>
                     {#if opt.host || opt.address}
                       <p class="mt-0.5 break-all font-mono text-xs text-muted-foreground">{opt.host || opt.address}</p>
                     {/if}
                     {#if blocked}<p class="mt-1 text-xs text-muted-foreground">{t('unsub.methodUnavailableReason', { reason: blocked })}</p>{/if}
-                    {#if opt.method === 'one_click'}
-                      <p class="mt-1 text-xs leading-relaxed text-muted-foreground">{t('unsub.oneClickWarning')}</p>
-                    {:else if opt.method === 'https'}
-                      <p class="mt-1 text-xs leading-relaxed text-muted-foreground">{t('unsub.openPageHint', { host: opt.host || '…' })}</p>
-                    {:else if opt.method === 'mailto'}
-                      <p class="mt-1 text-xs leading-relaxed text-muted-foreground">{t('unsub.prepareEmailHint')}</p>
-                    {/if}
                   </div>
                   <div class="flex shrink-0 items-center gap-1.5">
                     {#if opt.method === 'one_click'}
@@ -2543,13 +2531,9 @@ hr{border:0;border-top:1px solid ${border};margin:1em 0;}
                     {/if}
                   </div>
                 </div>
-                {#if opt.method === 'one_click' && unsubPrepared?.kind === 'confirm' && i >= 0}
-                  <!-- confirmation panel appears once below the list -->
-                {/if}
               </li>
             {/each}
           </ul>
-          <p class="mt-1.5 text-xs text-muted-foreground">{t('unsub.advertisedOrder')} {t('unsub.listTokenNote')}</p>
         {/if}
       </div>
 
@@ -2557,8 +2541,6 @@ hr{border:0;border-top:1px solid ${border};margin:1em 0;}
         <div class="rounded-md border border-primary/40 bg-accent p-3" role="group" aria-label={t('unsub.oneClickSubmit')}>
           <p class="text-xs font-semibold">{t('unsub.oneClickSubmit')}</p>
           <p class="mt-1 text-xs">{t('unsub.oneClickTarget', { host: unsubPrepared.targetHost })}</p>
-          {#if unsubPrepared.warning}<p class="mt-1 text-xs text-muted-foreground">{unsubPrepared.warning}</p>{/if}
-          <p class="mt-1 text-xs text-muted-foreground">{t('unsub.oneClickWarning')}</p>
           <div class="mt-2 flex flex-wrap items-center gap-2">
             <Button variant="primary" size="sm" loading={unsubConfirming} disabled={unsubConfirming} onclick={confirmOneClick}>
               {unsubConfirming ? t('unsub.oneClickSubmitting') : t('unsub.oneClickSubmit')}
@@ -2570,8 +2552,6 @@ hr{border:0;border-top:1px solid ${border};margin:1em 0;}
       {:else if unsubPrepared?.kind === 'open'}
         <div class="rounded-md border border-border bg-muted/40 p-3">
           <p class="text-xs font-semibold">{t('unsub.openPage')}</p>
-          <p class="mt-1 text-xs">{t('unsub.openPageHint', { host: unsubPrepared.host })}</p>
-          {#if unsubPrepared.warning}<p class="mt-1 text-xs text-warning-fg">{unsubPrepared.warning}</p>{/if}
           <div class="mt-2 flex flex-wrap items-center gap-2">
             <Button variant="primary" size="sm" onclick={openPreparedPage}><ExternalLink class="size-3.5" aria-hidden="true" /> {t('unsub.openExternalNow', { host: unsubPrepared.host })}</Button>
             <Button variant="outline" size="sm" onclick={() => copyLabeled(unsubPrepared?.kind === 'open' ? unsubPrepared.url : '', t('unsub.copyLink'))}><Copy class="size-3.5" aria-hidden="true" /> {t('unsub.copyLink')}</Button>
@@ -2584,33 +2564,33 @@ hr{border:0;border-top:1px solid ${border};margin:1em 0;}
         <p class="mb-1.5 text-xs font-semibold">{t('unsub.localAlternatives')}</p>
         <div class="flex flex-wrap gap-1.5">
           <Button variant="outline" size="sm" onclick={unsubSearchSender}><Search class="size-3.5" aria-hidden="true" /> {t('unsub.altSearch')}</Button>
-          <Button variant="outline" size="sm" onclick={openMuteFromUnsub}><BellOff class="size-3.5" aria-hidden="true" /> {t('unsub.altMute')}</Button>
+          <Button variant="outline" size="sm" title={t('mute.intro')} onclick={openMuteFromUnsub}><BellOff class="size-3.5" aria-hidden="true" /> {t('unsub.altMute')}</Button>
           <Button variant="outline" size="sm" disabled={!caps.move || junkBusy} loading={junkBusy} onclick={moveToJunk} title={!caps.move ? t('reader.unsupported.move') : ''}>
             <Archive class="size-3.5" aria-hidden="true" /> {t('unsub.altJunk')}
           </Button>
         </div>
-        <p class="mt-1 text-xs text-muted-foreground">{t('mute.intro')}</p>
       </div>
 
-      <div class="border-t border-border pt-2.5">
-        <p class="mb-1.5 flex items-center gap-1.5 text-xs font-semibold"><History class="size-3.5" aria-hidden="true" /> {t('unsub.attemptHistory')}</p>
-        {#if unsubAttemptsLoading}
-          <p class="flex items-center gap-1.5 text-xs text-muted-foreground"><LoaderCircle class="size-3.5 animate-spin" aria-hidden="true" /> {t('common.loading')}</p>
-        {:else if unsubAttempts.length === 0}
-          <p class="text-xs text-muted-foreground">{t('unsub.noAttempts')}</p>
-        {:else}
-          <ul class="flex flex-col gap-1">
-            {#each [...unsubAttempts].sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || '')) as att (att.id)}
-              <li class="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-md border border-border px-2 py-1.5 text-xs">
-                <Badge variant={att.status === 'accepted' ? 'success' : att.status === 'rejected' ? 'destructive' : 'warning'}>{attemptStatusText(att.status)}</Badge>
-                <span class="font-mono text-muted-foreground">{att.targetHost}</span>
-                <span class="text-muted-foreground">{t('unsub.attemptAt', { time: formatDate(att.createdAt, eff.dateFormat, eff.timeZone), method: methodLabel(att.method), host: att.targetHost })}</span>
-                {#if att.httpStatus}<span class="text-muted-foreground">HTTP {att.httpStatus}</span>{/if}
-              </li>
-            {/each}
-          </ul>
-        {/if}
-      </div>
+      {#if unsubAttemptsLoading || unsubAttempts.length > 0}
+        <div class="border-t border-border pt-2.5">
+          <p class="mb-1.5 flex items-center gap-1.5 text-xs font-semibold"><History class="size-3.5" aria-hidden="true" /> {t('unsub.attemptHistory')}</p>
+          {#if unsubAttemptsLoading}
+            <p class="flex items-center gap-1.5 text-xs text-muted-foreground"><LoaderCircle class="size-3.5 animate-spin" aria-hidden="true" /> {t('common.loading')}</p>
+          {:else}
+            <ul class="flex flex-col gap-1">
+              {#each [...unsubAttempts].sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || '')) as att (att.id)}
+                <li class="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-md border border-border px-2 py-1.5 text-xs">
+                  <Badge variant={att.status === 'accepted' ? 'success' : att.status === 'rejected' ? 'destructive' : 'warning'}>{attemptStatusText(att.status)}</Badge>
+                  <span>{methodLabel(att.method)}</span>
+                  <span class="text-muted-foreground">{formatDate(att.createdAt, eff.dateFormat, eff.timeZone)}</span>
+                  {#if att.httpStatus}<span class="font-mono text-muted-foreground">HTTP {att.httpStatus}</span>{/if}
+                  <span class="ml-auto max-w-full break-all font-mono text-muted-foreground">{att.targetHost}</span>
+                </li>
+              {/each}
+            </ul>
+          {/if}
+        </div>
+      {/if}
       <div class="flex justify-end">
         <Button variant="secondary" onclick={closeUnsubscribe}>{t('common.close')}</Button>
       </div>
