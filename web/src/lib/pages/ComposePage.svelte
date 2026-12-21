@@ -2237,6 +2237,7 @@
   title={convert.target === 'plain' ? t('compose.convert.titlePlain') : t('compose.convert.titleRich')}
   description={convert.target === 'plain' ? t('compose.convert.introPlain') : t('compose.convert.introRich')}
   size="lg"
+  closeOnOutsideClick={false}
   onOpenChange={onConvertOpenChange}
 >
   {#if convert.preview}
@@ -2296,7 +2297,7 @@
 </Dialog>
 
 <!-- Conflict dialog -->
-<Dialog bind:open={conflict.open} title={t('compose.conflictTitle')} description={t('compose.conflictBody', { version: conflict.serverVersion || '…' })} size="lg" onOpenChange={onConflictOpenChange}>
+<Dialog bind:open={conflict.open} title={t('compose.conflictTitle')} description={t('compose.conflictBody', { version: conflict.serverVersion || '…' })} size="lg" closeOnOutsideClick={false} onOpenChange={onConflictOpenChange}>
   <div class="flex flex-col gap-3">
     {#if conflict.error}<Banner variant="destructive">{conflict.error}</Banner>{/if}
     <Banner variant="warning"><span>{t('compose.conflictLocalNotice')}</span></Banner>
@@ -2338,7 +2339,7 @@
 <AlertDialog bind:open={discardOpen} title={t('compose.discardConfirmTitle')} description={t('compose.discardConfirmBody')} confirmLabel={t('compose.discardConfirm')} destructive pending={discardBusy} onConfirm={confirmDiscard} />
 
 <!-- Send result dialog -->
-<Dialog bind:open={sendResult.open} title={sendResultTitle(sendResult.attempt?.status)} description={sendResult.attempt ? sendResultBody(sendResult.attempt) : ''} size="lg" onOpenChange={onSendResultOpenChange}>
+<Dialog bind:open={sendResult.open} title={sendResultTitle(sendResult.attempt?.status)} description={sendResult.attempt ? sendResultBody(sendResult.attempt) : ''} size="lg" closeOnOutsideClick={false} onOpenChange={onSendResultOpenChange}>
   {#if sendResult.attempt}
     {@const attempt = sendResult.attempt}
     {@const failed = (attempt.failedRecipients || {}) as Record<string, string>}

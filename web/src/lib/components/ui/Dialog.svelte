@@ -14,6 +14,7 @@
     children,
     footer,
     bodyClass = '',
+    closeOnOutsideClick = true,
     onOpenChange
   }: {
     open?: boolean;
@@ -24,6 +25,7 @@
     children?: Snippet;
     footer?: Snippet;
     bodyClass?: string;
+    closeOnOutsideClick?: boolean;
     onOpenChange?: (open: boolean) => void;
   } = $props();
 
@@ -38,7 +40,10 @@
 <Dialog.Root bind:open onOpenChange={(next) => onOpenChange?.(next)}>
   <Dialog.Portal>
     <Dialog.Overlay class="dialog-overlay" />
-    <Dialog.Content class={cn('dialog-content animate-in', widths[size], className)}>
+    <Dialog.Content
+      class={cn('dialog-content animate-in', widths[size], className)}
+      interactOutsideBehavior={closeOnOutsideClick ? 'close' : 'ignore'}
+    >
       <div class="dialog-header">
         <div class="min-w-0">
           <Dialog.Title class="text-base font-semibold leading-5 tracking-tight">{title}</Dialog.Title>

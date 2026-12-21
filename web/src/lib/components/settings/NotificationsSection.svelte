@@ -599,6 +599,7 @@
   bind:open={dialogOpen}
   title={editingId ? t('settings.notifications.editDestination') : t('settings.notifications.addDestination')}
   size="lg"
+  closeOnOutsideClick={false}
 >
   <form class="flex flex-col gap-3" onsubmit={(e) => { e.preventDefault(); void saveDestination(); }}>
     <ErrorSummary errors={formSummaryErrors} />

@@ -123,6 +123,7 @@
   title={t('settings.historyDownload.title')}
   description={t('settings.historyDownload.description')}
   size="md"
+  closeOnOutsideClick={false}
 >
   <div class="flex flex-col gap-3">
     {#if mailboxName}

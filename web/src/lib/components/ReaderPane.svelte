@@ -2398,7 +2398,7 @@ hr{border:0;border-top:1px solid ${border};margin:1em 0;}
 </Dialog>
 
 <!-- Remote content exception dialog -->
-<Dialog bind:open={ruleDlg.open} title={ruleDlg.decision === 'allow' ? t('remote.allowDialogTitle') : t('remote.blockDialogTitle')} description={ruleDlg.decision === 'allow' ? t('remote.allowBroadWarning') : t('remote.blockBroadWarning')} size="md">
+<Dialog bind:open={ruleDlg.open} title={ruleDlg.decision === 'allow' ? t('remote.allowDialogTitle') : t('remote.blockDialogTitle')} description={ruleDlg.decision === 'allow' ? t('remote.allowBroadWarning') : t('remote.blockBroadWarning')} size="md" closeOnOutsideClick={false}>
   {#if detail}
     <div class="flex flex-col gap-3">
       {#if ruleDlg.decision === 'allow'}

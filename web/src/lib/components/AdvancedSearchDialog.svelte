@@ -171,6 +171,7 @@
   description={t('search.advanced.description')}
   size="xl"
   className="advanced-search-dialog"
+  closeOnOutsideClick={false}
   onOpenChange={(next) => {
     if (!next) clearError();
   }}
