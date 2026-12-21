@@ -56,6 +56,11 @@ class Router {
     return this.lastMainHref;
   }
 
+  forgetMainHref(): void {
+    this.lastMainHref = '/';
+    try { sessionStorage.removeItem(LAST_MAIL_HREF_KEY); } catch { /* Storage unavailable. */ }
+  }
+
   start(): void {
     if (this.started) return;
     this.started = true;
@@ -81,7 +86,8 @@ class Router {
       window.history.pushState({}, '', this.route.href);
       return;
     }
-    if (from.path === '/') this.rememberMainHref(from.href);
+    // The main route was recorded on entry. Do not re-store a forgotten
+    // mailbox or message when logout redirects away from it.
     this.route = to;
     if (to.path === '/') this.rememberMainHref(to.href);
   };
@@ -89,7 +95,6 @@ class Router {
   navigate(to: string, opts: { replace?: boolean } = {}): void {
     let target = to;
     if (!target.startsWith('/')) target = '/' + target;
-    if (this.route.path === '/') this.rememberMainHref(this.route.href);
     if (opts.replace) {
       window.history.replaceState({}, '', target);
     } else {

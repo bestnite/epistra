@@ -61,13 +61,18 @@ func (r *syncStateRepo) PutSyncState(ctx context.Context, st *domain.SyncState) 
 }
 
 func (r *syncStateRepo) ListSyncStates(ctx context.Context, mailboxID string) ([]domain.SyncState, error) {
-	query := `SELECT ` + syncStateCols + ` FROM sync_states`
-	var args []any
 	if mailboxID != "" {
-		query += ` WHERE mailbox_id = ?`
-		args = append(args, mailboxID)
+		return r.listStates(ctx, ` WHERE mailbox_id = ?`, mailboxID)
 	}
-	query += ` ORDER BY mailbox_id ASC, scope ASC, folder_id ASC`
+	return r.listStates(ctx, "")
+}
+
+func (r *syncStateRepo) ListInboxStates(ctx context.Context) ([]domain.SyncState, error) {
+	return r.listStates(ctx, ` WHERE scope = 'inbox'`)
+}
+
+func (r *syncStateRepo) listStates(ctx context.Context, where string, args ...any) ([]domain.SyncState, error) {
+	query := `SELECT ` + syncStateCols + ` FROM sync_states` + where + ` ORDER BY mailbox_id ASC, scope ASC, folder_id ASC`
 	rows, err := r.s.query(ctx, query, args...)
 	if err != nil {
 		return nil, err

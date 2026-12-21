@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { api, type NotificationJobView, type StatusResponse } from '$lib/api';
+  import { api, type NotificationJobView, type StatusMailbox } from '$lib/api';
   import {
     t, localizeError, errorCategory, jobStatusLabel, mailboxStateLabel
   } from '$lib/i18n/index.svelte';
@@ -31,6 +31,8 @@
   } = $props();
 
   const status = $derived(statusStore.current);
+  const summary = $derived(statusStore.summary);
+  const liveMailboxes = $derived(summary?.mailboxes ?? status?.mailboxes ?? []);
   let jobs = $state<NotificationJobView[]>([]);
   let loading = $state(true);
   let jobsLoading = $state(true);
@@ -51,32 +53,36 @@
   let timer: ReturnType<typeof setInterval> | null = null;
   let lastRefresh = $state('');
 
-  const workersPaused = $derived(Boolean(status?.workersPaused));
+  const workersPaused = $derived(Boolean(summary?.workersPaused ?? status?.workersPaused));
   const failedJobs = $derived(jobs.filter((j) => j.status === 'failed' || j.status === 'canceled'));
   const cache = $derived(status?.cache || null);
-  const pendingListener = $derived(status?.pendingListener || null);
-  const scopedStatus = $derived((status?.mailboxes || []).filter((m) => !cacheTarget || m.id === cacheTarget));
+  const pendingListener = $derived(
+    summary ? (summary.pendingListener ?? null) : (status?.pendingListener ?? null)
+  );
+  const scopedStatus = $derived(liveMailboxes.filter((m) => !cacheTarget || m.id === cacheTarget));
   const scopedBusy = $derived(scopedStatus.some(mailboxActive));
   const rebuilding = $derived(scopedStatus.some((m) => m.progress?.phase === 'rebuild'));
 
-  function mailboxActive(m: StatusResponse['mailboxes'][number]): boolean {
+  function mailboxActive(m: StatusMailbox): boolean {
     if (m.running || m.progress) return true;
-    return Boolean(!status?.workersPaused && m.state === 'active' && !m.lastError && (m.initialSync || !m.lastSuccessAt));
+    return Boolean(!workersPaused && m.state === 'active' && !m.lastError && (m.initialSync || !m.lastSuccessAt));
   }
   const cacheTargetOptions = $derived([
     { value: '', label: t('settings.cache.allMailboxes') },
-    ...(mailboxes.length ? mailboxes : (status?.mailboxes || []).map((m) => ({ id: m.id, name: m.name, email: m.email }))).map((m) => ({ value: m.id, label: formatMailboxLabel(m.name, m.email) }))
+    ...(mailboxes.length ? mailboxes : liveMailboxes.map((m) => ({ id: m.id, name: m.name, email: m.email }))).map((m) => ({ value: m.id, label: formatMailboxLabel(m.name, m.email) }))
   ]);
 
   onMount(() => {
-    const releaseStatus = statusStore.retain();
+    const releaseSummary = statusStore.retain();
+    const releaseFull = statusStore.retain({ full: true });
     void refreshAll();
     timer = setInterval(() => {
       if (autoRefresh && !document.hidden) void refreshAll(true);
     }, 15000);
     return () => {
       if (timer) clearInterval(timer);
-      releaseStatus();
+      releaseSummary();
+      releaseFull();
     };
   });
 
@@ -95,6 +101,13 @@
     } finally {
       loading = false;
     }
+  }
+
+  async function manualRefresh() {
+    await Promise.allSettled([
+      statusStore.refreshSummary(true),
+      refreshAll(false, true, true)
+    ]);
   }
 
   async function loadJobs(silent = false) {
@@ -117,7 +130,7 @@
       await api.maintenance.pauseWorkers();
       pauseOpen = false;
       app.toast({ title: t('settings.maintenance.workersPaused'), variant: 'success' });
-      await refreshAll(true, true, true);
+      await Promise.allSettled([statusStore.refreshSummary(true), refreshAll(true, true, true)]);
     } catch (err) {
       pauseOpen = false;
       app.toast({ title: localizeError(err), variant: 'destructive' });
@@ -132,7 +145,7 @@
     try {
       await api.maintenance.resumeWorkers();
       app.toast({ title: t('settings.maintenance.resumed'), variant: 'success' });
-      await refreshAll(true, true, true);
+      await Promise.allSettled([statusStore.refreshSummary(true), refreshAll(true, true, true)]);
     } catch (err) {
       app.toast({ title: localizeError(err), variant: 'destructive' });
     } finally {
@@ -223,7 +236,7 @@
   }
 
   function mailboxList() {
-    return status?.mailboxes || [];
+    return liveMailboxes;
   }
 
   function targetLabel(): string {
@@ -236,7 +249,7 @@
 <div class="flex flex-col gap-4">
   {#if loadError}
     <Banner variant="destructive">
-      {#snippet actions()}<Button variant="outline" size="sm" onclick={() => refreshAll(false, true, true)}>{t('common.retry')}</Button>{/snippet}
+      {#snippet actions()}<Button variant="outline" size="sm" onclick={() => manualRefresh()}>{t('common.retry')}</Button>{/snippet}
       <span class="flex-1">{loadError}</span>
     </Banner>
   {/if}
@@ -261,7 +274,7 @@
       </div>
       <div class="flex flex-wrap items-center gap-2">
         <label class="flex items-center gap-1.5 text-xs text-muted-foreground"><Checkbox checked={autoRefresh} onCheckedChange={(v) => { autoRefresh = v; }} ariaLabel={t('settings.maintenance.autoRefresh')} /><span>{t('settings.maintenance.autoRefresh')}</span></label>
-        <Button variant="ghost" size="sm" loading={loading} onclick={() => refreshAll(false, true, true)}><RefreshCw class="size-3.5" aria-hidden="true" /> {t('settings.maintenance.refresh')}</Button>
+        <Button variant="ghost" size="sm" loading={loading} onclick={() => manualRefresh()}><RefreshCw class="size-3.5" aria-hidden="true" /> {t('settings.maintenance.refresh')}</Button>
       </div>
     </div>
 

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { api, type MailboxView, type SettingsResponse, type StatusResponse } from '$lib/api';
+  import { api, type MailboxView, type SettingsResponse, type StatusMailbox } from '$lib/api';
   import { t, localizeError, formatNumber } from '$lib/i18n/index.svelte';
   import { app } from '$lib/state.svelte';
   import { formatBytes, formatDate } from '$lib/utils';
@@ -32,6 +32,9 @@
   } = $props();
 
   const status = $derived(statusStore.current);
+  const summary = $derived(statusStore.summary);
+  const liveMailboxes = $derived(summary?.mailboxes ?? status?.mailboxes ?? []);
+  const workersPaused = $derived(Boolean(summary?.workersPaused ?? status?.workersPaused));
   const statusLoading = $derived(statusStore.loading && !status);
   const statusError = $derived(statusStore.lastError ? localizeError(statusStore.lastError) : '');
   let working = $state<'clear' | 'rebuild' | 'body' | 'archive' | 'header' | ''>('');
@@ -43,24 +46,28 @@
   let confirmRebuild = $state(false);
   let confirmClearBody = $state(false);
 
-  const scopedMailboxes = $derived((status?.mailboxes || []).filter((m) => !mailboxId || m.id === mailboxId));
+  const scopedMailboxes = $derived(liveMailboxes.filter((m) => !mailboxId || m.id === mailboxId));
   const activeMailboxes = $derived(scopedMailboxes.filter(mailboxActive));
   const rebuilding = $derived(scopedMailboxes.some((m) => m.progress?.phase === 'rebuild'));
   const targetBusy = $derived(activeMailboxes.length > 0);
 
-  function mailboxActive(m: StatusResponse['mailboxes'][number]): boolean {
+  function mailboxActive(m: StatusMailbox): boolean {
     if (m.running || m.progress) return true;
-    if (!status?.workersPaused && m.state === 'active') {
+    if (!workersPaused && m.state === 'active') {
       if (m.headerIndex?.status === 'indexing' || m.headerIndex?.status === 'not_started') return true;
       if (!m.headerIndex) return true;
     }
-    return Boolean(!status?.workersPaused && m.state === 'active' && !m.lastError && (m.initialSync || !m.lastSuccessAt));
+    return Boolean(!workersPaused && m.state === 'active' && !m.lastError && (m.initialSync || !m.lastSuccessAt));
   }
 
   onMount(() => {
-    const releaseStatus = statusStore.retain();
+    const releaseSummary = statusStore.retain();
+    const releaseFull = statusStore.retain({ full: true });
     void loadStatus();
-    return () => releaseStatus();
+    return () => {
+      releaseSummary();
+      releaseFull();
+    };
   });
 
   async function loadStatus(fresh = false) {
@@ -71,6 +78,10 @@
     }
   }
 
+  async function refreshAfterChange() {
+    await Promise.allSettled([statusStore.refreshSummary(true), loadStatus(true)]);
+  }
+
   async function doClear() {
     if (working) return;
     working = 'clear';
@@ -79,7 +90,7 @@
       const res = await api.maintenance.clearCache(mailboxId || undefined);
       app.toast({ title: t('settings.cache.cleared', { count: res.cleared }), variant: 'success' });
       announceSyncStarted();
-      await loadStatus(true);
+      await refreshAfterChange();
     } catch (err) {
       app.toast({ title: localizeError(err), variant: 'destructive' });
     } finally {
@@ -95,7 +106,7 @@
       await api.maintenance.rebuildCache(mailboxId || undefined);
       announceSyncStarted();
       app.toast({ title: t('settings.cache.rebuildStarted'), variant: 'success' });
-      await loadStatus(true);
+      await refreshAfterChange();
     } catch (err) {
       app.toast({ title: localizeError(err), variant: 'destructive' });
     } finally {
@@ -110,7 +121,7 @@
     try {
       const res = await api.maintenance.clearBodyCache(mailboxId || undefined);
       app.toast({ title: t('settings.cache.bodyCleared', { count: res.cleared }), variant: 'success' });
-      await loadStatus(true);
+      await refreshAfterChange();
     } catch (err) {
       app.toast({ title: localizeError(err), variant: 'destructive' });
     } finally {
@@ -118,7 +129,7 @@
     }
   }
 
-  function openHistoryDownload(mailbox: StatusResponse['mailboxes'][number]): void {
+  function openHistoryDownload(mailbox: StatusMailbox): void {
     historyTarget = { id: mailbox.id, name: mailbox.name || mailbox.email || '', since: mailbox.archive?.since || '' };
     historyOpen = true;
   }
@@ -142,7 +153,7 @@
           variant: 'success'
         });
       }
-      await loadStatus(true);
+      await refreshAfterChange();
     } catch (err) {
       app.toast({ title: localizeError(err), variant: 'destructive' });
     } finally {
@@ -170,7 +181,7 @@
         variant: 'success'
       });
       announceSyncStarted();
-      await loadStatus(true);
+      await refreshAfterChange();
     } catch (err) {
       app.toast({ title: localizeError(err), variant: 'destructive' });
     } finally {
@@ -424,7 +435,7 @@
   mailboxId={historyTarget?.id || ''}
   mailboxName={historyTarget?.name || ''}
   initialSince={historyTarget?.since || ''}
-  onDone={() => loadStatus(true)}
+  onDone={() => refreshAfterChange()}
 />
 
 <AlertDialog

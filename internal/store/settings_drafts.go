@@ -257,6 +257,20 @@ func (r *draftRepo) CountDraftsByMailbox(ctx context.Context, mailboxID string) 
 	return int(count), nil
 }
 
+func (r *draftRepo) CountEditableDrafts(ctx context.Context, mailboxID string) (int, error) {
+	query := `SELECT COUNT(*) FROM drafts WHERE status = 'draft'`
+	var args []any
+	if mailboxID != "" {
+		query += ` AND mailbox_id = ?`
+		args = append(args, mailboxID)
+	}
+	var count int64
+	if err := r.s.queryRow(ctx, query, args...).Scan(&count); err != nil {
+		return 0, err
+	}
+	return int(count), nil
+}
+
 type uploadRepo struct{ s *Store }
 
 const uploadCols = `id, mailbox_id, draft_id, filename, content_type, size, inline,

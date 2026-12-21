@@ -738,16 +738,25 @@ func (s *Scheduler) Status(ctx context.Context) ([]MailboxStatus, error) {
 			ms.BaselineDone = st.BaselineDone
 			ms.PossibleGap = st.PossibleGap
 			ms.GapNote = st.GapNote
-		} else if raw, ok, err := metaGet(ctx, s.store.Meta(), initDueKey(mb.ID)); err != nil {
+		} else if ms.NextRunAt, err = s.InitialDue(ctx, mb.ID); err != nil {
 			return nil, err
-		} else if ok {
-			if v, perr := strconv.ParseInt(raw, 10, 64); perr == nil {
-				ms.NextRunAt = time.UnixMilli(v).UTC()
-			}
 		}
 		out = append(out, ms)
 	}
 	return out, nil
+}
+
+// InitialDue reports the first scheduled check before an inbox checkpoint exists.
+func (s *Scheduler) InitialDue(ctx context.Context, mailboxID string) (time.Time, error) {
+	raw, ok, err := metaGet(ctx, s.store.Meta(), initDueKey(mailboxID))
+	if err != nil || !ok {
+		return time.Time{}, err
+	}
+	ms, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil {
+		return time.Time{}, nil
+	}
+	return time.UnixMilli(ms).UTC(), nil
 }
 
 // SettingsChanged recomputes persisted due times for non-failing inbox sync

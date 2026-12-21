@@ -358,9 +358,27 @@ export interface MessageViewer {
   canDownloadEml?: boolean;
 }
 
+export interface ReaderSettings {
+  showUnsub: boolean;
+  showCode: boolean;
+  showSender: boolean;
+  oneClick: boolean;
+  codeDetect: boolean;
+  markReadPolicy: string;
+  markReadDelay: number;
+  askExternal: boolean;
+  warnLinks: boolean;
+  receiptPolicy: string;
+  dateFormat: string;
+  relativeDates: boolean;
+  timeZone: string;
+}
+
 export interface MessageDetail {
   message: MessageMeta & { mailboxName?: string; mailboxEmail?: string; cached?: boolean };
   viewer: MessageViewer;
+  readerSettings?: ReaderSettings;
+  temporaryGrant?: boolean;
 }
 
 export interface MutationResult {
@@ -804,6 +822,13 @@ export interface HeaderIndexProgress {
   startedAt?: string;
   updatedAt?: string;
   finishedAt?: string;
+}
+
+export interface StatusSummary {
+  workersPaused: boolean;
+  mailboxes: StatusMailbox[];
+  pendingListener?: PendingListener | null;
+  editableDraftCount: number;
 }
 
 export interface StatusResponse {

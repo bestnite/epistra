@@ -1,6 +1,7 @@
 <script lang="ts">
-  import { onDestroy, onMount, tick } from 'svelte';
-  import { api, type MailboxView, type SettingsResponse } from '$lib/api';
+  import { onDestroy, onMount, tick, untrack } from 'svelte';
+  import type { SettingsResponse } from '$lib/api';
+  import { resources } from '$lib/resources.svelte';
   import { t, localizeError } from '$lib/i18n/index.svelte';
   import { app } from '$lib/state.svelte';
   import { router } from '$lib/router.svelte';
@@ -57,8 +58,7 @@
 
   const NEEDS_SETTINGS: SectionKey[] = ['appearance', 'background', 'reading', 'privacy', 'composition', 'notifications', 'limits', 'security'];
 
-  let mailboxes = $state<MailboxView[]>([]);
-  let mailboxesLoaded = $state(false);
+  const mailboxes = $derived(resources.mailboxes || []);
   let response = $state<SettingsResponse | null>(null);
   let loading = $state(true);
   let loadError = $state('');
@@ -66,7 +66,6 @@
 
   let unsavedOpen = $state(false);
   let pendingAction = $state<{ kind: 'section'; value: string } | { kind: 'scope'; value: string } | { kind: 'back' } | null>(null);
-  let lastMailboxKey = '<unset>';
   let seq = 0;
 
   const rawSection = $derived(router.route.path.split('/')[2] || '');
@@ -74,7 +73,8 @@
   const section = $derived<SectionKey>(SECTIONS.some((s) => s.key === pathSection) ? (pathSection as SectionKey) : 'appearance');
   const selectedMailboxId = $derived.by(() => {
     const q = router.route.query.get('mailboxId') || '';
-    return mailboxes.some((m) => m.id === q) ? q : '';
+    // Start a directly linked mailbox request alongside the mailbox list.
+    return !resources.mailboxes || mailboxes.some((m) => m.id === q) ? q : '';
   });
   const selectedMailbox = $derived(mailboxes.find((m) => m.id === selectedMailboxId) || null);
   const scopeOptions = $derived([
@@ -93,12 +93,20 @@
   });
 
   $effect(() => {
-    const key = selectedMailboxId || 'global';
-    if (key === lastMailboxKey) return;
-    lastMailboxKey = key;
-    sectionDirty = false;
-    lastMailboxKey = key;
-    void loadSettings();
+    const scope = selectedMailboxId;
+    const needed = needsSettings;
+    untrack(() => {
+      seq++;
+      sectionDirty = false;
+      response = null;
+      loading = false;
+      loadError = '';
+      if (needed) void loadSettings(scope);
+    });
+  });
+
+  $effect(() => {
+    if (section !== 'connections') untrack(() => { void loadMailboxes(); });
   });
 
   $effect(() => {
@@ -113,8 +121,17 @@
   });
 
   onMount(() => {
-    void loadMailboxes();
     window.addEventListener('beforeunload', onBeforeUnload);
+    return resources.subscribe((event) => {
+      if (document.hidden) return;
+      if ((event.kind === 'settings' || event.kind === 'resume') && !sectionDirty && needsSettings &&
+          (!event.mailboxId || event.mailboxId === selectedMailboxId) && event.op !== 'privacy') {
+        void loadSettings(selectedMailboxId);
+      }
+      if (event.kind === 'resume' || event.kind === 'mailboxes' || (event.kind === 'purge' && event.op === 'remove')) {
+        if (section !== 'connections') void loadMailboxes();
+      }
+    });
   });
 
   onDestroy(() => {
@@ -129,27 +146,25 @@
     }
   }
 
-  async function loadMailboxes() {
+  async function loadMailboxes(force = false) {
     try {
-      mailboxes = (await api.mailboxes.list()).sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0));
-    } catch {
-      mailboxes = [];
-    } finally {
-      mailboxesLoaded = true;
-      const q = router.route.query.get('mailboxId') || '';
-      if (q && !mailboxes.some((m) => m.id === q) && mailboxesLoaded) {
+      await resources.getMailboxes(force);
+      if (router.route.path.startsWith('/settings') && router.route.query.get('mailboxId') && !selectedMailboxId) {
         router.replaceQuery({}, `/settings/${section}`);
       }
+    } catch {
+      // Leave the current scope intact when validation is unavailable.
     }
   }
 
-  async function loadSettings() {
+  async function loadSettings(scope: string, force = false) {
     const token = ++seq;
-    loading = true;
+    if (!force) response = resources.peekSettings(scope) ?? null;
+    loading = force || !response;
     loadError = '';
     try {
-      const resp = await api.settings.get(selectedMailboxId || undefined);
-      if (token !== seq) return;
+      const resp = await resources.getSettings(scope, force);
+      if (token !== seq || sectionDirty) return;
       response = resp;
     } catch (err) {
       if (token !== seq) return;
@@ -177,7 +192,7 @@
   }
 
   async function onRootChanged() {
-    await Promise.allSettled([loadMailboxes(), loadSettings()]);
+    await Promise.allSettled([loadMailboxes(), needsSettings && loadSettings(selectedMailboxId)]);
   }
 
   function goSection(next: string) {
@@ -237,8 +252,9 @@
     pendingAction = null;
   }
 
-  function onSidebarChanged() {
-    void loadMailboxes();
+  function refresh() {
+    void loadMailboxes(true);
+    if (needsSettings) void loadSettings(selectedMailboxId, true);
   }
 
   function openServerFromMaintenance(next: string) {
@@ -263,7 +279,7 @@
     <div class="scope-wrap">
       <Select value={selectedMailboxId} options={scopeOptions} ariaLabel={t('settings.scopeSelector')} onValueChange={requestScope} />
     </div>
-    <IconButton label={t('common.refresh')} disabled={loading} onclick={loadSettings}>
+    <IconButton label={t('common.refresh')} disabled={loading || sectionDirty} onclick={refresh}>
       <RefreshCw class={loading ? 'size-4 animate-spin' : 'size-4'} aria-hidden="true" />
     </IconButton>
   </header>
@@ -316,7 +332,7 @@
         <div class="settings-section-body">
           {#if loadError}
             <Banner variant="destructive">
-              {#snippet actions()}<Button variant="outline" size="sm" onclick={loadSettings}>{t('common.retry')}</Button>{/snippet}
+              {#snippet actions()}<Button variant="outline" size="sm" onclick={refresh}>{t('common.retry')}</Button>{/snippet}
               <span class="flex-1">{loadError}</span>
             </Banner>
           {/if}

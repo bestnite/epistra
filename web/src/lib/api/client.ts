@@ -123,6 +123,7 @@ function shouldHandleUnauthorized(path: string): boolean {
 }
 
 async function performRequest(req: Request, retried = false): Promise<Response> {
+  const epoch = apiHooks.sessionEpoch();
   const url = new URL(req.url, window.location.origin);
   const method = req.method.toUpperCase();
   const headers = new Headers(req.headers);
@@ -132,6 +133,9 @@ async function performRequest(req: Request, retried = false): Promise<Response> 
   }
   if (!headers.has('Accept')) headers.set('Accept', 'application/json');
   const res = await fetch(req.clone(), { headers, credentials: 'same-origin' });
+  // A slow response (including a 401 or a reauth challenge) belongs to
+  // the original session. Never retry its write with a new session's token.
+  if (epoch !== apiHooks.sessionEpoch()) throw new ApiError(0, { title: 'aborted' });
 
   if (res.status === 401 && shouldHandleUnauthorized(url.pathname)) {
     apiHooks.onUnauthorized(url.pathname + url.search);
@@ -147,9 +151,9 @@ async function performRequest(req: Request, retried = false): Promise<Response> 
       // ignore
     }
     const parsed = normalizeErrorBody(body);
-    if (isReauthBody(parsed)) {
+    if (isReauthBody(parsed) && epoch === apiHooks.sessionEpoch()) {
       const ok = await apiHooks.requireReauth();
-      if (ok) {
+      if (ok && epoch === apiHooks.sessionEpoch()) {
         const next = req.clone();
         // Body is still unused because we fetched a clone above.
         return performRequest(next, true);
@@ -196,6 +200,7 @@ export interface RequestOptions {
 }
 
 export async function apiRequest<T>(method: string, path: string, opts: RequestOptions = {}): Promise<T> {
+  const epoch = apiHooks.sessionEpoch();
   const upper = method.toUpperCase() as 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
   const url = withQuery(path, opts.query);
   const init: Record<string, unknown> = {};
@@ -209,6 +214,7 @@ export async function apiRequest<T>(method: string, path: string, opts: RequestO
     ) => Promise<{ data?: unknown; error?: unknown; response: Response }>;
   };
   const { data, error, response } = await client.request(upper, url, init);
+  if (epoch !== apiHooks.sessionEpoch() && response.ok) throw new ApiError(0, { title: 'aborted' });
   if (!response.ok) {
     const errBody = error !== undefined ? error : await readErrorBody(response);
     throw new ApiError(response.status, errBody);
@@ -246,6 +252,7 @@ export interface UploadProgressOptions {
 
 /** Multipart upload with progress and normalized errors. */
 export function uploadMultipart<T>(path: string, form: FormData, opts: UploadProgressOptions = {}): Promise<T> {
+  const epoch = apiHooks.sessionEpoch();
   return new Promise<T>((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open(opts.method || 'POST', path, true);
@@ -261,6 +268,8 @@ export function uploadMultipart<T>(path: string, form: FormData, opts: UploadPro
     xhr.onerror = () => reject(new ApiError(0, { title: 'network_error', detail: '' }));
     xhr.onabort = () => reject(new ApiError(0, { title: 'aborted', detail: '' }));
     xhr.onload = () => {
+      if (epoch !== apiHooks.sessionEpoch()) return reject(new ApiError(0, { title: 'aborted' }));
+      if (xhr.status === 401 && shouldHandleUnauthorized(path)) apiHooks.onUnauthorized(path);
       let parsed: unknown = null;
       try {
         parsed = xhr.responseText ? JSON.parse(xhr.responseText) : null;

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import type { Component } from 'svelte';
-  import type { Folder, MailboxView, StatusResponse } from '$lib/api';
+  import type { Folder, MailboxView, PendingListener } from '$lib/api';
   import { t, errorCategory, folderRoleLabel, mailboxStateLabel } from '$lib/i18n/index.svelte';
   import { app } from '$lib/state.svelte';
   import { cn, formatDate, copyText } from '$lib/utils';
@@ -24,6 +24,9 @@
     dateFormat = 'yyyy-MM-dd HH:mm',
     timeZone = '',
     draftCount = 0,
+    loading = false,
+    failed = false,
+    onretry,
     mobile = false,
     collapsed = false,
     onclose,
@@ -44,7 +47,7 @@
     onmailboxconnection
   }: {
     mailboxes: MailboxView[];
-    status: StatusResponse | null;
+    status: { workersPaused?: boolean; pendingListener?: PendingListener | null } | null;
     mailboxId: string;
     folderId: string;
     folderRole: string;
@@ -52,6 +55,9 @@
     dateFormat: string;
     timeZone: string;
     draftCount?: number;
+    loading?: boolean;
+    failed?: boolean;
+    onretry: () => void;
     mobile?: boolean;
     collapsed?: boolean;
     onclose?: () => void;
@@ -315,9 +321,19 @@
       </nav>
       {#if mailboxes.length === 0}
         <div class="rail-divider" aria-hidden="true"></div>
-        <IconButton label={t('sidebar.connectMailbox')} onclick={onconnect} className="rail-btn">
-          <Plus class="size-4" aria-hidden="true" />
-        </IconButton>
+        {#if loading}
+          <span class="rail-loading" role="status" aria-label={t('common.loading')}>
+            <LoaderCircle class="size-4 animate-spin" aria-hidden="true" />
+          </span>
+        {:else if failed}
+          <IconButton label={t('common.retry')} onclick={onretry} className="rail-btn">
+            <RefreshCw class="size-4" aria-hidden="true" />
+          </IconButton>
+        {:else}
+          <IconButton label={t('sidebar.connectMailbox')} onclick={onconnect} className="rail-btn">
+            <Plus class="size-4" aria-hidden="true" />
+          </IconButton>
+        {/if}
       {:else}
         <div class="rail-divider" aria-hidden="true"></div>
         {#each mailboxes as m (m.id)}
@@ -411,7 +427,17 @@
       </button>
     </nav>
 
-    {#if mailboxes.length === 0}
+    {#if mailboxes.length === 0 && loading}
+      <div class="mx-2 mt-1 flex items-center justify-center gap-2 rounded-[var(--radius)] px-3 py-4 text-xs text-muted-foreground" role="status">
+        <LoaderCircle class="size-3.5 animate-spin" aria-hidden="true" />
+        <span>{t('common.loading')}</span>
+      </div>
+    {:else if mailboxes.length === 0 && failed}
+      <div class="mx-2 px-3 py-4 text-center text-sm" role="alert">
+        <p>{t('list.errorTitle')}</p>
+        <Button variant="outline" size="sm" className="mt-3" onclick={onretry}>{t('common.retry')}</Button>
+      </div>
+    {:else if mailboxes.length === 0}
       <div class="mx-2 mt-1 rounded-[var(--radius)] px-3 py-4 text-center">
         <p class="text-[0.875rem] font-medium">{t('sidebar.noMailboxes')}</p>
         <p class="mt-1 text-xs leading-relaxed text-muted-foreground">{t('sidebar.noMailboxesHint')}</p>
@@ -610,6 +636,15 @@
       width: 24px;
       height: 28px;
       transform: translateY(-50%);
+    }
+    .rail-loading {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      width: 36px;
+      height: 36px;
+      margin: 0 auto;
+      color: var(--muted-foreground);
     }
     @media (max-width: 639px) {
       .mailbox-action {

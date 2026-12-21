@@ -132,122 +132,11 @@ func (s *Server) buildStatus(ctx context.Context, core *app.Core) (*statusRespon
 		resp.Database.Message = resp.InitError
 	}
 
-	mailboxes, err := core.Store.Mailboxes().ListMailboxes(ctx)
+	var err error
+	resp.Mailboxes, err = statusMailboxes(ctx, core, &resp.SyncStates)
 	if err != nil {
-		return nil, MapError(err)
+		return nil, err
 	}
-	sort.SliceStable(mailboxes, func(i, j int) bool {
-		if mailboxes[i].SortOrder != mailboxes[j].SortOrder {
-			return mailboxes[i].SortOrder < mailboxes[j].SortOrder
-		}
-		return mailboxes[i].ID < mailboxes[j].ID
-	})
-	schedStatuses, err := core.Sync.Status(ctx)
-	if err != nil {
-		return nil, MapError(err)
-	}
-	schedByMailbox := make(map[string]int, len(schedStatuses))
-	for i := range schedStatuses {
-		schedByMailbox[schedStatuses[i].MailboxID] = i
-	}
-	for i := range mailboxes {
-		mb := mailboxes[i]
-		states, err := core.Store.SyncStates().ListSyncStates(ctx, mb.ID)
-		if err != nil {
-			return nil, MapError(err)
-		}
-		sort.SliceStable(states, func(a, b int) bool {
-			if states[a].Scope != states[b].Scope {
-				return states[a].Scope < states[b].Scope
-			}
-			return states[a].FolderID < states[b].FolderID
-		})
-		for j := range states {
-			st := states[j]
-			resp.SyncStates = append(resp.SyncStates, apiStatusSyncStateView{
-				MailboxID:     st.MailboxID,
-				Scope:         st.Scope,
-				FolderID:      st.FolderID,
-				BaselineDone:  st.BaselineDone,
-				LastSuccessAt: apiTimePtr(st.LastSuccessAt),
-				LastAttemptAt: apiTimePtr(st.LastAttemptAt),
-				LastError:     st.LastError,
-				FailureCount:  st.FailureCount,
-				NextRunAt:     apiTimePtr(st.NextRunAt),
-				PossibleGap:   st.PossibleGap,
-				GapNote:       st.GapNote,
-				UpdatedAt:     apiTimePtr(st.UpdatedAt),
-			})
-		}
-		view := statusMailbox{
-			ID:        mb.ID,
-			Name:      mb.Name,
-			Provider:  string(mb.Provider),
-			Email:     mb.Email,
-			State:     string(mb.State),
-			LastError: mb.LastError,
-		}
-		var inboxState *apiStatusSyncStateView
-		for j := range resp.SyncStates {
-			st := &resp.SyncStates[j]
-			if st.MailboxID == mb.ID && st.Scope == "inbox" {
-				inboxState = st
-				break
-			}
-		}
-		if idx, ok := schedByMailbox[mb.ID]; ok {
-			ms := schedStatuses[idx]
-			view.LastSuccessAt = apiTimePtr(ms.LastSuccessAt)
-			view.LastAttemptAt = apiTimePtr(ms.LastAttemptAt)
-			view.NextRunAt = apiTimePtr(ms.NextRunAt)
-			if ms.LastError != "" {
-				view.LastError = ms.LastError
-			}
-			view.PossibleGap = ms.PossibleGap
-			view.GapNote = ms.GapNote
-			view.Running = ms.Running
-			view.Progress = ms.Progress
-		}
-		if inboxState != nil {
-			if view.LastSuccessAt == nil {
-				view.LastSuccessAt = inboxState.LastSuccessAt
-			}
-			if view.LastAttemptAt == nil {
-				view.LastAttemptAt = inboxState.LastAttemptAt
-			}
-			if view.NextRunAt == nil {
-				view.NextRunAt = inboxState.NextRunAt
-			}
-			if view.LastError == "" {
-				view.LastError = inboxState.LastError
-			}
-			if !view.PossibleGap {
-				view.PossibleGap = inboxState.PossibleGap
-			}
-			if view.GapNote == "" {
-				view.GapNote = inboxState.GapNote
-			}
-		}
-		view.InitialSync = inboxState == nil || !inboxState.BaselineDone
-		if core.Offline != nil {
-			if archive, aerr := core.Offline.Progress(ctx, mb.ID); aerr == nil {
-				view.Archive = archive
-			}
-		}
-		if core.HeaderIndex != nil {
-			if progress, herr := core.HeaderIndex.Progress(ctx, mb.ID); herr == nil {
-				view.HeaderIndex = progress
-			}
-		}
-		if core.Realtime != nil {
-			state, lastErr := core.Realtime.Status(mb.ID)
-			if state != "" {
-				view.Realtime = &statusRealtime{State: state, LastError: lastErr}
-			}
-		}
-		resp.Mailboxes = append(resp.Mailboxes, view)
-	}
-
 	stats, err := core.Store.Stats().CacheStats(ctx)
 	if err != nil {
 		return nil, MapError(err)
@@ -273,6 +162,114 @@ func (s *Server) buildStatus(ctx context.Context, core *app.Core) (*statusRespon
 		resp.PendingListener = s.pendingListenerForProfile(profile)
 	}
 	return resp, nil
+}
+
+// Both views use the same mailbox snapshot. Only the full view requests the
+// sanitized checkpoint list and per-folder archive details.
+func statusMailboxes(ctx context.Context, core *app.Core, details *[]apiStatusSyncStateView) ([]statusMailbox, error) {
+	mailboxes, err := core.Store.Mailboxes().ListMailboxes(ctx)
+	if err != nil {
+		return nil, MapError(err)
+	}
+	sort.SliceStable(mailboxes, func(i, j int) bool {
+		if mailboxes[i].SortOrder != mailboxes[j].SortOrder {
+			return mailboxes[i].SortOrder < mailboxes[j].SortOrder
+		}
+		return mailboxes[i].ID < mailboxes[j].ID
+	})
+	var checkpoints []domain.SyncState
+	if details == nil {
+		checkpoints, err = core.Store.SyncStates().ListInboxStates(ctx)
+	} else {
+		checkpoints, err = core.Store.SyncStates().ListSyncStates(ctx, "")
+	}
+	if err != nil {
+		return nil, MapError(err)
+	}
+	byMailbox := make(map[string][]domain.SyncState, len(mailboxes))
+	for _, st := range checkpoints {
+		byMailbox[st.MailboxID] = append(byMailbox[st.MailboxID], st)
+	}
+	views := make([]statusMailbox, 0, len(mailboxes))
+	for i := range mailboxes {
+		mb := mailboxes[i]
+		states := byMailbox[mb.ID]
+		var inbox *domain.SyncState
+		for j := range states {
+			st := &states[j]
+			if st.Scope == "inbox" && inbox == nil {
+				inbox = st
+			}
+			if details == nil {
+				continue
+			}
+			*details = append(*details, apiStatusSyncStateView{
+				MailboxID:     st.MailboxID,
+				Scope:         st.Scope,
+				FolderID:      st.FolderID,
+				BaselineDone:  st.BaselineDone,
+				LastSuccessAt: apiTimePtr(st.LastSuccessAt),
+				LastAttemptAt: apiTimePtr(st.LastAttemptAt),
+				LastError:     st.LastError,
+				FailureCount:  st.FailureCount,
+				NextRunAt:     apiTimePtr(st.NextRunAt),
+				PossibleGap:   st.PossibleGap,
+				GapNote:       st.GapNote,
+				UpdatedAt:     apiTimePtr(st.UpdatedAt),
+			})
+		}
+		view := statusMailbox{
+			ID:        mb.ID,
+			Name:      mb.Name,
+			Provider:  string(mb.Provider),
+			Email:     mb.Email,
+			State:     string(mb.State),
+			LastError: mb.LastError,
+		}
+		if core.Sync != nil {
+			view.Running = core.Sync.Running(mb.ID)
+			view.Progress = core.Sync.Progress(mb.ID)
+		}
+		if inbox != nil {
+			view.LastSuccessAt = apiTimePtr(inbox.LastSuccessAt)
+			view.LastAttemptAt = apiTimePtr(inbox.LastAttemptAt)
+			view.NextRunAt = apiTimePtr(inbox.NextRunAt)
+			if inbox.LastError != "" {
+				view.LastError = inbox.LastError
+			}
+			view.PossibleGap = inbox.PossibleGap
+			view.GapNote = inbox.GapNote
+		} else if core.Sync != nil {
+			due, err := core.Sync.InitialDue(ctx, mb.ID)
+			if err != nil {
+				return nil, MapError(err)
+			}
+			view.NextRunAt = apiTimePtr(due)
+		}
+		view.InitialSync = inbox == nil || !inbox.BaselineDone
+		if core.Offline != nil {
+			progress := core.Offline.Progress
+			if details == nil {
+				progress = core.Offline.ProgressSummary
+			}
+			if archive, aerr := progress(ctx, mb.ID); aerr == nil {
+				view.Archive = archive
+			}
+		}
+		if core.HeaderIndex != nil {
+			if progress, herr := core.HeaderIndex.Progress(ctx, mb.ID); herr == nil {
+				view.HeaderIndex = progress
+			}
+		}
+		if core.Realtime != nil {
+			state, lastErr := core.Realtime.Status(mb.ID)
+			if state != "" {
+				view.Realtime = &statusRealtime{State: state, LastError: lastErr}
+			}
+		}
+		views = append(views, view)
+	}
+	return views, nil
 }
 
 type maintenanceInput struct {

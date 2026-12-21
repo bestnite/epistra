@@ -41,13 +41,15 @@
 
   onMount(() => {
     void (async () => {
-      await app.init();
-      try {
-        const st = await api.setup.status();
-        app.session.needsSetup = Boolean(st.needsSetup);
-        app.session.setupDisabled = Boolean(st.setupDisabled);
-      } catch {
-        // Session payload remains the fallback.
+      const session = await app.init();
+      if (typeof session?.needsSetup !== 'boolean' || typeof session.setupDisabled !== 'boolean') {
+        try {
+          const st = await api.setup.status();
+          app.session.needsSetup = Boolean(st.needsSetup);
+          app.session.setupDisabled = Boolean(st.setupDisabled);
+        } catch {
+          // Session payload remains the fallback on older servers.
+        }
       }
       bootstrapped = true;
     })();
@@ -128,24 +130,26 @@
       <LoaderCircle class="size-4 animate-spin" /> {t('common.loading')}
     </div>
   {:else}
-    <div class="flex h-dvh w-full flex-col overflow-hidden bg-background text-foreground">
-      <div class="min-h-0 flex-1 overflow-hidden">
-        {#if isMain}
-          <MainPage />
-        {:else if isSearch}
-          <SearchPage />
-        {:else if isCompose}
-          <ComposePage />
-        {:else if isDrafts}
-          <DraftsPage />
-        {:else if isSettings}
-          <SettingsPage />
-        {:else if isNotFound}
-          <NotFoundPage />
-        {/if}
+    {#key app.session.sessionId}
+      <div class="flex h-dvh w-full flex-col overflow-hidden bg-background text-foreground">
+        <div class="min-h-0 flex-1 overflow-hidden">
+          {#if isMain}
+            <MainPage />
+          {:else if isSearch}
+            <SearchPage />
+          {:else if isCompose}
+            <ComposePage />
+          {:else if isDrafts}
+            <DraftsPage />
+          {:else if isSettings}
+            <SettingsPage />
+          {:else if isNotFound}
+            <NotFoundPage />
+          {/if}
+        </div>
+        <StatusDock />
       </div>
-      <StatusDock />
-    </div>
+    {/key}
   {/if}
 
   <FreshAuthDialog />

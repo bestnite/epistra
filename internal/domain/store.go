@@ -99,6 +99,7 @@ type SyncStateRepo interface {
 	GetSyncState(ctx context.Context, mailboxID, scope, folderID string) (*SyncState, error)
 	PutSyncState(ctx context.Context, st *SyncState) error
 	ListSyncStates(ctx context.Context, mailboxID string) ([]SyncState, error)
+	ListInboxStates(ctx context.Context) ([]SyncState, error)
 	DeleteSyncStates(ctx context.Context, mailboxID string) error
 }
 
@@ -130,6 +131,9 @@ type DraftRepo interface {
 	UpdateDraft(ctx context.Context, d *Draft, expectedVersion int64) error
 	DeleteDraft(ctx context.Context, id string) error
 	CountDraftsByMailbox(ctx context.Context, mailboxID string) (int, error)
+	// CountEditableDrafts counts only status "draft" rows. An empty mailboxID
+	// counts across every mailbox.
+	CountEditableDrafts(ctx context.Context, mailboxID string) (int, error)
 }
 
 type UploadRepo interface {

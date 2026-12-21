@@ -184,6 +184,17 @@ func (s *fakeStore) CountDraftsByMailbox(ctx context.Context, mailboxID string) 
 	}
 	return n, nil
 }
+func (s *fakeStore) CountEditableDrafts(ctx context.Context, mailboxID string) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for _, d := range s.drafts {
+		if d.Status == StatusDraft && (mailboxID == "" || d.MailboxID == mailboxID) {
+			n++
+		}
+	}
+	return n, nil
+}
 
 // UploadRepo
 func (s *fakeStore) CreateUpload(ctx context.Context, u *domain.Upload) error {
