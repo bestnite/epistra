@@ -62,7 +62,7 @@ CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o epistra ./cmd/mail
 
 - The setup wizard configures the local account, listener, public base URL, data directory, database engine, master key and recovery credential. SQLite is the default; PostgreSQL requires TLS (`verify-ca` or `verify-full`) and an existing database. The database engine is fixed once the installation is initialized.
 - Public base URL must use HTTPS (except `http://localhost` for local testing). It is used for OAuth callbacks and Graph change notifications.
-- **Gmail / Outlook OAuth:** in Settings → Connections, enter the OAuth client ID and secret created with your provider, using the callback URLs shown there (`/api/oauth/callback/gmail`, `/api/oauth/callback/outlook`). Gmail push uses IMAP IDLE, so IMAP must be enabled in the Google account. Graph notifications require the public HTTPS URL; otherwise polling remains the fallback.
+- **Gmail / Outlook OAuth:** in Settings → Connections and mailboxes, enter the OAuth client ID and secret created with your provider, using the callback URLs shown there (`/api/oauth/callback/gmail`, `/api/oauth/callback/outlook`). See [OAuth app setup](OAUTH.md) for the provider-side steps, including Gmail test users. Gmail push uses IMAP IDLE, so IMAP must be enabled in the Google account. Graph notifications require the public HTTPS URL; otherwise polling remains the fallback.
 - **IMAP/SMTP:** configure incoming and outgoing servers separately, test them, and choose the Sent-copy policy where applicable.
 - All configuration is available in the web UI; no settings files or environment variables are required.
 
