@@ -150,8 +150,10 @@ func (s *Server) Handler() http.Handler {
 		s = NewServer(nil)
 	}
 	router := chi.NewRouter()
-	// Middleware order: recovery is outermost so panics in later layers still
-	// produce a sanitized JSON error.
+	// Middleware order: compression wraps every response writer; recovery sits
+	// inside it so panics in later layers still produce a sanitized JSON error
+	// through the same writer.
+	router.Use(compressionMiddleware)
 	router.Use(recoverMiddleware)
 	router.Use(securityHeadersMiddleware)
 	router.Use(clientIPMiddleware)
