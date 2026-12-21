@@ -1275,46 +1275,51 @@
             </button>
           {/each}
         </div>
-        <IconButton
-          label={t('list.selectMode')}
-          size="sm"
-          active={selectMode}
-          onclick={() => { selectMode = !selectMode; if (!selectMode) selectedIds = new Set(); }}
-        >
-          <CheckCheck class="size-4" aria-hidden="true" />
-        </IconButton>
+        <div class="select-toggle">
+          <IconButton
+            label={t('list.selectMode')}
+            size="sm"
+            active={selectMode}
+            onclick={() => { selectMode = !selectMode; if (!selectMode) selectedIds = new Set(); }}
+          >
+            <CheckCheck class="size-4" aria-hidden="true" />
+          </IconButton>
+          {#if selectedIds.size > 0}
+            <span class="select-count" aria-hidden="true">{selectedIds.size}</span>
+          {/if}
+        </div>
       </div>
 
       {#if selectedIds.size > 0}
         <div class="batch-bar" role="toolbar" aria-label={t('list.selectedCount', { count: selectedIds.size })}>
-          <span class="font-medium text-foreground">{t('list.selectedCount', { count: selectedIds.size })}</span>
-          <span class="flex-1"></span>
-          <IconButton label={t('list.batchRead')} size="sm" disabled={batchBusy} onclick={() => runBatch('read')}>
-            <MailOpen class="size-3.5" aria-hidden="true" />
-          </IconButton>
-          <IconButton label={t('list.batchUnread')} size="sm" disabled={batchBusy} onclick={() => runBatch('unread')}>
-            <Mail class="size-3.5" aria-hidden="true" />
-          </IconButton>
-          <IconButton label={t('list.batchFlag')} size="sm" disabled={batchBusy} onclick={() => runBatch('flag')}>
-            <Star class="size-3.5" aria-hidden="true" />
-          </IconButton>
-          <IconButton label={t('list.batchUnflag')} size="sm" disabled={batchBusy} onclick={() => runBatch('unflag')}>
-            <StarOff class="size-3.5" aria-hidden="true" />
-          </IconButton>
-          <IconButton label={t('list.batchArchive')} size="sm" disabled={batchBusy} onclick={() => runBatch('archive')}>
-            <Archive class="size-3.5" aria-hidden="true" />
-          </IconButton>
-          <IconButton label={t('list.batchTrash')} size="sm" disabled={batchBusy} onclick={() => runBatch('trash')}>
-            <Trash2 class="size-3.5" aria-hidden="true" />
-          </IconButton>
-          {#if folderRole !== 'junk'}
-            <IconButton label={t('actions.batchJunk')} size="sm" disabled={batchBusy} onclick={() => runBatch('junk')}>
-              <ShieldX class="size-3.5" aria-hidden="true" />
+          <div class="batch-actions">
+            <IconButton label={t('list.batchRead')} size="sm" disabled={batchBusy} onclick={() => runBatch('read')}>
+              <MailOpen class="size-3.5" aria-hidden="true" />
             </IconButton>
-          {/if}
-          <IconButton label={t('list.clearSelection')} size="sm" disabled={batchBusy} onclick={clearSelection}>
-            <X class="size-3.5" aria-hidden="true" />
-          </IconButton>
+            <IconButton label={t('list.batchUnread')} size="sm" disabled={batchBusy} onclick={() => runBatch('unread')}>
+              <Mail class="size-3.5" aria-hidden="true" />
+            </IconButton>
+            <IconButton label={t('list.batchFlag')} size="sm" disabled={batchBusy} onclick={() => runBatch('flag')}>
+              <Star class="size-3.5" aria-hidden="true" />
+            </IconButton>
+            <IconButton label={t('list.batchUnflag')} size="sm" disabled={batchBusy} onclick={() => runBatch('unflag')}>
+              <StarOff class="size-3.5" aria-hidden="true" />
+            </IconButton>
+            <IconButton label={t('list.batchArchive')} size="sm" disabled={batchBusy} onclick={() => runBatch('archive')}>
+              <Archive class="size-3.5" aria-hidden="true" />
+            </IconButton>
+            {#if folderRole !== 'junk'}
+              <IconButton label={t('actions.batchJunk')} size="sm" disabled={batchBusy} onclick={() => runBatch('junk')}>
+                <ShieldX class="size-3.5" aria-hidden="true" />
+              </IconButton>
+            {/if}
+            <IconButton label={t('list.batchTrash')} size="sm" disabled={batchBusy} onclick={() => runBatch('trash')}>
+              <Trash2 class="size-3.5" aria-hidden="true" />
+            </IconButton>
+            <IconButton label={t('list.clearSelection')} size="sm" disabled={batchBusy} onclick={clearSelection}>
+              <X class="size-3.5" aria-hidden="true" />
+            </IconButton>
+          </div>
         </div>
       {/if}
 
@@ -1332,7 +1337,7 @@
         </Banner>
       {/if}
 
-      <ScrollArea className="min-h-0 flex-1" viewportClass="message-scroll" bind:viewport={listViewport} onscroll={onListScroll}>
+      <ScrollArea className="min-h-0 flex-1" viewportClass={cn('message-scroll', selectedIds.size > 0 && 'has-batch-toolbar')} bind:viewport={listViewport} onscroll={onListScroll}>
         {#if listLoading && messages.length === 0}
           <div class="flex flex-col gap-2.5 px-1 py-1" aria-label={t('actions.listLoading')}>
             <div class="flex items-center justify-center gap-2 py-1 text-xs text-muted-foreground" role="status" aria-live="polite">
