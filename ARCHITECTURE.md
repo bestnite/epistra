@@ -1214,9 +1214,10 @@ This is getting long; let's continue but avoid overanalyzing inside doc. Worker 
 - Frontend: `svelte-check`, production build; browser smoke/screenshots at 1280 and
   390 widths after integration.
 - Release workflow uses GoReleaser with `CGO_ENABLED=0` to build and publish the
-  binaries, checksums, and multi-architecture Docker image. CI runs backend tests
-  against SQLite + PostgreSQL service, regenerates OpenAPI and checks TS type drift,
-  and builds the frontend.
+  binaries and checksums; the separate Docker workflow builds the multi-architecture
+  Docker Hub image with semver-derived tags. CI runs backend tests against SQLite +
+  PostgreSQL service, regenerates OpenAPI and checks TS type drift, and builds the
+  frontend.
 
 ## 10. Worker ownership (batch 1)
 
