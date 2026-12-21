@@ -134,6 +134,9 @@ func TestHeaderIndexBaselinePagesIncrementalAndPersistence(t *testing.T) {
 	if !svc.stepMailbox(ctx, mb) {
 		t.Fatal("first baseline page step did no work")
 	}
+	if prog, _ = svc.Progress(ctx, "mb_h"); prog.MessagesProcessed != 1 {
+		t.Fatalf("messagesProcessed after page 1 = %d, want 1", prog.MessagesProcessed)
+	}
 	if svc.FolderComplete(ctx, "mb_h", "INBOX") {
 		t.Fatal("folder complete after first page")
 	}
@@ -147,7 +150,7 @@ func TestHeaderIndexBaselinePagesIncrementalAndPersistence(t *testing.T) {
 		t.Fatal("folder not marked complete after baseline")
 	}
 	prog, _ = svc.Progress(ctx, "mb_h")
-	if prog.Status != "complete" || prog.FoldersDone != 1 || prog.FoldersTotal != 1 || prog.MessagesIndexed != 2 {
+	if prog.Status != "complete" || prog.FoldersDone != 1 || prog.FoldersTotal != 1 || prog.MessagesIndexed != 2 || prog.MessagesProcessed != 2 {
 		t.Fatalf("complete progress = %+v", prog)
 	}
 	if _, err := st.Messages().GetMessage(ctx, ghost.ID); !errors.Is(err, domain.ErrNotFound) {

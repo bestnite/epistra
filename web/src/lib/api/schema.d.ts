@@ -2274,6 +2274,8 @@ export interface components {
             /** Format: int64 */
             messagesIndexed: number;
             /** Format: int64 */
+            messagesProcessed?: number;
+            /** Format: int64 */
             messagesTotal?: number;
             /** Format: date-time */
             startedAt?: string;

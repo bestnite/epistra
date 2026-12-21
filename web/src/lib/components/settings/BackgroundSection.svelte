@@ -94,10 +94,11 @@
       return;
     }
     if (statusTimer) return;
+    const indexing = Boolean(status?.mailboxes?.some((m) => m.headerIndex?.status === 'indexing'));
     statusTimer = setTimeout(async () => {
       statusTimer = null;
       await loadStatus(true);
-    }, 2000);
+    }, indexing ? 1000 : 2000);
   }
 
   async function loadStatus(silent = false) {
@@ -335,7 +336,7 @@
                 </span>
               {:else if status === 'indexing' && idx}
                 <span class="tabular-nums text-muted-foreground">
-                  {t('settings.headerIndex.indexed', { count: idx.messagesIndexed })}
+                  {t('settings.headerIndex.processed', { count: idx.messagesProcessed ?? 0 })}
                   {#if foldersTotal > 0}
                     · {t('settings.headerIndex.folders', { done: foldersDone, total: foldersTotal })}
                   {/if}
@@ -367,7 +368,9 @@
             </div>
             {#if idx && status !== 'not_started' && status !== 'complete'}
               <div class="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-muted" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow={foldersTotal > 0 ? Math.round((foldersDone / foldersTotal) * 100) : undefined}>
-                {#if foldersTotal > 0}
+                {#if indexing && (foldersTotal <= 1 || foldersDone === 0)}
+                  <div class="header-index-indeterminate h-full w-1/3 rounded-full bg-primary/60"></div>
+                {:else if foldersTotal > 0}
                   <div class="h-full rounded-full bg-primary" style={`width:${Math.min(100, Math.round((foldersDone / foldersTotal) * 100))}%`}></div>
                 {:else}
                   <div class="h-full w-1/3 animate-pulse rounded-full bg-primary/60"></div>
@@ -486,3 +489,18 @@
   pending={working === 'body'}
   onConfirm={doClearBody}
 />
+
+<style>
+  @keyframes header-index-indeterminate {
+    0% {
+      transform: translateX(-110%);
+    }
+    100% {
+      transform: translateX(310%);
+    }
+  }
+
+  .header-index-indeterminate {
+    animation: header-index-indeterminate 1.4s ease-in-out infinite;
+  }
+</style>

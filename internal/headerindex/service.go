@@ -22,7 +22,7 @@ const (
 	reconcilePeriod = 12 * time.Hour
 	defaultInterval = 30 * time.Minute
 	requestTimeout  = 30 * time.Second
-	pageLimit       = 50
+	pageLimit       = 25
 )
 
 // ProviderSource opens one provider for a mailbox.
@@ -61,6 +61,7 @@ type folderState struct {
 	PageToken         string            `json:"pageToken,omitempty"`
 	BaselineDone      bool              `json:"baselineDone"`
 	Total             int               `json:"total,omitempty"`
+	Processed         int               `json:"processed,omitempty"`
 	LastError         string            `json:"lastError,omitempty"`
 	LastSuccess       time.Time         `json:"lastSuccessAt,omitempty"`
 	NextCheckAt       time.Time         `json:"nextCheckAt,omitempty"`
@@ -565,7 +566,8 @@ func (s *Service) runBaselinePage(ctx context.Context, mb *domain.Mailbox, snaps
 		s.emit(mb.ID, "header-index-progress")
 		return true
 	}
-	if err := s.applyEvents(ctx, mb, snapshot, res.Events); err != nil {
+	processed, err := s.applyEvents(ctx, mb, snapshot, res.Events)
+	if err != nil {
 		s.recordBaselineFailureExpected(ctx, mb.ID, idx, expectedCursor, fs.PageToken, "apply_failed")
 		return true
 	}
@@ -577,6 +579,7 @@ func (s *Service) runBaselinePage(ctx context.Context, mb *domain.Mailbox, snaps
 	}
 	s.updateFolderState(ctx, mb.ID, idx, expectedCursor, fs.PageToken, func(f *folderState, st *indexState) {
 		f.Cursor = folder.Cursor
+		f.Processed += processed
 		if res.Done {
 			f.BaselineDone = true
 			f.Status = "complete"
@@ -655,6 +658,7 @@ func (s *Service) runIncrementalPage(ctx context.Context, mb *domain.Mailbox, sn
 			f.Status = "pending"
 			f.Cursor = ""
 			f.PageToken = ""
+			f.Processed = 0
 			f.BaselineStartedAt = time.Time{}
 			f.LastError = sanitizeReason(res.RebuildReason, "rebuild_requested")
 			f.UpdatedAt = now
@@ -663,7 +667,7 @@ func (s *Service) runIncrementalPage(ctx context.Context, mb *domain.Mailbox, sn
 		s.emit(mb.ID, "header-index-progress")
 		return true
 	}
-	if err := s.applyEvents(ctx, mb, snapshot, res.Events); err != nil {
+	if _, err := s.applyEvents(ctx, mb, snapshot, res.Events); err != nil {
 		s.recordIncrementalFailure(ctx, mb.ID, idx, fs, "apply_failed", interval)
 		return true
 	}
@@ -741,6 +745,7 @@ func (s *Service) runReconcile(ctx context.Context, mb *domain.Mailbox, snapshot
 			f.Status = "pending"
 			f.Cursor = ""
 			f.PageToken = ""
+			f.Processed = 0
 			f.BaselineStartedAt = time.Time{}
 			f.LastError = sanitizeReason(res.RebuildReason, "rebuild_requested")
 			f.UpdatedAt = now
@@ -749,7 +754,7 @@ func (s *Service) runReconcile(ctx context.Context, mb *domain.Mailbox, snapshot
 		s.emit(mb.ID, "header-index-progress")
 		return true
 	}
-	if err := s.applyEvents(ctx, mb, snapshot, res.Events); err != nil {
+	if _, err := s.applyEvents(ctx, mb, snapshot, res.Events); err != nil {
 		s.recordReconcileFailure(ctx, mb.ID, idx, fs, "apply_failed", interval)
 		return true
 	}
@@ -798,21 +803,23 @@ func (s *Service) folderMessages(ctx context.Context, mailboxID, folderID string
 
 // applyEvents upserts headers and removes stale memberships without ever
 // touching arrival records, notifications or body jobs.
-func (s *Service) applyEvents(ctx context.Context, mb *domain.Mailbox, st *indexState, evs []domain.SyncEvent) error {
+func (s *Service) applyEvents(ctx context.Context, mb *domain.Mailbox, st *indexState, evs []domain.SyncEvent) (int, error) {
 	if len(evs) == 0 {
-		return nil
+		return 0, nil
 	}
 	var excluded map[string]bool
 	if st.MailboxWide {
 		excluded = s.excludedFolderIDs(ctx, mb.ID)
 	}
 	now := s.now().UTC()
-	return s.opts.Store.InTx(ctx, func(tx domain.Store) error {
+	processed := 0
+	err := s.opts.Store.InTx(ctx, func(tx domain.Store) error {
 		for i := range evs {
 			ev := evs[i]
 			switch ev.Kind {
 			case domain.SyncEventBaseline, domain.SyncEventArrival, domain.SyncEventUpdate:
 				if ev.Message != nil {
+					processed++
 					m := *ev.Message
 					m.MailboxID = mb.ID
 					if m.ID == "" && m.ProviderID != "" {
@@ -912,6 +919,7 @@ func (s *Service) applyEvents(ctx context.Context, mb *domain.Mailbox, st *index
 		}
 		return nil
 	})
+	return processed, err
 }
 
 // pruneStaleBaseline removes messages that were not returned by a completed
@@ -1159,6 +1167,7 @@ func (s *Service) Progress(ctx context.Context, mailboxID string) (*domain.Heade
 		if f.Total > 0 {
 			p.MessagesTotal += f.Total
 		}
+		p.MessagesProcessed += f.Processed
 	}
 	if count, cerr := s.opts.Store.Messages().CountMessages(ctx, mailboxID); cerr == nil {
 		p.MessagesIndexed = int(count)

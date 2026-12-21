@@ -2200,6 +2200,7 @@ export const zhCN = {
   'settings.headerIndex.paused': '已暂停补全邮件头',
   'settings.headerIndex.resumed': '已继续补全邮件头',
   'settings.headerIndex.indexed': '已索引 {count} 封',
+  'settings.headerIndex.processed': '已处理 {count} 封',
   'settings.headerIndex.counts': '已索引 {count} 封邮件',
   'settings.headerIndex.folders': '文件夹 {done}/{total}',
   'settings.headerIndex.currentFolder': '正在处理：{folder}',

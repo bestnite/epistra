@@ -395,17 +395,18 @@ type SyncProgress struct {
 // full-folder header index.
 type HeaderIndexProgress struct {
 	// Status is one of not_started, indexing, paused, complete or failed.
-	Status          string     `json:"status"`
-	FoldersTotal    int        `json:"foldersTotal"`
-	FoldersDone     int        `json:"foldersDone"`
-	FailedFolders   int        `json:"failedFolders,omitempty"`
-	MessagesIndexed int        `json:"messagesIndexed"`
-	MessagesTotal   int        `json:"messagesTotal,omitempty"`
-	CurrentFolder   string     `json:"currentFolder,omitempty"`
-	LastError       string     `json:"lastError,omitempty"`
-	StartedAt       *time.Time `json:"startedAt,omitempty"`
-	UpdatedAt       *time.Time `json:"updatedAt,omitempty"`
-	FinishedAt      *time.Time `json:"finishedAt,omitempty"`
+	Status            string     `json:"status"`
+	FoldersTotal      int        `json:"foldersTotal"`
+	FoldersDone       int        `json:"foldersDone"`
+	FailedFolders     int        `json:"failedFolders,omitempty"`
+	MessagesIndexed   int        `json:"messagesIndexed"`
+	MessagesTotal     int        `json:"messagesTotal,omitempty"`
+	MessagesProcessed int        `json:"messagesProcessed,omitempty"`
+	CurrentFolder     string     `json:"currentFolder,omitempty"`
+	LastError         string     `json:"lastError,omitempty"`
+	StartedAt         *time.Time `json:"startedAt,omitempty"`
+	UpdatedAt         *time.Time `json:"updatedAt,omitempty"`
+	FinishedAt        *time.Time `json:"finishedAt,omitempty"`
 }
 
 // Setting is one row of the versioned preference store. Scope is "global" or
