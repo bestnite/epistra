@@ -1091,7 +1091,7 @@ This is getting long; let's continue but avoid overanalyzing inside doc. Worker 
     domain confirmation; public suffix rejection; warning about single-image
     disclosure); Manage exceptions link. Sender auth result/reasons shown per site.
     Junk/phishing shows remote content fully disabled notice + local actions.
-    Suspicious link warnings (actual destination host shown on hover/focus/touch;
+    Suspicious link warnings (actual destination URL, truncated when long, shown on hover/focus/touch;
     warn on host mismatch/numeric host; modal offers copy/cancel/open externally).
     Reply-To different from From shown before replying. Unsubscribe labeled next to
     sender only when relevant, options ordered by advertised methods, local

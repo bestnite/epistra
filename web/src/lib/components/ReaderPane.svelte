@@ -2316,7 +2316,7 @@ hr{border:0;border-top:1px solid ${border};margin:1em 0;}
       <div class="pointer-events-none absolute inset-x-0 bottom-0 z-10 px-2 pb-2">
         <div class="mx-auto flex max-w-2xl flex-wrap items-center gap-x-2 gap-y-1 rounded-md border border-border bg-popover/95 px-2.5 py-1.5 text-xs text-popover-foreground shadow-[var(--shadow-pop)] backdrop-blur">
           <Link2 class="size-3.5 shrink-0" aria-hidden="true" />
-          <span class="min-w-0 truncate">{t('link.destinationHost', { host: hoveredLink.displayHost || hoveredLink.actualHost })}</span>
+          <span class="min-w-0 truncate" title={hoveredLink.href}>{t('link.destinationFull', { url: hoveredLink.href })}</span>
           {#if hoveredLink.hostMismatch}<Badge variant="warning">{t('link.mismatchBadge')}</Badge>{/if}
           {#if hoveredLink.numericHost}<Badge variant="warning">{t('link.numericBadge')}</Badge>{/if}
           {#if hoveredLink.suspicious}<Badge variant="destructive">{t('link.suspiciousBadge')}</Badge>{/if}
