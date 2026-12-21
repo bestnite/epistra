@@ -187,21 +187,17 @@ class AppState {
       const density = localStorage.getItem('mail.density');
       if (density === 'compact' || density === 'comfortable') this.densityPref = density;
       const lang = localStorage.getItem('mail.language');
-      if (lang) i18n.setLocale(lang);
+      if (lang) void i18n.setLocale(lang);
     } catch {
       // ignore storage restrictions
     }
     this.reflectAppearance();
   }
 
-  applyAppearance(prefs: { language?: string; theme?: string; density?: string }): void {
+  applyAppearance(prefs: { language?: string; theme?: string; density?: string }): Promise<void> {
+    let languageReady: Promise<void> = Promise.resolve();
     if (prefs.language) {
-      i18n.setLocale(prefs.language);
-      try {
-        localStorage.setItem('mail.language', i18n.locale);
-      } catch {
-        // ignore
-      }
+      languageReady = i18n.setLocale(prefs.language);
     }
     if (prefs.theme === 'light' || prefs.theme === 'dark' || prefs.theme === 'system') {
       this.themePref = prefs.theme;
@@ -220,6 +216,7 @@ class AppState {
       }
     }
     this.reflectAppearance();
+    return languageReady;
   }
 
   private resolvedDark(): boolean {

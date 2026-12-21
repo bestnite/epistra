@@ -181,13 +181,13 @@
     return def?.default;
   }
 
-  function onSaved(resp: SettingsResponse) {
+  async function onSaved(resp: SettingsResponse) {
     response = resp;
     if (section === 'appearance') {
       const language = String(valueOf(resp, 'appearance.language') ?? 'zh-CN');
       const theme = String(valueOf(resp, 'appearance.theme') ?? 'system');
       const density = String(valueOf(resp, 'appearance.density') ?? 'comfortable');
-      app.applyAppearance({ language, theme, density });
+      await app.applyAppearance({ language, theme, density });
     }
   }
 

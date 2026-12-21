@@ -1,7 +1,7 @@
-import { searchZhCN } from './search-extra';
-import { actionsZhCN } from './actions-extra';
-import { composeZhCN } from './compose-extra';
-import { mailUiZhCN } from './mail-ui-extra';
+import { searchZhCN } from './search-extra.ts';
+import { actionsZhCN } from './actions-extra.ts';
+import { composeZhCN } from './compose-extra.ts';
+import { mailUiZhCN } from './mail-ui-extra.ts';
 
 export const zhCN = {
   // Common
@@ -121,7 +121,15 @@ export const zhCN = {
   'option.split': '分栏',
   'option.single': '单栏',
   'option.zh-CN': '简体中文',
+  'option.zh-TW': '繁體中文',
   'option.en': 'English',
+  'option.ja': '日本語',
+  'option.ko': '한국어',
+  'option.es': 'Español',
+  'option.fr': 'Français',
+  'option.de': 'Deutsch',
+  'option.pt-BR': 'Português (Brasil)',
+  'option.ru': 'Русский',
   'option.date.iso': '2026-12-20 14:30',
   'option.date.month': 'Dec 20, 2026 14:30',
   'option.date.dmy': '20/12/2026 14:30',

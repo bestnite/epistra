@@ -157,7 +157,7 @@ func buildRegistry() []Definition {
 	reconcile.Advanced = true
 
 	return []Definition{
-		stringDef(KeyLanguage, "appearance", "zh-CN", globalMailboxScopes(), []string{"zh-CN", "en"}),
+		stringDef(KeyLanguage, "appearance", "zh-CN", globalMailboxScopes(), []string{"zh-CN", "zh-TW", "en", "ja", "ko", "es", "fr", "de", "pt-BR", "ru"}),
 		stringDef(KeyTheme, "appearance", "system", globalMailboxScopes(), []string{"system", "light", "dark"}),
 		stringDef(KeyDensity, "appearance", "comfortable", globalMailboxScopes(), []string{"comfortable", "compact"}),
 		stringDef(KeyLayout, "appearance", "auto", globalMailboxScopes(), []string{"auto", "split", "single"}),

@@ -464,7 +464,7 @@ range, wrong scope reject the whole save.
 
 | Key | Type / default | Scopes | Constraints / notes |
 |---|---|---|---|
-| appearance.language | string `"zh-CN"` | G+M | enum `zh-CN`, `en` |
+| appearance.language | string `"zh-CN"` | G+M | enum `zh-CN`, `zh-TW`, `en`, `ja`, `ko`, `es`, `fr`, `de`, `pt-BR`, `ru` |
 | appearance.theme | string `"system"` | G+M | `system`,`light`,`dark` |
 | appearance.density | string `"comfortable"` | G+M | `comfortable`,`compact` |
 | appearance.layout | string `"auto"` | G+M | `auto`,`split`,`single` |
@@ -1047,8 +1047,11 @@ This is getting long; let's continue but avoid overanalyzing inside doc. Worker 
   `web/openapi.json`; frontend may initially write typed wrappers and switch to
   openapi-fetch after generation). No SvelteKit server; pure SPA. `web/embed.go`
   embeds `dist` via `//go:embed all:dist` and exports `func Dist() fs.FS`.
-- i18n: `zh-CN` and `en` language packs; every visible string from packs; default
-  `zh-CN`. No hardcoded user-facing strings.
+- i18n: `zh-CN` is the default and the source of truth for `MessageKey`; typed
+  `Record<MessageKey, string>` packs ship for `zh-TW`, `en`, `ja`, `ko`, `es`, `fr`,
+  `de`, `pt-BR` and `ru`. Every non-default pack is loaded on demand before the
+  language switches, and the active code persists in `mail.language`. Every visible
+  string comes from the packs; no hardcoded user-facing strings.
 - UI copy: concise and restrained; one label per value, no implementation
   explanations, duplicated defaults or stacked summaries. Keep optional
   overrides behind one disclosure control and move secondary help into tooltips.
@@ -1196,7 +1199,8 @@ This is getting long; let's continue but avoid overanalyzing inside doc. Worker 
   `pnpm install`), `pnpm check`, `pnpm build`; OpenAPI drift check.
 - `node --test web/test/*.test.mjs` (Node with TypeScript stripping and
   `module.registerHooks`): session isolation, concurrent reads, pagination,
-  partial mutation rollback, reader safety and cache budgets.
+  partial mutation rollback, reader safety and cache budgets; locale key,
+  placeholder and native language-label parity across all ten packs.
 - `scripts/test-pg.sh`: starts an ephemeral PostgreSQL podman container on a random
   local port, runs Go tests with `MAIL_TEST_PG_DSN`, stops/removes container. Cleanup
   is automatic (trap).

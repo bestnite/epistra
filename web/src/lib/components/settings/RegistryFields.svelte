@@ -31,7 +31,7 @@
     response: SettingsResponse;
     mailboxId?: string;
     dirty?: boolean;
-    onSaved: (resp: SettingsResponse) => void;
+    onSaved: (resp: SettingsResponse) => void | Promise<void>;
     mailboxes?: { id: string; name: string; email: string }[];
   } = $props();
 
@@ -208,7 +208,7 @@
       edits = {};
       serverFieldErrors = {};
       clientErrors = {};
-      onSaved(resp);
+      await onSaved(resp);
       app.toast({ title: t('settings.savedSection'), variant: 'success' });
     } catch (err) {
       if (err instanceof ApiError && err.status === 422) {
@@ -234,7 +234,7 @@
       clientErrors = {};
       stale = false;
       saveError = '';
-      onSaved(resp);
+      await onSaved(resp);
     } catch (err) {
       saveError = localizeError(err);
     }
@@ -247,7 +247,7 @@
     try {
       const resp = await api.settings.deleteOverride(isMailboxScope ? 'mailbox' : 'global', isMailboxScope ? mailboxId : 'global', key);
       clearEdit(key);
-      onSaved(resp);
+      await onSaved(resp);
       app.toast({ title: t(isMailboxScope ? 'settings.resetDone' : 'settings.resetDefaultDone'), variant: 'success', duration: 1600 });
     } catch (err) {
       saveError = localizeError(err);
@@ -270,7 +270,7 @@
       clientErrors = {};
       serverFieldErrors = {};
       resetAllOpen = false;
-      onSaved(resp);
+      await onSaved(resp);
       app.toast({ title: t(isMailboxScope ? 'settings.resetDone' : 'settings.resetDefaultDone'), variant: 'success' });
     } catch (err) {
       resetAllOpen = false;

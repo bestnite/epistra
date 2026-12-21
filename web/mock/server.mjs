@@ -189,7 +189,7 @@ function sdef(key, section, kind, def, scopes = ['global', 'mailbox'], extra = {
 }
 const EMPTY_SIG = { html: '', text: '', inlineUploadIds: [] };
 const REGISTRY = [
-  sdef('appearance.language', 'appearance', 'string', 'zh-CN', undefined, { enum: ['zh-CN', 'en'] }),
+  sdef('appearance.language', 'appearance', 'string', 'zh-CN', undefined, { enum: ['zh-CN', 'zh-TW', 'en', 'ja', 'ko', 'es', 'fr', 'de', 'pt-BR', 'ru'] }),
   sdef('appearance.theme', 'appearance', 'string', 'system', undefined, { enum: ['system', 'light', 'dark'] }),
   sdef('appearance.density', 'appearance', 'string', 'comfortable', undefined, { enum: ['comfortable', 'compact'] }),
   sdef('appearance.layout', 'appearance', 'string', 'auto', undefined, { enum: ['auto', 'split', 'single'] }),

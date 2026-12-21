@@ -345,8 +345,9 @@ func TestRegistryCompletenessAndDefaults(t *testing.T) {
 	if !byKey[KeyScanOverlap].Advanced || !byKey[KeyReconcileEvery].Advanced {
 		t.Errorf("scan overlap and reconcile should be advanced")
 	}
-	if byKey[KeyLanguage].Enum == nil || len(byKey[KeyLanguage].Enum) != 2 {
-		t.Errorf("language enum missing")
+	wantLanguages := []string{"zh-CN", "zh-TW", "en", "ja", "ko", "es", "fr", "de", "pt-BR", "ru"}
+	if !reflect.DeepEqual(byKey[KeyLanguage].Enum, wantLanguages) {
+		t.Errorf("language enum = %v, want %v", byKey[KeyLanguage].Enum, wantLanguages)
 	}
 	// Registry marshals with camelCase web keys.
 	b, _ := json.Marshal(byKey[KeySyncInterval])

@@ -1,8 +1,8 @@
 import type { MessageKey } from './zh-CN';
-import { searchEn } from './search-extra';
-import { actionsEn } from './actions-extra';
-import { composeEn } from './compose-extra';
-import { mailUiEn } from './mail-ui-extra';
+import { searchEn } from './search-extra.ts';
+import { actionsEn } from './actions-extra.ts';
+import { composeEn } from './compose-extra.ts';
+import { mailUiEn } from './mail-ui-extra.ts';
 
 export const en: Record<MessageKey, string> = {
   // Common
@@ -122,7 +122,15 @@ export const en: Record<MessageKey, string> = {
   'option.split': 'Split panes',
   'option.single': 'Single pane',
   'option.zh-CN': '简体中文',
+  'option.zh-TW': '繁體中文',
   'option.en': 'English',
+  'option.ja': '日本語',
+  'option.ko': '한국어',
+  'option.es': 'Español',
+  'option.fr': 'Français',
+  'option.de': 'Deutsch',
+  'option.pt-BR': 'Português (Brasil)',
+  'option.ru': 'Русский',
   'option.date.iso': '2026-12-20 14:30',
   'option.date.month': 'Dec 20, 2026 14:30',
   'option.date.dmy': '20/12/2026 14:30',

@@ -1,44 +1,107 @@
 import { zhCN, type MessageKey } from './zh-CN';
-import { en } from './en';
 import { ApiError } from '$lib/api/client';
 
-type Locale = 'zh-CN' | 'en';
-const packs: Record<Locale, Record<string, string>> = {
-  'zh-CN': zhCN,
-  en
+export const SUPPORTED_LOCALES = [
+  'zh-CN',
+  'zh-TW',
+  'en',
+  'ja',
+  'ko',
+  'es',
+  'fr',
+  'de',
+  'pt-BR',
+  'ru'
+] as const;
+
+export type Locale = (typeof SUPPORTED_LOCALES)[number];
+
+const DEFAULT_LOCALE: Locale = 'zh-CN';
+
+type Catalog = Record<string, string>;
+type CatalogLoader = () => Promise<Catalog>;
+
+const catalogLoaders: Record<Locale, CatalogLoader> = {
+  'zh-CN': () => Promise.resolve(zhCN),
+  'zh-TW': () => import('./zh-TW').then((module) => module.zhTW),
+  en: () => import('./en').then((module) => module.en),
+  ja: () => import('./ja').then((module) => module.ja),
+  ko: () => import('./ko').then((module) => module.ko),
+  es: () => import('./es').then((module) => module.es),
+  fr: () => import('./fr').then((module) => module.fr),
+  de: () => import('./de').then((module) => module.de),
+  'pt-BR': () => import('./pt-BR').then((module) => module.ptBR),
+  ru: () => import('./ru').then((module) => module.ru)
 };
 
-function initialLocale(): Locale {
+export function isLocale(value: string | null | undefined): value is Locale {
+  return Boolean(value) && (SUPPORTED_LOCALES as readonly string[]).includes(value as string);
+}
+
+function savedLocale(): Locale | null {
   try {
     const saved = localStorage.getItem('mail.language');
-    if (saved === 'en' || saved === 'zh-CN') return saved;
+    return isLocale(saved) ? saved : null;
   } catch {
-    // ignore
+    return null;
   }
-  return 'zh-CN';
 }
 
 class I18nState {
-  locale = $state<Locale>(initialLocale());
+  locale = $state<Locale>(DEFAULT_LOCALE);
+  private catalogs = $state<Partial<Record<Locale, Catalog>>>({ 'zh-CN': zhCN });
+  private loading = new Map<Locale, Promise<void>>();
+  private selection = 0;
 
-  setLocale(locale: string | undefined | null): void {
-    const next: Locale = locale === 'en' ? 'en' : 'zh-CN';
-    if (next === this.locale) return;
+  private load(locale: Locale): Promise<void> {
+    if (this.catalogs[locale]) return Promise.resolve();
+    const inFlight = this.loading.get(locale);
+    if (inFlight) return inFlight;
+    const task = catalogLoaders[locale]()
+      .then((catalog) => {
+        this.catalogs[locale] = catalog;
+      })
+      .catch(() => {
+        // Leave the catalog unloaded so a later attempt can retry.
+      })
+      .finally(() => {
+        this.loading.delete(locale);
+      });
+    this.loading.set(locale, task);
+    return task;
+  }
+
+  async init(): Promise<void> {
+    const initial = savedLocale() ?? DEFAULT_LOCALE;
+    await this.load(initial);
+    if (this.catalogs[initial]) this.locale = initial;
+    this.syncDocumentLanguage();
+  }
+
+  async setLocale(locale: string | undefined | null): Promise<void> {
+    const next = isLocale(locale) ? locale : DEFAULT_LOCALE;
+    const selection = ++this.selection;
+    await this.load(next);
+    if (selection !== this.selection || !this.catalogs[next]) return;
     this.locale = next;
     try {
       localStorage.setItem('mail.language', next);
     } catch {
       // ignore
     }
-    if (typeof document !== 'undefined') document.documentElement.lang = next;
+    this.syncDocumentLanguage();
+  }
+
+  private syncDocumentLanguage(): void {
+    if (typeof document !== 'undefined') document.documentElement.lang = this.locale;
   }
 
   t(key: string, params?: Record<string, string | number | boolean | undefined | null>): string {
-    // Reading locale makes template calls reactive.
-    const pack = packs[this.locale] ?? packs['zh-CN'];
-    let text = pack[key];
+    // Reading locale and catalogs makes template calls reactive.
+    const pack = this.catalogs[this.locale] ?? this.catalogs[DEFAULT_LOCALE];
+    let text = pack?.[key];
     if (text === undefined) {
-      const fallback = packs['zh-CN'][key];
+      const fallback = this.catalogs[DEFAULT_LOCALE]?.[key];
       text = fallback !== undefined ? fallback : key;
     }
     if (!params) return text;
@@ -60,7 +123,7 @@ export function currentLocale(): Locale {
 }
 
 export function hasKey(key: string): boolean {
-  return key in packs['zh-CN'] && key in packs.en;
+  return key in zhCN;
 }
 
 export function formatNumber(n: number): string {
@@ -72,7 +135,18 @@ export function formatNumber(n: number): string {
 }
 
 const ENUMS: Record<string, Record<string, string>> = {
-  'appearance.language': { 'zh-CN': 'option.zh-CN', en: 'option.en' },
+  'appearance.language': {
+    'zh-CN': 'option.zh-CN',
+    'zh-TW': 'option.zh-TW',
+    en: 'option.en',
+    ja: 'option.ja',
+    ko: 'option.ko',
+    es: 'option.es',
+    fr: 'option.fr',
+    de: 'option.de',
+    'pt-BR': 'option.pt-BR',
+    ru: 'option.ru'
+  },
   'appearance.theme': { system: 'option.system', light: 'option.light', dark: 'option.dark' },
   'appearance.density': { comfortable: 'option.comfortable', compact: 'option.compact' },
   'appearance.layout': { auto: 'option.auto', split: 'option.split', single: 'option.single' },
