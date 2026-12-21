@@ -1377,7 +1377,6 @@ export const en: Record<MessageKey, string> = {
   'settings.cache.rebuildConfirmBody': 'Clear metadata and establish a new sync baseline.',
   'settings.cache.cleared': 'Cleared {count} cached rows',
   'settings.cache.rebuilding': 'Cache rebuild started',
-  'settings.cache.working': 'Working…',
   'settings.cache.mailboxFilter': 'Mailbox scope',
   'settings.cache.allMailboxes': 'All mailboxes',
   'settings.cache.retentionNote': 'Decreasing retention never deletes drafts or uploaded files.',

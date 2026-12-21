@@ -249,7 +249,6 @@
         <div class="rounded-md border border-border bg-muted/25 p-2.5"><dt class="text-xs text-muted-foreground">{t('settings.cache.drafts')}</dt><dd class="mt-0.5 text-base font-semibold tabular-nums">{formatNumber(cache.drafts)}</dd></div>
         <div class="rounded-md border border-border bg-muted/25 p-2.5"><dt class="text-xs text-muted-foreground">{t('settings.cache.uploads')}</dt><dd class="mt-0.5 text-base font-semibold tabular-nums">{formatNumber(cache.uploads)} · {formatBytes(cache.uploadBytes)}</dd></div>
       </dl>
-      <p class="mt-2 text-xs text-muted-foreground">{t('settings.cache.working', { target: targetLabel, pending: cache.pendingJobs || 0, failed: cache.failedJobs || 0 })}</p>
     {/if}
 
     {#if activeMailboxes.length > 0}

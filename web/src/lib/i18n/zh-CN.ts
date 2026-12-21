@@ -1376,7 +1376,6 @@ export const zhCN = {
   'settings.cache.rebuildConfirmBody': '清除元数据并建立新的同步基线。',
   'settings.cache.cleared': '已清除 {count} 条缓存记录',
   'settings.cache.rebuilding': '缓存重建已启动',
-  'settings.cache.working': '正在处理…',
   'settings.cache.mailboxFilter': '作用邮箱',
   'settings.cache.allMailboxes': '所有邮箱',
   'settings.cache.retentionNote': '减小保留天数不会删除草稿或上传文件。',
