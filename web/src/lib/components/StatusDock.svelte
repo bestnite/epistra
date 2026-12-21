@@ -23,7 +23,6 @@
     Pause,
     Play,
     RotateCcw,
-    ChevronUp,
     TriangleAlert,
     Check,
     X,
@@ -489,20 +488,7 @@
           {t('statusDock.failedCount', { count: totals.failed })}
         </span>
       {/if}
-      {#if active.length > 0}
-        <button
-          type="button"
-          class="inline-flex h-6 shrink-0 items-center gap-1 rounded px-1.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-          aria-expanded={archiveDetailsOpen}
-          aria-controls="status-dock-archive-details"
-          aria-label={t('statusDock.details')}
-          title={t('statusDock.details')}
-          onclick={() => (archiveDetailsOpen = true)}
-        >
-          <ChevronUp class="size-3.5" aria-hidden="true" />
-          <span class="hidden lg:inline">{t('statusDock.details')}</span>
-        </button>
-      {:else if flashDone}
+      {#if flashDone}
         <button
           type="button"
           class="inline-flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"

@@ -2153,7 +2153,6 @@ export const en: Record<MessageKey, string> = {
   'statusDock.processed': '{processed} of {total} messages',
   'statusDock.processedUnknown': '{processed} messages processed',
   'statusDock.failedCount': '{count} failed',
-  'statusDock.details': 'Details',
   'statusDock.pause': 'Pause',
   'statusDock.resume': 'Resume',
   'statusDock.retry': 'Retry',
