@@ -1894,8 +1894,11 @@ hr{border:0;border-top:1px solid ${border};margin:1em 0;}
       a.setAttribute('rel', 'noopener noreferrer');
     }
     const findLink = (target: EventTarget | null): import('$lib/api').ViewerLink | null => {
-      if (!(target instanceof Element)) return null;
-      const a = target.closest('a[data-mail-link-id]');
+      // Event targets come from the iframe's JS realm, so parent-window
+      // `instanceof Element` is always false. Duck-type across realms instead.
+      const el = target as Element | null;
+      if (!el || typeof el.closest !== 'function') return null;
+      const a = el.closest('a[data-mail-link-id]');
       if (!a) return null;
       const id = a.getAttribute('data-mail-link-id') || '';
       return detail?.viewer.links.find((l) => String(l.id) === id) || null;
