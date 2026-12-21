@@ -14,12 +14,12 @@ COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
 COPY --from=web /src/web/dist /src/web/dist
-RUN go build -trimpath -ldflags="-s -w" -o /out/maild ./cmd/maild
+RUN go build -trimpath -ldflags="-s -w" -o /out/mail ./cmd/mail
 
 FROM gcr.io/distroless/static-debian12:nonroot
-COPY --from=build /out/maild /usr/local/bin/maild
+COPY --from=build /out/mail /usr/local/bin/mail
 VOLUME ["/data"]
 EXPOSE 8080
 # Default to all interfaces so bridged port publishing works; appended flags
 # override earlier ones, and a saved profile listener still wins after setup.
-ENTRYPOINT ["/usr/local/bin/maild", "-config-dir", "/data/config", "-listen", "0.0.0.0:8080"]
+ENTRYPOINT ["/usr/local/bin/mail", "-config-dir", "/data/config", "-listen", "0.0.0.0:8080"]

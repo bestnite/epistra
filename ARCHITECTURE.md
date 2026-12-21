@@ -25,7 +25,7 @@ the frontend language packs.
 ## 2. Repository layout
 
 ```
-cmd/maild/            server executable (flags, setup console code, listener manager)
+cmd/mail/             server executable (flags, setup console code, listener manager)
 cmd/openapi/          schema exporter (must not import the embedded web assets)
 internal/domain/      shared models, errors, IDs, address helpers, Store/Provider contracts
 internal/crypto/      AES-256-GCM envelope, Argon2id passwords, token helpers

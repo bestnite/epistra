@@ -1,4 +1,4 @@
-// Command maild runs the single-owner webmail server.
+// Command mail runs the single-owner webmail server.
 package main
 
 import (
@@ -42,14 +42,14 @@ func main() {
 	flag.Parse()
 
 	if *showVersion {
-		fmt.Printf("maild %s\n", version)
+		fmt.Printf("mail %s\n", version)
 		return
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	log.Printf("maild %s starting", version)
+	log.Printf("mail %s starting", version)
 	rt, err := app.NewRuntime(ctx, app.Options{
 		ConfigDir: *configDir,
 		Version:   version,
