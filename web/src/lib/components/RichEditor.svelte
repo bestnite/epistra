@@ -671,7 +671,7 @@
   </div>
 </div>
 
-<Dialog bind:open={linkOpen} title={t('compose.toolbar.link')} size="sm">
+<Dialog bind:open={linkOpen} title={t('compose.toolbar.link')} size="sm" closeOnOutsideClick={false}>
   <form class="flex flex-col gap-3" onsubmit={(e) => { e.preventDefault(); applyLink(); }}>
     <FormField label={t('compose.toolbar.linkUrl')} id="rich-link-url" error={linkError}>
       <Input id="rich-link-url" bind:value={linkUrl} placeholder="https://example.com" invalid={Boolean(linkError)} autocomplete="off" />

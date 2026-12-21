@@ -505,6 +505,7 @@
   bind:open={dialogOpen}
   title={editingId ? t('settings.routing.editRule') : t('settings.routing.addRule')}
   size="xl"
+  closeOnOutsideClick={false}
 >
   <form class="flex flex-col gap-3" onsubmit={(e) => { e.preventDefault(); void saveRule(); }}>
     {#if formError}
@@ -613,7 +614,7 @@
 </Dialog>
 
 <!-- Dry-run preview dialog -->
-<Dialog bind:open={previewOpen} title={t('settings.routing.previewTitle')} description={t('settings.routing.previewIntro')} size="lg">
+<Dialog bind:open={previewOpen} title={t('settings.routing.previewTitle')} description={t('settings.routing.previewIntro')} size="lg" closeOnOutsideClick={false}>
   <div class="flex flex-col gap-3">
     {#if previewError}<Banner variant="destructive">{previewError}</Banner>{/if}
     <div class="rounded-lg border border-border p-3">

@@ -245,7 +245,7 @@
   </section>
 </div>
 
-<Dialog bind:open={createOpen} title={t('settings.mcp.createTitle')} description={t('settings.mcp.defaultHint')} size="md">
+<Dialog bind:open={createOpen} title={t('settings.mcp.createTitle')} description={t('settings.mcp.defaultHint')} size="md" closeOnOutsideClick={false}>
   <form class="flex flex-col gap-3" onsubmit={(e) => { e.preventDefault(); void createToken(); }}>
     <label class="flex flex-col gap-1">
       <span class="label-text">{t('settings.mcp.nameLabel')}</span>

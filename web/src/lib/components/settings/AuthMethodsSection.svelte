@@ -359,6 +359,7 @@
   title={t('settings.security.totpSetupTitle')}
   description={t('settings.security.totpSetupIntro')}
   size="md"
+  closeOnOutsideClick={false}
   onOpenChange={(open) => {
     if (!open) {
       if (enableBusy) setupOpen = true;

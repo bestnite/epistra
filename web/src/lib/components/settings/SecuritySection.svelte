@@ -599,7 +599,7 @@
 </div>
 
 <!-- Password dialog -->
-<Dialog bind:open={pwOpen} title={t('settings.security.changePassword')} description={t('settings.security.passwordTitle')} size="sm">
+<Dialog bind:open={pwOpen} title={t('settings.security.changePassword')} description={t('settings.security.passwordTitle')} size="sm" closeOnOutsideClick={false}>
   <form class="flex flex-col gap-3" onsubmit={(e) => { e.preventDefault(); void changePassword(); }}>
     {#if pwError}<Banner variant="destructive">{pwError}</Banner>{/if}
     <label class="flex flex-col gap-1">
@@ -623,7 +623,7 @@
 </Dialog>
 
 <!-- Master key dialog -->
-<Dialog bind:open={mkOpen} title={t('settings.security.masterKeyTitle')} description={t('settings.security.masterKeyIntro')} size="md">
+<Dialog bind:open={mkOpen} title={t('settings.security.masterKeyTitle')} description={t('settings.security.masterKeyIntro')} size="md" closeOnOutsideClick={false}>
   <form class="flex flex-col gap-3" onsubmit={(e) => { e.preventDefault(); void rotateMasterKey(); }}>
     {#if mkError}<Banner variant="destructive">{mkError}</Banner>{/if}
     <Banner variant="warning">{t('settings.security.masterKeyConfirmBody')}</Banner>
@@ -647,7 +647,7 @@
 </Dialog>
 
 <!-- Recovery renew password dialog -->
-<Dialog bind:open={renewOpen} title={t('settings.security.renewRecovery')} description={t('settings.security.renewConfirmBody')} size="sm">
+<Dialog bind:open={renewOpen} title={t('settings.security.renewRecovery')} description={t('settings.security.renewConfirmBody')} size="sm" closeOnOutsideClick={false}>
   <form class="flex flex-col gap-3" onsubmit={(e) => { e.preventDefault(); void renewRecovery(); }}>
     {#if renewError}<Banner variant="destructive">{renewError}</Banner>{/if}
     <Banner variant="warning">{t('settings.security.renewConfirmBody')}</Banner>
@@ -663,7 +663,7 @@
 </Dialog>
 
 <!-- New recovery credential shown once -->
-<Dialog bind:open={recoveryDialogOpen} title={t('settings.security.newRecoveryCredential')} description={t('settings.security.recoveryIntro')} size="md" onOpenChange={(o) => { if (!o && !recoveryAck) recoveryDialogOpen = true; }}>
+<Dialog bind:open={recoveryDialogOpen} title={t('settings.security.newRecoveryCredential')} description={t('settings.security.recoveryIntro')} size="md" closeOnOutsideClick={false} onOpenChange={(o) => { if (!o && !recoveryAck) recoveryDialogOpen = true; }}>
   <div class="flex flex-col gap-3">
     <Banner variant="warning">{t('setup.recoveryShownOnce')}</Banner>
     <pre class="scroll-area break-all rounded-md border border-border bg-muted/30 p-3 font-mono text-xs">{recoveryCredential}</pre>
@@ -682,7 +682,7 @@
 </Dialog>
 
 <!-- Import dialog -->
-<Dialog bind:open={importOpen} title={t('settings.security.importTitle')} description={t('settings.security.importIntro')} size="lg">
+<Dialog bind:open={importOpen} title={t('settings.security.importTitle')} description={t('settings.security.importIntro')} size="lg" closeOnOutsideClick={false}>
   <div class="flex flex-col gap-3">
     {#if importError}<Banner variant="destructive">{importError}</Banner>{/if}
     <div class="flex flex-wrap items-end gap-2">
