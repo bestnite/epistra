@@ -186,7 +186,7 @@ func TestFullDisclosureTightenedToSubjectDropsRecipientAndExcerpt(t *testing.T) 
 
 func TestFullDisclosureWebPushDefaultsTitleToSubject(t *testing.T) {
 	dest := &domain.Destination{Kind: KindWebPush, PrivacyMax: PrivacyFull}
-	raw, err := buildWebPushPayload(dest, map[string]string{
+	raw, err := buildWebPushPayload(testDeliveryOptions(dest), map[string]string{
 		"mailbox_label": "Personal",
 		"from":          "Alice <alice@example.test>",
 		"to":            "Owner <owner@example.test>",

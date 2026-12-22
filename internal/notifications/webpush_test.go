@@ -183,7 +183,7 @@ func TestValidateWebPushKeys(t *testing.T) {
 
 func TestBuildWebPushPayloadFiltersMissingFields(t *testing.T) {
 	dest := &domain.Destination{Kind: KindWebPush, TitleFormat: "{subject} · {from}"}
-	raw, err := buildWebPushPayload(dest, map[string]string{"from": "Alice <alice@example.test>"}, "https://mail.example.test/open/token", "evt_1", false)
+	raw, err := buildWebPushPayload(testDeliveryOptions(dest), map[string]string{"from": "Alice <alice@example.test>"}, "https://mail.example.test/open/token", "evt_1", false)
 	if err != nil {
 		t.Fatalf("buildWebPushPayload: %v", err)
 	}
@@ -199,7 +199,7 @@ func TestBuildWebPushPayloadFiltersMissingFields(t *testing.T) {
 	}
 
 	genericDest := &domain.Destination{Kind: KindWebPush}
-	generic, err := buildWebPushPayload(genericDest, map[string]string{}, "", "evt_2", false)
+	generic, err := buildWebPushPayload(testDeliveryOptions(genericDest), map[string]string{}, "", "evt_2", false)
 	if err != nil {
 		t.Fatalf("generic payload: %v", err)
 	}

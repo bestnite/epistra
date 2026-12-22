@@ -366,7 +366,7 @@ func (e *Engine) ProcessArrival(ctx context.Context, st Store, mailbox *domain.M
 	}
 	decision := ""
 	ruleID := ""
-	var selected []*domain.Destination
+	var selected []RoutingTarget
 	var skipped []SkippedDestination
 	if !enabled {
 		decision = DecisionDisabled
@@ -435,8 +435,9 @@ func (e *Engine) ProcessArrival(ctx context.Context, st Store, mailbox *domain.M
 	fields, _ := buildAvailableFields(mailbox, &m)
 	destIDs := make([]string, 0, len(selected))
 	jobIDs := make([]string, 0, len(selected))
-	for _, dest := range selected {
-		allowed, level, raw, err := freezeJobPayload(eventID, "new_mail", mailbox, &m, dest, fields, now)
+	for _, target := range selected {
+		dest := target.Destination
+		allowed, level, raw, err := freezeJobPayload(eventID, "new_mail", mailbox, &m, target, fields, now)
 		if err != nil {
 			return nil, err
 		}
@@ -452,10 +453,15 @@ func (e *Engine) ProcessArrival(ctx context.Context, st Store, mailbox *domain.M
 			NextAttemptAt: now,
 			AllowedFields: allowed,
 			PrivacyLevel:  level,
-			Payload:       raw,
-			EndpointHash:  Fingerprint(dest),
-			CreatedAt:     now,
-			UpdatedAt:     now,
+			Delivery: &domain.DeliveryParams{
+				Priority:    target.Priority,
+				TitleFormat: target.TitleFormat,
+				ClickLink:   target.ClickLink,
+			},
+			Payload:      raw,
+			EndpointHash: Fingerprint(dest),
+			CreatedAt:    now,
+			UpdatedAt:    now,
 		}
 		insertedJob, err := st.Jobs().CreateJob(ctx, job)
 		if err != nil {
@@ -536,6 +542,9 @@ type PreviewDestination struct {
 	Name          string         `json:"name"`
 	Kind          string         `json:"kind"`
 	PrivacyLevel  string         `json:"privacyLevel"`
+	Priority      int            `json:"priority,omitempty"`
+	TitleFormat   string         `json:"titleFormat,omitempty"`
+	ClickLink     bool           `json:"clickLink,omitempty"`
 	AllowedFields []string       `json:"allowedFields"`
 	Title         string         `json:"title,omitempty"`
 	Body          string         `json:"body,omitempty"`
@@ -625,8 +634,9 @@ func (e *Engine) Preview(ctx context.Context, req PreviewRequest) (*PreviewResul
 	result.ListIDUnavailable = outcome.hasListRules && ParseListID(msg.ListID) == ""
 	result.Skipped = append(result.Skipped, outcome.skipped...)
 	eventID := EventID(mailbox.ID, "preview")
-	for _, dest := range outcome.destinations {
-		level := canonicalPrivacy(dest.PrivacyMax)
+	for _, target := range outcome.destinations {
+		dest := target.Destination
+		level := canonicalPrivacy(target.PrivacyMax)
 		frozen := &frozenPayload{
 			MailboxLabel: fields["mailbox_label"],
 			From:         fields["from"],
@@ -642,16 +652,19 @@ func (e *Engine) Preview(ctx context.Context, req PreviewRequest) (*PreviewResul
 			Name:          dest.Name,
 			Kind:          dest.Kind,
 			PrivacyLevel:  level,
+			Priority:      target.Priority,
+			TitleFormat:   target.TitleFormat,
+			ClickLink:     target.ClickLink,
 			AllowedFields: allowed,
 		}
 		switch strings.TrimSpace(dest.Kind) {
 		case KindNtfy:
-			pd.Title = renderTitle(level, dest.TitleFormat, effective)
+			pd.Title = renderTitle(level, target.TitleFormat, effective)
 			pd.Body = buildNtfyBody(level, effective)
 		case KindWebhook:
 			pd.Payload = previewWebhookMap(eventID, "new_mail", received, effective)
 		case KindWebPush:
-			pd.Title = renderTitle(level, dest.TitleFormat, effective)
+			pd.Title = renderTitle(level, target.TitleFormat, effective)
 			pd.Body = buildWebPushBody(level, effective)
 		}
 		result.Destinations = append(result.Destinations, pd)
@@ -711,8 +724,9 @@ func (e *Engine) TestDestination(ctx context.Context, destinationID string) (Tes
 	}
 	now := e.clock()
 	eventID := domain.NewID("test")
+	opt := testDeliveryOptions(dest)
 	if strings.TrimSpace(dest.Kind) == KindWebPush {
-		outcome := e.sendWebPush(ctx, dest, secret, eventID, "test", now, map[string]string{}, "", true)
+		outcome := e.sendWebPush(ctx, dest, secret, opt, eventID, "test", now, map[string]string{}, "", true)
 		return TestResult{
 			OK:         outcome.errCategory == "",
 			EventID:    eventID,
@@ -721,7 +735,7 @@ func (e *Engine) TestDestination(ctx context.Context, destinationID string) (Tes
 		}, nil
 	}
 	outcome := e.doHTTP(ctx, dest.Kind, func(attemptCtx context.Context) (*http.Request, error) {
-		return buildDeliveryRequest(attemptCtx, dest, secret, eventID, "test", now, map[string]string{}, "", true)
+		return buildDeliveryRequest(attemptCtx, dest, secret, eventID, "test", now, map[string]string{}, "", true, opt)
 	})
 	return TestResult{
 		OK:         outcome.errCategory == "",

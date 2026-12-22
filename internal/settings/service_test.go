@@ -790,7 +790,7 @@ func TestExportImportDefaultsAndNoSecrets(t *testing.T) {
 	}
 	now := nowForTest()
 	_ = st.rules.CreateRule(ctx, &domain.Rule{ID: "r2", Position: 2, Enabled: true, Action: "mute", CreatedAt: now, UpdatedAt: now})
-	_ = st.rules.CreateRule(ctx, &domain.Rule{ID: "r1", Position: 1, Enabled: true, Action: "notify", DestinationIDs: []string{"d1"}, CreatedAt: now, UpdatedAt: now})
+	_ = st.rules.CreateRule(ctx, &domain.Rule{ID: "r1", Position: 1, Enabled: true, Action: "notify", Targets: domain.RuleTargetsFromIDs([]string{"d1"}), CreatedAt: now, UpdatedAt: now})
 
 	doc, err := s.Export(ctx, false)
 	if err != nil {
@@ -864,7 +864,7 @@ func TestImportRemapsAndDisablesUnresolved(t *testing.T) {
 			{ID: "mb-gone", Name: "Gone", Email: "gone@example.com", Values: map[string]json.RawMessage{KeySyncInterval: rawValue(t, 9)}},
 		},
 		Rules: []domain.Rule{
-			{ID: "r-old", Enabled: true, MailboxID: "mb-old", Action: "notify", DestinationIDs: []string{"d-old"}, MatchSubject: []string{"invoice"}},
+			{ID: "r-old", Enabled: true, MailboxID: "mb-old", Action: "notify", Targets: domain.RuleTargetsFromIDs([]string{"d-old"}), MatchSubject: []string{"invoice"}},
 		},
 	}
 	opts := ImportOptions{
@@ -929,7 +929,7 @@ func TestImportRemapsAndDisablesUnresolved(t *testing.T) {
 		t.Fatalf("mb-new interval = %d", v)
 	}
 	rules, _ := st.rules.ListRules(ctx)
-	if len(rules) != 1 || rules[0].ID != "r-old" || rules[0].MailboxID != "mb-new" || !reflect.DeepEqual(rules[0].DestinationIDs, []string{"dest-new"}) || !rules[0].Enabled {
+	if len(rules) != 1 || rules[0].ID != "r-old" || rules[0].MailboxID != "mb-new" || !reflect.DeepEqual(domain.RuleTargetIDs(rules[0].Targets), []string{"dest-new"}) || !rules[0].Enabled {
 		t.Fatalf("imported rule = %+v", rules)
 	}
 
@@ -938,8 +938,8 @@ func TestImportRemapsAndDisablesUnresolved(t *testing.T) {
 		Version: 1,
 		Global:  map[string]json.RawMessage{},
 		Rules: []domain.Rule{
-			{ID: "r-dest", Enabled: true, Action: "notify", DestinationIDs: []string{"missing-dest"}},
-			{ID: "r-mb", Enabled: true, MailboxID: "missing-mb", Action: "notify", DestinationIDs: []string{"dest-new"}},
+			{ID: "r-dest", Enabled: true, Action: "notify", Targets: domain.RuleTargetsFromIDs([]string{"missing-dest"})},
+			{ID: "r-mb", Enabled: true, MailboxID: "missing-mb", Action: "notify", Targets: domain.RuleTargetsFromIDs([]string{"dest-new"})},
 			{ID: "r-ok", Enabled: true, Action: "mute"},
 		},
 	}
@@ -968,7 +968,7 @@ func TestImportRemapsAndDisablesUnresolved(t *testing.T) {
 	for _, r := range rules {
 		byID[r.ID] = r
 	}
-	if byID["r-dest"].Enabled || len(byID["r-dest"].DestinationIDs) != 0 {
+	if byID["r-dest"].Enabled || len(byID["r-dest"].Targets) != 0 {
 		t.Fatalf("r-dest should be disabled without dangling refs: %+v", byID["r-dest"])
 	}
 	if byID["r-mb"].Enabled {
@@ -1161,7 +1161,7 @@ func TestRuleImportUpdatesExistingAndReorders(t *testing.T) {
 		Version: 1,
 		Global:  map[string]json.RawMessage{},
 		Rules: []domain.Rule{
-			{ID: "r1", Enabled: true, Action: "notify", DestinationIDs: []string{"d1"}},
+			{ID: "r1", Enabled: true, Action: "notify", Targets: domain.RuleTargetsFromIDs([]string{"d1"})},
 			{ID: "", Enabled: true, Action: "mute"},
 		},
 	}
@@ -1176,7 +1176,7 @@ func TestRuleImportUpdatesExistingAndReorders(t *testing.T) {
 	if len(rules) != 2 {
 		t.Fatalf("rules = %+v", rules)
 	}
-	if rules[0].ID != "r1" || rules[0].Position != 0 || rules[0].Action != "notify" || !reflect.DeepEqual(rules[0].DestinationIDs, []string{"d1"}) {
+	if rules[0].ID != "r1" || rules[0].Position != 0 || rules[0].Action != "notify" || !reflect.DeepEqual(domain.RuleTargetIDs(rules[0].Targets), []string{"d1"}) {
 		t.Fatalf("updated rule = %+v", rules[0])
 	}
 	if rules[1].Position != 1 || rules[1].Action != "mute" || !strings.HasPrefix(rules[1].ID, "rule_") {
@@ -1184,5 +1184,73 @@ func TestRuleImportUpdatesExistingAndReorders(t *testing.T) {
 	}
 	if !rules[0].CreatedAt.Equal(now) {
 		t.Fatalf("CreatedAt not preserved on update: %+v", rules[0].CreatedAt)
+	}
+}
+
+func TestAdjustRuleExportImportAndLegacyRuleJSON(t *testing.T) {
+	ctx := context.Background()
+	st := newFakeStore()
+	mustDest(t, st, "d1")
+	s := New(st)
+	now := nowForTest()
+	priority := 5
+	privacy := "subject"
+	title := "{from}: {subject}"
+	if err := st.rules.CreateRule(ctx, &domain.Rule{
+		ID: "adj", Position: 0, Enabled: true, Action: "adjust",
+		Targets: []domain.RuleTarget{{
+			DestinationID: "d1", Priority: &priority, PrivacyMax: &privacy,
+			TitleFormat: &title, DisableLink: true,
+		}},
+		CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	doc, err := s.Export(ctx, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(doc.Rules) != 1 || doc.Rules[0].Action != "adjust" || len(doc.Rules[0].Targets) != 1 {
+		t.Fatalf("exported rules = %+v", doc.Rules)
+	}
+	target := doc.Rules[0].Targets[0]
+	if target.DestinationID != "d1" || target.Priority == nil || *target.Priority != 5 ||
+		target.PrivacyMax == nil || *target.PrivacyMax != "subject" ||
+		target.TitleFormat == nil || *target.TitleFormat != "{from}: {subject}" || !target.DisableLink {
+		t.Fatalf("exported target = %+v", target)
+	}
+	raw, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var round ExportDoc
+	if err := json.Unmarshal(raw, &round); err != nil {
+		t.Fatal(err)
+	}
+	preview, err := s.PreviewImport(ctx, &round, ImportOptions{})
+	if err != nil || !preview.Valid {
+		t.Fatalf("adjust rule roundtrip preview = %+v, %v", preview, err)
+	}
+
+	// Older exports used destinationIds and no targets. They import as
+	// override-free targets.
+	var legacy ExportDoc
+	if err := json.Unmarshal([]byte(`{"version":1,"global":{},"rules":[{"id":"legacy","position":12,"enabled":true,"action":"notify","destinationIds":["d1"]}]}`), &legacy); err != nil {
+		t.Fatal(err)
+	}
+	preview, err = s.PreviewImport(ctx, &legacy, ImportOptions{})
+	if err != nil || !preview.Valid {
+		t.Fatalf("legacy rule import preview = %+v, %v", preview, err)
+	}
+	if _, err := s.Import(ctx, &legacy, ImportOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	rules, err := st.rules.ListRules(ctx)
+	if err != nil || len(rules) != 1 {
+		t.Fatalf("imported rules = %+v, %v", rules, err)
+	}
+	if rules[0].ID != "legacy" || len(rules[0].Targets) != 1 || rules[0].Targets[0].DestinationID != "d1" ||
+		rules[0].Targets[0].Priority != nil {
+		t.Fatalf("legacy rule = %+v", rules[0])
 	}
 }

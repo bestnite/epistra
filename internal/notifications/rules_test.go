@@ -33,17 +33,17 @@ func TestPreviewRuleOrderingAndMatching(t *testing.T) {
 
 	// Rules are inserted deliberately out of order; the engine must order by
 	// position then id and stop at the first match.
-	env.addRule(domain.Rule{ID: "r_06", Position: 6, Enabled: true, MatchSubject: []string{"alert"}, Action: "notify", DestinationIDs: []string{destA.ID}})
-	env.addRule(domain.Rule{ID: "r_05", Position: 5, Enabled: false, MatchSubject: []string{"disabled"}, Action: "notify", DestinationIDs: []string{destB.ID}})
-	env.addRule(domain.Rule{ID: "r_04", Position: 4, Enabled: true, MailboxID: "mb2", MatchFromAddresses: []string{"special@example.org"}, Action: "notify", DestinationIDs: []string{destA.ID}})
+	env.addRule(domain.Rule{ID: "r_06", Position: 6, Enabled: true, MatchSubject: []string{"alert"}, Action: "notify", Targets: domain.RuleTargetsFromIDs([]string{destA.ID})})
+	env.addRule(domain.Rule{ID: "r_05", Position: 5, Enabled: false, MatchSubject: []string{"disabled"}, Action: "notify", Targets: domain.RuleTargetsFromIDs([]string{destB.ID})})
+	env.addRule(domain.Rule{ID: "r_04", Position: 4, Enabled: true, MailboxID: "mb2", MatchFromAddresses: []string{"special@example.org"}, Action: "notify", Targets: domain.RuleTargetsFromIDs([]string{destA.ID})})
 	env.addRule(domain.Rule{ID: "r_02a", Position: 2, Enabled: true,
 		MatchFromAddresses: []string{"boss@example.org", "ceo@example.org"},
 		MatchFromDomains:   []string{"example.org", "biz.example"},
 		MatchListIDs:       []string{"list.example.org"},
-		Action:             "notify", DestinationIDs: []string{destB.ID}})
+		Action:             "notify", Targets: domain.RuleTargetsFromIDs([]string{destB.ID})})
 	env.addRule(domain.Rule{ID: "r_02b", Position: 2, Enabled: true,
 		MatchFromDomains: []string{"example.org"}, MatchSubject: []string{"INVOICE"},
-		Action: "notify", DestinationIDs: []string{destA.ID}})
+		Action: "notify", Targets: domain.RuleTargetsFromIDs([]string{destA.ID})})
 	env.addRule(domain.Rule{ID: "r_01", Position: 1, Enabled: true, MatchFromAddresses: []string{"Newsletter@Example.ORG"}, Action: "mute"})
 
 	now := env.clock.Now()
@@ -194,9 +194,9 @@ func TestPreviewDecisionsAndNoFallthrough(t *testing.T) {
 	fallback := env.addDestination(&domain.Destination{ID: "fallback", Kind: KindWebhook, Enabled: true, Endpoint: "https://hook.example/fb"})
 	_ = mbID
 	env.settings.setGlobal(settings.KeyNotifyFallback, []string{fallback.ID})
-	env.addRule(domain.Rule{ID: "r1", Position: 1, Enabled: true, MatchSubject: []string{"route"}, Action: "notify", DestinationIDs: []string{"missing", disabled.ID, good.ID, good.ID, good2.ID}})
-	env.addRule(domain.Rule{ID: "r2", Position: 2, Enabled: true, MatchSubject: []string{"route"}, Action: "notify", DestinationIDs: []string{good2.ID}})
-	env.addRule(domain.Rule{ID: "r3", Position: 3, Enabled: true, MatchSubject: []string{"all-bad"}, Action: "notify", DestinationIDs: []string{"gone", disabled.ID}})
+	env.addRule(domain.Rule{ID: "r1", Position: 1, Enabled: true, MatchSubject: []string{"route"}, Action: "notify", Targets: domain.RuleTargetsFromIDs([]string{"missing", disabled.ID, good.ID, good.ID, good2.ID})})
+	env.addRule(domain.Rule{ID: "r2", Position: 2, Enabled: true, MatchSubject: []string{"route"}, Action: "notify", Targets: domain.RuleTargetsFromIDs([]string{good2.ID})})
+	env.addRule(domain.Rule{ID: "r3", Position: 3, Enabled: true, MatchSubject: []string{"all-bad"}, Action: "notify", Targets: domain.RuleTargetsFromIDs([]string{"gone", disabled.ID})})
 	env.addRule(domain.Rule{ID: "r4", Position: 4, Enabled: true, MatchSubject: []string{"mute"}, Action: "mute"})
 
 	now := env.clock.Now()
@@ -289,7 +289,7 @@ func TestPrivacyMatrixAndVerificationSuppression(t *testing.T) {
 		t.Run(destMax, func(t *testing.T) {
 			env, mb := basePreviewEnv(t)
 			dest := env.addDestination(&domain.Destination{ID: "d1", Kind: KindWebhook, Enabled: true, PrivacyMax: destMax, Endpoint: "https://hook.example/x"})
-			env.addRule(domain.Rule{ID: "r", Position: 1, Enabled: true, Action: "notify", DestinationIDs: []string{dest.ID}})
+			env.addRule(domain.Rule{ID: "r", Position: 1, Enabled: true, Action: "notify", Targets: domain.RuleTargetsFromIDs([]string{dest.ID})})
 			res, err := env.engine.Preview(context.Background(), PreviewRequest{
 				MailboxID:   mb.ID,
 				FromAddress: "Alice <alice@example.org>",
@@ -339,7 +339,7 @@ func TestPrivacyMatrixAndVerificationSuppression(t *testing.T) {
 	t.Run("verification-like subject suppressed before preview and queue", func(t *testing.T) {
 		env, mb := basePreviewEnv(t)
 		dest := env.addDestination(&domain.Destination{ID: "d1", Kind: KindWebhook, Enabled: true, PrivacyMax: PrivacySubject, Endpoint: "https://hook.example/x"})
-		env.addRule(domain.Rule{ID: "r", Position: 1, Enabled: true, Action: "notify", DestinationIDs: []string{dest.ID}})
+		env.addRule(domain.Rule{ID: "r", Position: 1, Enabled: true, Action: "notify", Targets: domain.RuleTargetsFromIDs([]string{dest.ID})})
 		now := env.clock.Now()
 		res, err := env.engine.Preview(context.Background(), PreviewRequest{MailboxID: mb.ID, FromAddress: "a@b.test", Subject: "Your verification code is 123456", ReceivedAt: now, Unread: true, Now: now})
 		if err != nil {
@@ -372,7 +372,7 @@ func TestPrivacyMatrixAndVerificationSuppression(t *testing.T) {
 		env, mb := basePreviewEnv(t)
 		mb.Name = "Work\r\nInbox\x00Team"
 		dest := env.addDestination(&domain.Destination{ID: "d1", Kind: KindWebhook, Enabled: true, PrivacyMax: PrivacySubject, Endpoint: "https://hook.example/x"})
-		env.addRule(domain.Rule{ID: "r", Position: 1, Enabled: true, Action: "notify", DestinationIDs: []string{dest.ID}})
+		env.addRule(domain.Rule{ID: "r", Position: 1, Enabled: true, Action: "notify", Targets: domain.RuleTargetsFromIDs([]string{dest.ID})})
 		now := env.clock.Now()
 		msg := env.message("p1", "alice@example.org", "Quarterly\r\nReport\x1b[31m", now)
 		msg.FromName = "Alice\r\nEvil"
@@ -417,16 +417,16 @@ func TestValidationHelpers(t *testing.T) {
 			t.Fatalf("title format %q accepted", bad)
 		}
 	}
-	if err := ValidateRuleConfig(&domain.Rule{Action: "notify", DestinationIDs: []string{"d1"}, MatchFromDomains: []string{"example.org"}, MatchListIDs: []string{"<list.example.org>"}}); err != nil {
+	if err := ValidateRuleConfig(&domain.Rule{Action: "notify", Targets: domain.RuleTargetsFromIDs([]string{"d1"}), MatchFromDomains: []string{"example.org"}, MatchListIDs: []string{"<list.example.org>"}}); err != nil {
 		t.Fatalf("valid rule rejected: %v", err)
 	}
 	badRules := []*domain.Rule{
-		{Action: "other", DestinationIDs: []string{"d"}},
+		{Action: "other", Targets: domain.RuleTargetsFromIDs([]string{"d"})},
 		{Action: "notify"},
-		{Action: "notify", DestinationIDs: []string{"d"}, MatchFromAddresses: []string{"Name <a@b.test>"}},
-		{Action: "notify", DestinationIDs: []string{"d"}, MatchFromDomains: []string{"com"}},
-		{Action: "notify", DestinationIDs: []string{"d"}, MatchListIDs: []string{"Just A Display Name"}},
-		{Action: "notify", DestinationIDs: []string{"d"}, MatchSubject: []string{"   "}},
+		{Action: "notify", Targets: domain.RuleTargetsFromIDs([]string{"d"}), MatchFromAddresses: []string{"Name <a@b.test>"}},
+		{Action: "notify", Targets: domain.RuleTargetsFromIDs([]string{"d"}), MatchFromDomains: []string{"com"}},
+		{Action: "notify", Targets: domain.RuleTargetsFromIDs([]string{"d"}), MatchListIDs: []string{"Just A Display Name"}},
+		{Action: "notify", Targets: domain.RuleTargetsFromIDs([]string{"d"}), MatchSubject: []string{"   "}},
 	}
 	for i, r := range badRules {
 		if err := ValidateRuleConfig(r); err == nil {

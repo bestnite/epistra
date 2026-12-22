@@ -8,7 +8,6 @@ import (
 	"errors"
 	"net/url"
 	"regexp"
-	"sort"
 	"strings"
 	"time"
 	"unicode"
@@ -186,21 +185,41 @@ func ValidateRuleConfig(r *domain.Rule) error {
 	}
 	switch r.Action {
 	case "mute":
-	case "notify":
-		if len(r.DestinationIDs) == 0 {
-			add("destinationIds", "notify rules require at least one destination")
+		if len(r.Targets) > 0 {
+			add("targets", "mute rules must not specify targets")
+		}
+	case "notify", "adjust":
+		if len(r.Targets) == 0 {
+			add("targets", r.Action+" rules require at least one target")
 		}
 	default:
-		add("action", "action must be mute or notify")
+		add("action", "action must be mute, notify or adjust")
 	}
 	seenDst := map[string]bool{}
-	for _, id := range r.DestinationIDs {
-		id = strings.TrimSpace(id)
+	for i := range r.Targets {
+		t := &r.Targets[i]
+		id := strings.TrimSpace(t.DestinationID)
 		if id == "" || seenDst[id] {
-			add("destinationIds", "destination ids must be non-empty and unique")
-			break
+			add("targets", "target destination ids must be non-empty and unique")
 		}
 		seenDst[id] = true
+		if t.Priority != nil && (*t.Priority < 1 || *t.Priority > 5) {
+			add("targets", "priority must be between 1 and 5")
+		}
+		if t.PrivacyMax != nil && privacyRank(*t.PrivacyMax) < 0 {
+			add("targets", "privacyMax must be generic, mailbox, sender, subject or full")
+		}
+		if t.TitleFormat != nil {
+			if err := ValidateTitleFormat(*t.TitleFormat); err != nil {
+				add("targets", err.Error())
+			}
+		}
+		if t.Suppress && r.Action != "adjust" {
+			add("targets", "suppress is only allowed on adjust rules")
+		}
+		if r.Action == "adjust" && t.Priority == nil && t.PrivacyMax == nil && t.TitleFormat == nil && !t.DisableLink && !t.Suppress {
+			add("targets", "adjust targets must set at least one override")
+		}
 	}
 	for _, v := range r.MatchFromAddresses {
 		if strings.TrimSpace(v) == "" || strings.ContainsAny(v, "<>") {
@@ -536,7 +555,7 @@ func buildAvailableFields(mailbox *domain.Mailbox, msg *domain.MessageMeta) (map
 	return fields, suppressed
 }
 
-func matchRule(r *domain.Rule, mailboxID, senderAddr, senderDomain, listID string, msg *domain.MessageMeta) bool {
+func matchRule(r *domain.Rule, mailboxID, senderAddr, senderDomain, listID, subject string) bool {
 	if r == nil || !r.Enabled {
 		return false
 	}
@@ -552,7 +571,7 @@ func matchRule(r *domain.Rule, mailboxID, senderAddr, senderDomain, listID strin
 	if !matchListIDs(r.MatchListIDs, listID) {
 		return false
 	}
-	if !matchSubjects(r.MatchSubject, msg.Subject) {
+	if !matchSubjects(r.MatchSubject, subject) {
 		return false
 	}
 	if len(r.MatchFromAddresses) == 0 && len(r.MatchFromDomains) == 0 && len(r.MatchListIDs) == 0 && len(r.MatchSubject) == 0 {
@@ -560,6 +579,12 @@ func matchRule(r *domain.Rule, mailboxID, senderAddr, senderDomain, listID strin
 		return true
 	}
 	return true
+}
+
+// RuleMatches reports whether r's enabled state, mailbox scope and matcher
+// fields match one candidate event.
+func RuleMatches(r *domain.Rule, mailboxID, senderAddr, senderDomain, listID, subject string) bool {
+	return matchRule(r, mailboxID, senderAddr, senderDomain, listID, subject)
 }
 
 func matchAddresses(values []string, candidate string) bool {
@@ -658,7 +683,7 @@ func reasonExcludesArrival(reason string) bool {
 type routeOutcome struct {
 	decision     string
 	ruleID       string
-	destinations []*domain.Destination
+	destinations []RoutingTarget
 	skipped      []SkippedDestination
 	hasListRules bool
 }
@@ -672,75 +697,7 @@ func (e *Engine) evaluateRouting(ctx context.Context, st Store, mailbox *domain.
 	if err != nil {
 		return routeOutcome{}, err
 	}
-	byID := make(map[string]*domain.Destination, len(destinations))
-	for i := range destinations {
-		byID[destinations[i].ID] = &destinations[i]
-	}
-	skipped := []SkippedDestination{}
-	selectTargets := func(ids []string) []*domain.Destination {
-		out := make([]*domain.Destination, 0, len(ids))
-		seen := map[string]bool{}
-		for _, id := range ids {
-			id = strings.TrimSpace(id)
-			if id == "" || seen[id] {
-				continue
-			}
-			seen[id] = true
-			d, ok := byID[id]
-			if !ok {
-				skipped = append(skipped, SkippedDestination{DestinationID: id, Reason: "missing"})
-				continue
-			}
-			if !d.Enabled {
-				skipped = append(skipped, SkippedDestination{DestinationID: d.ID, Name: d.Name, Reason: "disabled"})
-				continue
-			}
-			out = append(out, d)
-		}
-		return out
-	}
-
-	ordered := make([]domain.Rule, len(rules))
-	copy(ordered, rules)
-	sort.SliceStable(ordered, func(i, j int) bool {
-		if ordered[i].Position != ordered[j].Position {
-			return ordered[i].Position < ordered[j].Position
-		}
-		return ordered[i].ID < ordered[j].ID
-	})
-	hasListRules := false
-	for i := range ordered {
-		if ordered[i].Enabled && len(ordered[i].MatchListIDs) > 0 {
-			hasListRules = true
-			break
-		}
-	}
-
 	senderAddr, senderDomain := normalizedSender(msg)
-	listID := ParseListID(msg.ListID)
-	for i := range ordered {
-		r := &ordered[i]
-		if !r.Enabled {
-			continue
-		}
-		if !matchRule(r, mailbox.ID, senderAddr, senderDomain, listID, msg) {
-			continue
-		}
-		switch r.Action {
-		case "mute":
-			return routeOutcome{decision: DecisionMuted, ruleID: r.ID, hasListRules: hasListRules}, nil
-		case "notify":
-			selected := selectTargets(r.DestinationIDs)
-			if len(selected) == 0 {
-				return routeOutcome{decision: DecisionNoDestination, ruleID: r.ID, skipped: skipped, hasListRules: hasListRules}, nil
-			}
-			return routeOutcome{decision: DecisionNotified, ruleID: r.ID, destinations: selected, skipped: skipped, hasListRules: hasListRules}, nil
-		default:
-			// Unknown actions never fall through to another rule or the fallback.
-			return routeOutcome{decision: DecisionNoDestination, ruleID: r.ID, skipped: skipped, hasListRules: hasListRules}, nil
-		}
-	}
-
 	var fallback []string
 	if fallbackProvided {
 		fallback = fallbackIDs
@@ -751,20 +708,32 @@ func (e *Engine) evaluateRouting(ctx context.Context, st Store, mailbox *domain.
 		}
 		fallback = loaded
 	}
-	selected := selectTargets(fallback)
-	if len(selected) == 0 {
-		return routeOutcome{decision: DecisionNoDestination, skipped: skipped, hasListRules: hasListRules}, nil
-	}
-	return routeOutcome{decision: DecisionFallback, destinations: selected, skipped: skipped, hasListRules: hasListRules}, nil
+	result := EvaluateRouting(RoutingInput{
+		MailboxID:              mailbox.ID,
+		SenderAddr:             senderAddr,
+		SenderDomain:           senderDomain,
+		ListID:                 ParseListID(msg.ListID),
+		Subject:                msg.Subject,
+		Rules:                  rules,
+		Destinations:           destinations,
+		FallbackDestinationIDs: fallback,
+	})
+	return routeOutcome{
+		decision:     result.Decision,
+		ruleID:       result.RuleID,
+		destinations: result.Destinations,
+		skipped:      result.Skipped,
+		hasListRules: result.HasListRules,
+	}, nil
 }
 
 // freezeJobPayload intersects the message's allowed values with the target's
 // disclosure level, drops suppressed subjects and returns what is stored with
 // the job. The body excerpt is marked allowed for full targets and loaded
 // lazily at delivery time so the sync transaction never fetches message bodies.
-func freezeJobPayload(eventID, typ string, mailbox *domain.Mailbox, msg *domain.MessageMeta, dest *domain.Destination, fields map[string]string, now time.Time) ([]string, string, []byte, error) {
+func freezeJobPayload(eventID, typ string, mailbox *domain.Mailbox, msg *domain.MessageMeta, target RoutingTarget, fields map[string]string, now time.Time) ([]string, string, []byte, error) {
 	suppressed := textsafe.LooksLikeVerificationSubject(msg.Subject)
-	level := canonicalPrivacy(dest.PrivacyMax)
+	level := canonicalPrivacy(target.PrivacyMax)
 	permitted := permittedFields(level)
 	allowed := make([]string, 0, 3)
 	payload := frozenPayload{
@@ -773,7 +742,7 @@ func freezeJobPayload(eventID, typ string, mailbox *domain.Mailbox, msg *domain.
 		MailboxID:   mailbox.ID,
 		MessageID:   msg.ID,
 		ReceivedAt:  msg.ReceivedAt,
-		TitleFormat: dest.TitleFormat,
+		TitleFormat: target.TitleFormat,
 	}
 	for _, f := range fieldOrder {
 		if !permitted[f] {

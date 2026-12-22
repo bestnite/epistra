@@ -162,10 +162,57 @@ func isRetryableOutcome(o httpOutcome) bool {
 	return o.status == 408 || o.status == 429 || o.status >= 500
 }
 
+// deliveryOptions is the frozen presentation state used for one delivery
+// attempt. Privacy is always re-intersected with the destination's current cap
+// before delivery; other fields come from the job snapshot.
+type deliveryOptions struct {
+	level       string
+	priority    int
+	titleFormat string
+	clickLink   bool
+}
+
+// defaultClickLink preserves each channel's historical link behavior. ntfy
+// links are opt-in on the destination; Webhook and Web Push payloads have
+// always carried the authenticated deep link unless a rule disables it.
+func defaultClickLink(dest *domain.Destination) bool {
+	if strings.TrimSpace(dest.Kind) == KindNtfy {
+		return dest.ClickLink
+	}
+	return true
+}
+
+func testDeliveryOptions(dest *domain.Destination) deliveryOptions {
+	return deliveryOptions{
+		level:       canonicalPrivacy(dest.PrivacyMax),
+		priority:    dest.Priority,
+		titleFormat: dest.TitleFormat,
+		clickLink:   defaultClickLink(dest),
+	}
+}
+
+func deliveryOptionsForJob(job *domain.NotificationJob, dest *domain.Destination) deliveryOptions {
+	opt := deliveryOptions{
+		level:       canonicalPrivacy(dest.PrivacyMax),
+		priority:    dest.Priority,
+		titleFormat: dest.TitleFormat,
+		clickLink:   defaultClickLink(dest),
+	}
+	if job.PrivacyLevel != "" {
+		opt.level = stricterPrivacy(job.PrivacyLevel, opt.level)
+	}
+	if job.Delivery != nil {
+		opt.priority = job.Delivery.Priority
+		opt.titleFormat = job.Delivery.TitleFormat
+		opt.clickLink = job.Delivery.ClickLink
+	}
+	return opt
+}
+
 // buildDeliveryRequest renders the definitive outbound request from frozen
 // field values. Only fields already intersected with current permissions may
 // be present in fields. Secrets are added only as headers.
-func buildDeliveryRequest(ctx context.Context, dest *domain.Destination, secret *domain.DestinationSecret, eventID, typ string, receivedAt time.Time, fields map[string]string, deepURL string, isTest bool) (*http.Request, error) {
+func buildDeliveryRequest(ctx context.Context, dest *domain.Destination, secret *domain.DestinationSecret, eventID, typ string, receivedAt time.Time, fields map[string]string, deepURL string, isTest bool, opt deliveryOptions) (*http.Request, error) {
 	var req *http.Request
 	var err error
 	switch strings.TrimSpace(dest.Kind) {
@@ -173,9 +220,8 @@ func buildDeliveryRequest(ctx context.Context, dest *domain.Destination, secret 
 		title := "Test notification"
 		body := "This is a test notification."
 		if !isTest {
-			level := canonicalPrivacy(dest.PrivacyMax)
-			title = renderTitle(level, dest.TitleFormat, fields)
-			body = buildNtfyBody(level, fields)
+			title = renderTitle(opt.level, opt.titleFormat, fields)
+			body = buildNtfyBody(opt.level, fields)
 		}
 		req, err = http.NewRequestWithContext(ctx, http.MethodPost, ntfyURL(dest), strings.NewReader(body))
 		if err != nil {
@@ -183,10 +229,10 @@ func buildDeliveryRequest(ctx context.Context, dest *domain.Destination, secret 
 		}
 		req.Header.Set("Content-Type", "text/plain; charset=utf-8")
 		req.Header.Set("Title", title)
-		if dest.Priority >= 1 && dest.Priority <= 5 {
-			req.Header.Set("Priority", strconv.Itoa(dest.Priority))
+		if opt.priority >= 1 && opt.priority <= 5 {
+			req.Header.Set("Priority", strconv.Itoa(opt.priority))
 		}
-		if !isTest && dest.ClickLink && deepURL != "" {
+		if !isTest && opt.clickLink && deepURL != "" {
 			req.Header.Set("Click", deepURL)
 		}
 		if secret != nil && secret.Token != "" {
@@ -222,6 +268,7 @@ type preflight struct {
 	secret          *domain.DestinationSecret
 	fields          map[string]string
 	frozen          frozenPayload
+	opt             deliveryOptions
 	cancelReason    string
 	failureCategory string
 }
@@ -261,7 +308,8 @@ func (e *Engine) preflight(ctx context.Context, job *domain.NotificationJob) (*p
 	if err := e.ValidateDestination(ctx, dest); err != nil {
 		return &preflight{cancelReason: "destination_invalid"}, nil
 	}
-	level := canonicalPrivacy(dest.PrivacyMax)
+	opt := deliveryOptionsForJob(job, dest)
+	level := opt.level
 	frozen := decodeFrozenPayload(job.Payload, job)
 	fields, _ := effectiveDeliveryFields(job.AllowedFields, level, &frozen)
 	if permittedFields(level)["body_excerpt"] &&
@@ -277,7 +325,7 @@ func (e *Engine) preflight(ctx context.Context, job *domain.NotificationJob) (*p
 			}
 		}
 	}
-	pre := &preflight{dest: dest, fields: fields, frozen: frozen}
+	pre := &preflight{dest: dest, fields: fields, frozen: frozen, opt: opt}
 	secret, err := e.loadSecret(dest)
 	if err != nil {
 		pre.failureCategory = "secret_unavailable"
@@ -443,11 +491,9 @@ func (e *Engine) deliverJob(ctx context.Context, jobID string) (DeliveryResult, 
 
 	deepURL := ""
 	dest := pre.dest
+	opt := pre.opt
 	if e.publicBaseURL != nil && strings.TrimSpace(e.publicBaseURL()) != "" {
-		needLink := strings.TrimSpace(dest.Kind) == KindWebhook ||
-			strings.TrimSpace(dest.Kind) == KindWebPush ||
-			(strings.TrimSpace(dest.Kind) == KindNtfy && dest.ClickLink)
-		if needLink {
+		if opt.clickLink {
 			link, err := e.createLink(ctx, job, now)
 			if err != nil {
 				if ctx.Err() != nil {
@@ -461,10 +507,10 @@ func (e *Engine) deliverJob(ctx context.Context, jobID string) (DeliveryResult, 
 
 	var outcome httpOutcome
 	if strings.TrimSpace(dest.Kind) == KindWebPush {
-		outcome = e.sendWebPush(ctx, dest, pre.secret, job.EventID, "new_mail", pre.frozen.ReceivedAt, pre.fields, deepURL, false)
+		outcome = e.sendWebPush(ctx, dest, pre.secret, opt, job.EventID, "new_mail", pre.frozen.ReceivedAt, pre.fields, deepURL, false)
 	} else {
 		outcome = e.doHTTP(ctx, dest.Kind, func(attemptCtx context.Context) (*http.Request, error) {
-			return buildDeliveryRequest(attemptCtx, dest, pre.secret, job.EventID, "new_mail", pre.frozen.ReceivedAt, pre.fields, deepURL, false)
+			return buildDeliveryRequest(attemptCtx, dest, pre.secret, job.EventID, "new_mail", pre.frozen.ReceivedAt, pre.fields, deepURL, false, opt)
 		})
 	}
 	if outcome.interrupted {

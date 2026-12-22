@@ -234,20 +234,20 @@ func testDestinationsRulesJobsLinks(t *testing.T, s *Store) {
 		MatchListIDs:       []string{"list.example"},
 		MatchSubject:       []string{"invoice"},
 		Action:             "notify",
-		DestinationIDs:     []string{"dest1"},
+		Targets:            domain.RuleTargetsFromIDs([]string{"dest1"}),
 		CreatedAt:          at(1), UpdatedAt: at(2),
 	}
 	rA := &domain.Rule{
 		ID: "rule_a", Position: 1, Enabled: false, MailboxID: "",
 		MatchFromAddresses: nil, MatchFromDomains: []string{},
 		MatchListIDs: nil, MatchSubject: nil,
-		Action: "mute", DestinationIDs: nil,
+		Action: "mute", Targets: nil,
 		CreatedAt: at(3), UpdatedAt: at(4),
 	}
 	r0 := &domain.Rule{
 		ID: "rule_0", Position: 0, Enabled: true,
 		MatchSubject: []string{"urgent"}, Action: "notify",
-		DestinationIDs: []string{"dest1"}, CreatedAt: at(5), UpdatedAt: at(6),
+		Targets: domain.RuleTargetsFromIDs([]string{"dest1"}), CreatedAt: at(5), UpdatedAt: at(6),
 	}
 	for _, rule := range []*domain.Rule{rB, rA, r0} {
 		noErr(t, s.Rules().CreateRule(ctx, rule))
@@ -261,7 +261,7 @@ func testDestinationsRulesJobsLinks(t *testing.T, s *Store) {
 	}
 	gotRuleA, err := s.Rules().GetRule(ctx, "rule_a")
 	noErr(t, err)
-	if gotRuleA.MatchFromAddresses != nil || gotRuleA.MatchFromDomains == nil || len(gotRuleA.MatchFromDomains) != 0 || gotRuleA.DestinationIDs != nil {
+	if gotRuleA.MatchFromAddresses != nil || gotRuleA.MatchFromDomains == nil || len(gotRuleA.MatchFromDomains) != 0 || gotRuleA.Targets != nil {
 		t.Fatalf("rule nil/empty preservation: %+v", gotRuleA)
 	}
 	_, err = s.Rules().GetRule(ctx, "missing")

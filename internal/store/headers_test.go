@@ -2,6 +2,7 @@ package store
 
 import (
 	"bytes"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -10,7 +11,7 @@ import (
 	"mail/internal/domain"
 )
 
-func TestSQLiteUpgradeV6ToV7AddsMessageHeaders(t *testing.T) {
+func TestSQLiteUpgradeV6ToCurrentAddsMessageHeaders(t *testing.T) {
 	ctx := testCtx(t)
 	path := filepath.Join(t.TempDir(), "mail-v6.db")
 	st, err := OpenSQLite(ctx, path, 1)
@@ -43,8 +44,8 @@ func TestSQLiteUpgradeV6ToV7AddsMessageHeaders(t *testing.T) {
 	noErr(t, s.Migrate(ctx))
 	version, err := s.Meta().Get(ctx, "schema_version")
 	noErr(t, err)
-	if version != "7" {
-		t.Fatalf("schema_version = %q, want 7", version)
+	if version != fmt.Sprintf("%d", SchemaVersion) {
+		t.Fatalf("schema_version = %q, want %d", version, SchemaVersion)
 	}
 	var table string
 	noErr(t, s.queryRow(ctx, `SELECT name FROM sqlite_master WHERE type='table' AND name='message_headers'`).Scan(&table))
