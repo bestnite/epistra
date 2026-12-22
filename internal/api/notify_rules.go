@@ -31,31 +31,33 @@ const (
 // replace stored values on update. enabled defaults to true when omitted on
 // create.
 type notifyRuleInput struct {
-	Enabled              *bool    `json:"enabled,omitempty"`
-	MailboxID            string   `json:"mailboxId,omitempty"`
-	MatchFromAddresses   []string `json:"matchFromAddresses,omitempty"`
-	MatchFromDomains     []string `json:"matchFromDomains,omitempty"`
-	MatchListIDs         []string `json:"matchListIds,omitempty"`
-	MatchSubjectContains []string `json:"matchSubjectContains,omitempty"`
-	Action               string   `json:"action,omitempty"`
-	DestinationIDs       []string `json:"destinationIds,omitempty"`
+	Enabled              *bool               `json:"enabled,omitempty"`
+	MailboxID            string              `json:"mailboxId,omitempty"`
+	MatchFromAddresses   []string            `json:"matchFromAddresses,omitempty"`
+	MatchFromDomains     []string            `json:"matchFromDomains,omitempty"`
+	MatchListIDs         []string            `json:"matchListIds,omitempty"`
+	MatchSubjectContains []string            `json:"matchSubjectContains,omitempty"`
+	Action               string              `json:"action,omitempty"`
+	Targets              []domain.RuleTarget `json:"targets,omitempty"`
+	DestinationIDs       []string            `json:"destinationIds,omitempty"`
 }
 
 // notifyRuleDTO is the public rule shape. Matcher arrays are always present so
 // clients can reliably distinguish a full rule from a summary reference.
 type notifyRuleDTO struct {
-	ID                   string     `json:"id,omitempty"`
-	Position             int        `json:"position"`
-	Enabled              bool       `json:"enabled"`
-	MailboxID            string     `json:"mailboxId,omitempty"`
-	MatchFromAddresses   []string   `json:"matchFromAddresses"`
-	MatchFromDomains     []string   `json:"matchFromDomains"`
-	MatchListIDs         []string   `json:"matchListIds"`
-	MatchSubjectContains []string   `json:"matchSubjectContains"`
-	Action               string     `json:"action"`
-	DestinationIDs       []string   `json:"destinationIds,omitempty"`
-	CreatedAt            *time.Time `json:"createdAt,omitempty"`
-	UpdatedAt            *time.Time `json:"updatedAt,omitempty"`
+	ID                   string              `json:"id,omitempty"`
+	Position             int                 `json:"position"`
+	Enabled              bool                `json:"enabled"`
+	MailboxID            string              `json:"mailboxId,omitempty"`
+	MatchFromAddresses   []string            `json:"matchFromAddresses"`
+	MatchFromDomains     []string            `json:"matchFromDomains"`
+	MatchListIDs         []string            `json:"matchListIds"`
+	MatchSubjectContains []string            `json:"matchSubjectContains"`
+	Action               string              `json:"action"`
+	Targets              []domain.RuleTarget `json:"targets"`
+	DestinationIDs       []string            `json:"destinationIds,omitempty"`
+	CreatedAt            *time.Time          `json:"createdAt,omitempty"`
+	UpdatedAt            *time.Time          `json:"updatedAt,omitempty"`
 }
 
 func notifyRuleDTOFrom(r *domain.Rule) *notifyRuleDTO {
@@ -72,7 +74,8 @@ func notifyRuleDTOFrom(r *domain.Rule) *notifyRuleDTO {
 		MatchListIDs:         append([]string{}, r.MatchListIDs...),
 		MatchSubjectContains: append([]string{}, r.MatchSubject...),
 		Action:               r.Action,
-		DestinationIDs:       append([]string(nil), r.DestinationIDs...),
+		Targets:              append([]domain.RuleTarget{}, r.Targets...),
+		DestinationIDs:       domain.RuleTargetIDs(r.Targets),
 	}
 	if !r.CreatedAt.IsZero() {
 		t := r.CreatedAt.UTC()
@@ -305,6 +308,74 @@ func normalizeNotifyDestinationIDList(values []string) ([]string, *domain.FieldE
 	return out, nil
 }
 
+// normalizeNotifyRuleTargets canonicalizes rule target values. Uniqueness and
+// override constraints are checked again by ValidateRuleConfig together with
+// the action-specific checks.
+func normalizeNotifyRuleTargets(values []domain.RuleTarget) ([]domain.RuleTarget, []domain.FieldError) {
+	var fields []domain.FieldError
+	add := func(msg string) {
+		fields = append(fields, domain.FieldError{Field: "targets", Message: msg})
+	}
+	if len(values) > notifyRuleDestinationMax {
+		add("at most 50 targets are allowed")
+	}
+	out := make([]domain.RuleTarget, 0, len(values))
+	seen := make(map[string]bool, len(values))
+	for i := range values {
+		t := values[i]
+		t.DestinationID = strings.TrimSpace(t.DestinationID)
+		if t.DestinationID == "" {
+			add("target destination ids must be non-empty")
+			continue
+		}
+		if len(t.DestinationID) > notifyRuleIDMaxBytes || notifyHasUnsafeText(t.DestinationID) {
+			add("target destination ids are invalid")
+			continue
+		}
+		if seen[t.DestinationID] {
+			add("target destination ids must be unique")
+			continue
+		}
+		seen[t.DestinationID] = true
+		if t.Priority != nil {
+			v := *t.Priority
+			t.Priority = &v
+		}
+		if t.PrivacyMax != nil {
+			privacy, msg := normalizeNotifyPrivacyMax(*t.PrivacyMax)
+			if msg != "" {
+				add(msg)
+			} else {
+				t.PrivacyMax = &privacy
+			}
+		}
+		if t.TitleFormat != nil {
+			v := *t.TitleFormat
+			t.TitleFormat = &v
+		}
+		out = append(out, t)
+	}
+	return out, fields
+}
+
+// legacyTargetsFromIDs preserves overrides already stored for matching ids
+// when an older client updates a rule using the legacy destinationIds field.
+func legacyTargetsFromIDs(ids []string, previous []domain.RuleTarget) []domain.RuleTarget {
+	byID := make(map[string]domain.RuleTarget, len(previous))
+	for _, target := range previous {
+		byID[target.DestinationID] = target
+	}
+	out := make([]domain.RuleTarget, 0, len(ids))
+	for _, id := range ids {
+		if target, ok := byID[id]; ok {
+			out = append(out, target)
+		} else {
+			out = append(out, domain.RuleTarget{DestinationID: id})
+		}
+	}
+	return out
+}
+
 // normalizeNotifyRuleInput validates and canonicalizes matcher values. It does
 // not check that referenced destinations still exist; create/update call
 // validateNotifyRuleDestinations, while dry-run preview reports missing
@@ -330,11 +401,11 @@ func (s *Server) normalizeNotifyRuleInput(ctx context.Context, core *app.Core, i
 	}
 	rule.Action = strings.ToLower(strings.TrimSpace(in.Action))
 	switch rule.Action {
-	case "mute", "notify":
+	case "mute", "notify", "adjust":
 	case "":
 		add("action", "action is required")
 	default:
-		add("action", "action must be mute or notify")
+		add("action", "action must be mute, notify or adjust")
 	}
 	rule.MailboxID = strings.TrimSpace(in.MailboxID)
 	if rule.MailboxID != "" {
@@ -370,10 +441,23 @@ func (s *Server) normalizeNotifyRuleInput(ctx context.Context, core *app.Core, i
 	} else {
 		rule.MatchSubject = vals
 	}
-	if vals, ferr := normalizeNotifyDestinationIDList(in.DestinationIDs); ferr != nil {
-		fields = append(fields, *ferr)
+	if in.Targets != nil {
+		targets, targetFields := normalizeNotifyRuleTargets(in.Targets)
+		rule.Targets = targets
+		fields = append(fields, targetFields...)
+	} else if len(in.DestinationIDs) > 0 {
+		vals, ferr := normalizeNotifyDestinationIDList(in.DestinationIDs)
+		if ferr != nil {
+			fields = append(fields, *ferr)
+		} else {
+			var previous []domain.RuleTarget
+			if base != nil {
+				previous = base.Targets
+			}
+			rule.Targets = legacyTargetsFromIDs(vals, previous)
+		}
 	} else {
-		rule.DestinationIDs = vals
+		rule.Targets = nil
 	}
 	return rule, fields, nil
 }
@@ -391,27 +475,32 @@ func notifyValidateRuleSyntax(r *domain.Rule) []domain.FieldError {
 			fields = append(fields, domain.FieldError{Field: "rule", Message: "invalid rule"})
 		}
 	}
-	if r.Action == "mute" && len(r.DestinationIDs) > 0 {
-		fields = append(fields, domain.FieldError{Field: "destinationIds", Message: "mute rules must not specify destinations"})
-	}
 	return fields
 }
 
 func notifyValidateRuleDestinations(ctx context.Context, core *app.Core, r *domain.Rule) ([]domain.FieldError, error) {
-	if r == nil || r.Action != "notify" || len(r.DestinationIDs) == 0 {
+	if r == nil || (r.Action != "notify" && r.Action != "adjust") || len(r.Targets) == 0 {
 		return nil, nil
 	}
 	destinations, err := core.Store.Destinations().ListDestinations(ctx)
 	if err != nil {
 		return nil, err
 	}
-	known := make(map[string]bool, len(destinations))
+	byID := make(map[string]*domain.Destination, len(destinations))
 	for i := range destinations {
-		known[destinations[i].ID] = true
+		byID[destinations[i].ID] = &destinations[i]
 	}
-	for _, id := range r.DestinationIDs {
-		if !known[id] {
-			return []domain.FieldError{{Field: "destinationIds", Message: "rule references an unknown destination"}}, nil
+	for i := range r.Targets {
+		t := &r.Targets[i]
+		dest, ok := byID[t.DestinationID]
+		if !ok {
+			return []domain.FieldError{{Field: "targets", Message: "rule references an unknown destination"}}, nil
+		}
+		if t.Priority != nil && dest.Kind != notifications.KindNtfy {
+			return []domain.FieldError{{Field: "targets", Message: "priority is only allowed for ntfy targets"}}, nil
+		}
+		if t.TitleFormat != nil && dest.Kind != notifications.KindNtfy && dest.Kind != notifications.KindWebPush {
+			return []domain.FieldError{{Field: "targets", Message: "titleFormat is not supported for this target kind"}}, nil
 		}
 	}
 	return nil, nil
@@ -618,6 +707,9 @@ type notifyPreviewSelected struct {
 	Name          string   `json:"name"`
 	Kind          string   `json:"kind,omitempty"`
 	PrivacyMax    string   `json:"privacyMax"`
+	Priority      int      `json:"priority,omitempty"`
+	TitleFormat   string   `json:"titleFormat,omitempty"`
+	ClickLink     bool     `json:"clickLink"`
 	AllowedFields []string `json:"allowedFields"`
 	Title         string   `json:"title,omitempty"`
 	Body          string   `json:"body,omitempty"`
@@ -742,156 +834,36 @@ func notifyBuildAvailableFields(mailbox *domain.Mailbox, fromName, fromAddr, sub
 	return out
 }
 
-func notifyMatchAddresses(values []string, candidate string) bool {
-	if len(values) == 0 {
-		return true
-	}
-	if candidate == "" {
-		return false
-	}
-	for _, v := range values {
-		v = strings.TrimSpace(v)
-		if v == "" || strings.ContainsAny(v, "<>") {
-			continue
-		}
-		norm, err := domain.NormalizeEmail(v)
-		if err != nil {
-			continue
-		}
-		if norm == candidate {
-			return true
-		}
-	}
-	return false
-}
-
-func notifyMatchDomains(values []string, candidate string) bool {
-	if len(values) == 0 {
-		return true
-	}
-	if candidate == "" {
-		return false
-	}
-	for _, v := range values {
-		d, err := domain.NormalizeDomain(v)
-		if err != nil || d == "" {
-			continue
-		}
-		if d == candidate {
-			return true
-		}
-	}
-	return false
-}
-
-func notifyMatchListIDs(values []string, candidate string) bool {
-	if len(values) == 0 {
-		return true
-	}
-	if candidate == "" {
-		return false
-	}
-	for _, v := range values {
-		if id := notifications.ParseListID(v); id != "" && id == candidate {
-			return true
-		}
-	}
-	return false
-}
-
-func notifyMatchSubjects(patterns []string, subject string) bool {
-	if len(patterns) == 0 {
-		return true
-	}
-	has := strings.ToLower(subject)
-	for _, p := range patterns {
-		if strings.TrimSpace(p) == "" {
-			continue
-		}
-		if strings.Contains(has, strings.ToLower(p)) {
-			return true
-		}
-	}
-	return false
-}
-
-func notifyRuleMatches(r *domain.Rule, mailboxID, senderAddr, senderDomain, listID, subject string) bool {
-	if r == nil || !r.Enabled {
-		return false
-	}
-	if r.MailboxID != "" && r.MailboxID != mailboxID {
-		return false
-	}
-	if !notifyMatchAddresses(r.MatchFromAddresses, senderAddr) {
-		return false
-	}
-	if !notifyMatchDomains(r.MatchFromDomains, senderDomain) {
-		return false
-	}
-	if !notifyMatchListIDs(r.MatchListIDs, listID) {
-		return false
-	}
-	if !notifyMatchSubjects(r.MatchSubject, subject) {
-		return false
-	}
-	return true
-}
-
-func notifySelectPreviewTargets(ids []string, byID map[string]*domain.Destination) ([]*domain.Destination, []notifyPreviewSkipped) {
-	selected := make([]*domain.Destination, 0, len(ids))
-	skipped := []notifyPreviewSkipped{}
-	seen := make(map[string]bool, len(ids))
-	for _, raw := range ids {
-		id := strings.TrimSpace(raw)
-		if id == "" || seen[id] {
-			continue
-		}
-		seen[id] = true
-		d, ok := byID[id]
-		if !ok {
-			skipped = append(skipped, notifyPreviewSkipped{ID: id, Reason: "missing"})
-			continue
-		}
-		if !d.Enabled {
-			skipped = append(skipped, notifyPreviewSkipped{ID: d.ID, Name: d.Name, Reason: "disabled"})
-			continue
-		}
-		selected = append(selected, d)
-	}
-	return selected, skipped
-}
-
 type notifyPreviewOutcome struct {
-	decision string
-	rule     *domain.Rule
-	selected []*domain.Destination
-	skipped  []notifyPreviewSkipped
+	decision     string
+	ruleID       string
+	selected     []notifications.RoutingTarget
+	skipped      []notifyPreviewSkipped
+	hasListRules bool
 }
 
-func notifyRoutePreview(eval []domain.Rule, mailboxID, senderAddr, senderDomain, listID, subject string, fallbackIDs []string, byID map[string]*domain.Destination) notifyPreviewOutcome {
-	for i := range eval {
-		r := &eval[i]
-		if !notifyRuleMatches(r, mailboxID, senderAddr, senderDomain, listID, subject) {
-			continue
-		}
-		switch r.Action {
-		case "mute":
-			return notifyPreviewOutcome{decision: notifications.DecisionMuted, rule: r}
-		case "notify":
-			selected, skipped := notifySelectPreviewTargets(r.DestinationIDs, byID)
-			if len(selected) == 0 {
-				return notifyPreviewOutcome{decision: notifications.DecisionNoDestination, rule: r, skipped: skipped}
-			}
-			return notifyPreviewOutcome{decision: notifications.DecisionNotified, rule: r, selected: selected, skipped: skipped}
-		default:
-			return notifyPreviewOutcome{decision: notifications.DecisionNoDestination, rule: r}
-		}
+func notifyRoutePreview(eval []domain.Rule, mailboxID, senderAddr, senderDomain, listID, subject string, fallbackIDs []string, destinations []domain.Destination) notifyPreviewOutcome {
+	result := notifications.EvaluateRouting(notifications.RoutingInput{
+		MailboxID:              mailboxID,
+		SenderAddr:             senderAddr,
+		SenderDomain:           senderDomain,
+		ListID:                 listID,
+		Subject:                subject,
+		Rules:                  eval,
+		Destinations:           destinations,
+		FallbackDestinationIDs: fallbackIDs,
+	})
+	skipped := make([]notifyPreviewSkipped, 0, len(result.Skipped))
+	for _, item := range result.Skipped {
+		skipped = append(skipped, notifyPreviewSkipped{ID: item.DestinationID, Name: item.Name, Reason: item.Reason})
 	}
-	selected, skipped := notifySelectPreviewTargets(fallbackIDs, byID)
-	if len(selected) == 0 {
-		return notifyPreviewOutcome{decision: notifications.DecisionNoDestination, skipped: skipped}
+	return notifyPreviewOutcome{
+		decision:     result.Decision,
+		ruleID:       result.RuleID,
+		selected:     result.Destinations,
+		skipped:      skipped,
+		hasListRules: result.HasListRules,
 	}
-	return notifyPreviewOutcome{decision: notifications.DecisionFallback, selected: selected, skipped: skipped}
 }
 
 func notifyPrivacyRank(level string) int {
@@ -999,8 +971,9 @@ func notifyBuildNtfyBody(level string, fields map[string]string) string {
 	return strings.Join(lines, "\n")
 }
 
-func notifyPreviewDestination(dest *domain.Destination, fields notifyPreviewFields, eventID string, receivedAt time.Time) (notifyPreviewSelected, *notifyPayloadPreview) {
-	level := notifyCanonicalPrivacy(dest.PrivacyMax)
+func notifyPreviewDestination(target notifications.RoutingTarget, fields notifyPreviewFields, eventID string, receivedAt time.Time) (notifyPreviewSelected, *notifyPayloadPreview) {
+	dest := target.Destination
+	level := notifyCanonicalPrivacy(target.PrivacyMax)
 	permitted := notifyPermittedFields(level)
 	allowed := make([]string, 0, 3)
 	effective := make(map[string]string, 3)
@@ -1033,12 +1006,15 @@ func notifyPreviewDestination(dest *domain.Destination, fields notifyPreviewFiel
 		Name:          dest.Name,
 		Kind:          dest.Kind,
 		PrivacyMax:    level,
+		Priority:      target.Priority,
+		TitleFormat:   target.TitleFormat,
+		ClickLink:     target.ClickLink,
 		AllowedFields: allowed,
 	}
 	var pp *notifyPayloadPreview
 	switch strings.TrimSpace(dest.Kind) {
 	case notifications.KindNtfy:
-		title := notifyRenderTitle(level, dest.TitleFormat, effective)
+		title := notifyRenderTitle(level, target.TitleFormat, effective)
 		body := notifyBuildNtfyBody(level, effective)
 		sel.Title = title
 		sel.Body = body
@@ -1160,10 +1136,6 @@ func (s *Server) handleNotifyRulePreview(ctx context.Context, in *notifyRulePrev
 	if err != nil {
 		return nil, MapError(err)
 	}
-	byID := make(map[string]*domain.Destination, len(destinations))
-	for i := range destinations {
-		byID[destinations[i].ID] = &destinations[i]
-	}
 
 	candidateID := strings.TrimSpace(body.RuleID)
 	var candidate *domain.Rule
@@ -1188,7 +1160,7 @@ func (s *Server) handleNotifyRulePreview(ctx context.Context, in *notifyRulePrev
 			if ferr != nil {
 				fields = append(fields, *ferr)
 			} else {
-				built.DestinationIDs = ids
+				built.Targets = legacyTargetsFromIDs(ids, built.Targets)
 			}
 		}
 		fields = append(fields, notifyValidateRuleSyntax(built)...)
@@ -1208,7 +1180,7 @@ func (s *Server) handleNotifyRulePreview(ctx context.Context, in *notifyRulePrev
 			if ferr != nil {
 				fields = append(fields, *ferr)
 			} else {
-				cand.DestinationIDs = ids
+				cand.Targets = legacyTargetsFromIDs(ids, cand.Targets)
 			}
 		}
 		fields = append(fields, notifyValidateRuleSyntax(&cand)...)
@@ -1245,10 +1217,11 @@ func (s *Server) handleNotifyRulePreview(ctx context.Context, in *notifyRulePrev
 	senderDomain := domain.DomainOfEmail(senderAddr)
 
 	var overriddenBy *notifyRuleDTO
-	if candidate != nil && candidateIdx > 0 && candidate.Enabled &&
-		notifyRuleMatches(candidate, mailbox.ID, senderAddr, senderDomain, listID, body.Event.Subject) {
+	if candidate != nil && candidateIdx > 0 && candidate.Enabled && candidate.Action != "adjust" &&
+		notifications.RuleMatches(candidate, mailbox.ID, senderAddr, senderDomain, listID, body.Event.Subject) {
 		for i := 0; i < candidateIdx; i++ {
-			if notifyRuleMatches(&eval[i], mailbox.ID, senderAddr, senderDomain, listID, body.Event.Subject) {
+			if eval[i].Enabled && eval[i].Action != "adjust" &&
+				notifications.RuleMatches(&eval[i], mailbox.ID, senderAddr, senderDomain, listID, body.Event.Subject) {
 				overriddenBy = notifyRuleDTOFrom(&eval[i])
 				break
 			}
@@ -1289,7 +1262,7 @@ func (s *Server) handleNotifyRulePreview(ctx context.Context, in *notifyRulePrev
 			if err != nil {
 				return nil, MapError(err)
 			}
-			outcome = notifyRoutePreview(eval, mailbox.ID, senderAddr, senderDomain, listID, body.Event.Subject, fallbackIDs, byID)
+			outcome = notifyRoutePreview(eval, mailbox.ID, senderAddr, senderDomain, listID, body.Event.Subject, fallbackIDs, destinations)
 			routingAttempted = true
 		}
 	}
@@ -1304,25 +1277,32 @@ func (s *Server) handleNotifyRulePreview(ctx context.Context, in *notifyRulePrev
 		out.WouldBeOverriddenBy = overriddenBy
 	}
 	out.Decision = notifyPreviewDecision(outcome.decision, len(outcome.selected))
-	if outcome.rule != nil {
-		out.DecidingRule = notifyRuleDTOFrom(outcome.rule)
+	if outcome.ruleID != "" {
+		for i := range eval {
+			if eval[i].ID == outcome.ruleID {
+				out.DecidingRule = notifyRuleDTOFrom(&eval[i])
+				break
+			}
+		}
+	} else if candidate != nil && candidate.ID == "" && candidate.Enabled &&
+		notifications.RuleMatches(candidate, mailbox.ID, senderAddr, senderDomain, listID, body.Event.Subject) {
+		routeDecision := outcome.decision == notifications.DecisionNotified ||
+			outcome.decision == notifications.DecisionMuted ||
+			outcome.decision == notifications.DecisionNoDestination
+		if (candidate.Action != "adjust" && routeDecision) ||
+			(candidate.Action == "adjust" && outcome.decision == notifications.DecisionMuted) {
+			out.DecidingRule = notifyRuleDTOFrom(candidate)
+		}
 	}
 	if len(outcome.skipped) > 0 {
 		out.SkippedTargets = append(out.SkippedTargets, outcome.skipped...)
 	}
 	if routingAttempted {
-		hasListRules := false
-		for i := range eval {
-			if eval[i].Enabled && len(eval[i].MatchListIDs) > 0 {
-				hasListRules = true
-				break
-			}
-		}
-		out.ListIDUnavailable = hasListRules && listID == ""
+		out.ListIDUnavailable = outcome.hasListRules && listID == ""
 	}
 	eventID := notifications.EventID(mailbox.ID, "preview")
-	for i, dest := range outcome.selected {
-		sel, pp := notifyPreviewDestination(dest, eventFields, eventID, receivedAt)
+	for i, target := range outcome.selected {
+		sel, pp := notifyPreviewDestination(target, eventFields, eventID, receivedAt)
 		out.SelectedDestinations = append(out.SelectedDestinations, sel)
 		if i == 0 {
 			out.PayloadPreview = pp

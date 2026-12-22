@@ -626,6 +626,15 @@ export interface WebPushSubscribeInput {
   titleFormat?: string;
 }
 
+export interface RuleTarget {
+  destinationId: string;
+  priority?: number;
+  privacyMax?: string;
+  titleFormat?: string;
+  disableLink?: boolean;
+  suppress?: boolean;
+}
+
 export interface Rule {
   id: string;
   position: number;
@@ -635,7 +644,8 @@ export interface Rule {
   matchFromDomains?: string[];
   matchListIds?: string[];
   matchSubjectContains?: string[];
-  action: 'mute' | 'notify' | string;
+  action: 'mute' | 'notify' | 'adjust' | string;
+  targets?: RuleTarget[];
   destinationIds?: string[];
   createdAt?: string;
   updatedAt?: string;
@@ -648,7 +658,8 @@ export interface RuleInput {
   matchFromDomains?: string[];
   matchListIds?: string[];
   matchSubjectContains?: string[];
-  action: 'mute' | 'notify' | string;
+  action: 'mute' | 'notify' | 'adjust' | string;
+  targets?: RuleTarget[];
   destinationIds?: string[];
 }
 
@@ -669,7 +680,11 @@ export interface RulePreviewRequest {
 export interface RulePreviewSelected {
   id: string;
   name: string;
+  kind?: string;
   privacyMax?: string;
+  priority?: number;
+  titleFormat?: string;
+  clickLink?: boolean;
   allowedFields?: string[];
   title?: string;
   body?: string;

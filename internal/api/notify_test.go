@@ -871,9 +871,9 @@ func TestNotifyRulesAPI(t *testing.T) {
 		{"public suffix domain", map[string]any{"enabled": true, "action": "mute", "matchFromDomains": []string{"com"}}, "matchFromDomains"},
 		{"empty subject", map[string]any{"enabled": true, "action": "mute", "matchSubjectContains": []string{"  "}}, "matchSubjectContains"},
 		{"invalid list id", map[string]any{"enabled": true, "action": "mute", "matchListIds": []string{"has space"}}, "matchListIds"},
-		{"notify no destination", map[string]any{"enabled": true, "action": "notify", "matchSubjectContains": []string{"invoice"}}, "destinationIds"},
-		{"notify unknown destination", map[string]any{"enabled": true, "action": "notify", "matchSubjectContains": []string{"invoice"}, "destinationIds": []string{"dst_unknown"}}, "destinationIds"},
-		{"mute with destination", map[string]any{"enabled": true, "action": "mute", "matchSubjectContains": []string{"x"}, "destinationIds": []string{hook.ID}}, "destinationIds"},
+		{"notify no destination", map[string]any{"enabled": true, "action": "notify", "matchSubjectContains": []string{"invoice"}}, "targets"},
+		{"notify unknown destination", map[string]any{"enabled": true, "action": "notify", "matchSubjectContains": []string{"invoice"}, "destinationIds": []string{"dst_unknown"}}, "targets"},
+		{"mute with destination", map[string]any{"enabled": true, "action": "mute", "matchSubjectContains": []string{"x"}, "destinationIds": []string{hook.ID}}, "targets"},
 		{"unknown mailbox", map[string]any{"enabled": true, "action": "mute", "mailboxId": "mb_unknown", "matchSubjectContains": []string{"x"}}, "mailboxId"},
 		{"bad action", map[string]any{"enabled": true, "action": "discard", "matchSubjectContains": []string{"x"}}, "action"},
 	}
@@ -1045,7 +1045,7 @@ func TestNotifyPreviewDestinationFullIncludesRecipientAndUsesSubjectTitle(t *tes
 		subject:      "Quarterly report",
 	}
 	hook := &domain.Destination{ID: "hook", Name: "Hook", Kind: notifications.KindWebhook, PrivacyMax: notifications.PrivacyFull}
-	sel, pp := notifyPreviewDestination(hook, fields, "evt_preview", now)
+	sel, pp := notifyPreviewDestination(notifications.RoutingTarget{Destination: hook, PrivacyMax: hook.PrivacyMax}, fields, "evt_preview", now)
 	if sel.PrivacyMax != notifications.PrivacyFull || pp == nil || pp.Payload["to"] != "owner@example.test" || pp.Payload["subject"] != "Quarterly report" {
 		t.Fatalf("full webhook preview = %#v / %#v", sel, pp)
 	}
@@ -1053,7 +1053,7 @@ func TestNotifyPreviewDestinationFullIncludesRecipientAndUsesSubjectTitle(t *tes
 		t.Fatalf("preview fabricated body excerpt: %#v", pp.Payload)
 	}
 	phone := &domain.Destination{ID: "phone", Name: "Phone", Kind: notifications.KindNtfy, PrivacyMax: notifications.PrivacyFull}
-	sel, pp = notifyPreviewDestination(phone, fields, "evt_preview", now)
+	sel, pp = notifyPreviewDestination(notifications.RoutingTarget{Destination: phone, PrivacyMax: phone.PrivacyMax}, fields, "evt_preview", now)
 	if pp == nil || pp.Title != "Quarterly report" || !strings.Contains(pp.Body, "To: owner@example.test") {
 		t.Fatalf("full ntfy preview = %#v / %#v", sel, pp)
 	}
@@ -1084,7 +1084,7 @@ func TestNotifyRulePreviewAPI(t *testing.T) {
 	f.addRule(&domain.Rule{
 		ID: "rule_invoice", Position: 2, Enabled: true,
 		MatchFromDomains: []string{"example.org"}, MatchSubject: []string{"invoice"},
-		Action: "notify", DestinationIDs: []string{"dst_hook", "dst_off"},
+		Action: "notify", Targets: domain.RuleTargetsFromIDs([]string{"dst_hook", "dst_off"}),
 	})
 	f.setGlobalSettings(map[string]any{
 		settings.KeyNotifyEnabled:    true,
@@ -1343,8 +1343,8 @@ func TestNotifyRulePreviewAPI(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load rule_invoice after preview: %v", err)
 	}
-	if strings.Join(storedRule.DestinationIDs, ",") != "dst_hook,dst_off" {
-		t.Fatalf("preview changed stored rule destinations: %#v", storedRule.DestinationIDs)
+	if got := strings.Join(domain.RuleTargetIDs(storedRule.Targets), ","); got != "dst_hook,dst_off" {
+		t.Fatalf("preview changed stored rule destinations: %s", got)
 	}
 
 	// 7. Gates: read arrival, old arrival and disabled notifications.

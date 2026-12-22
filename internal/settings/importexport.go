@@ -408,16 +408,52 @@ func (s *Service) planImport(ctx context.Context, doc *ExportDoc, opts ImportOpt
 			for i := range doc.Rules {
 				r := doc.Rules[i]
 				prefix := fmt.Sprintf("rules.%d", i)
-				if r.Action != "mute" && r.Action != "notify" {
-					preview.Errors = append(preview.Errors, domain.FieldError{Field: prefix + ".action", Message: "rule action must be mute or notify"})
+				if r.Action != "mute" && r.Action != "notify" && r.Action != "adjust" {
+					preview.Errors = append(preview.Errors, domain.FieldError{Field: prefix + ".action", Message: "rule action must be mute, notify or adjust"})
 					continue
 				}
-				if r.Action == "mute" && len(r.DestinationIDs) > 0 {
-					preview.Errors = append(preview.Errors, domain.FieldError{Field: prefix + ".destinationIds", Message: "mute rules must not carry destinations"})
+				if r.Action == "mute" && len(r.Targets) > 0 {
+					preview.Errors = append(preview.Errors, domain.FieldError{Field: prefix + ".targets", Message: "mute rules must not carry targets"})
 					continue
 				}
-				if r.Action == "notify" && len(r.DestinationIDs) == 0 {
-					preview.Errors = append(preview.Errors, domain.FieldError{Field: prefix + ".destinationIds", Message: "notify rules require at least one destination"})
+				if r.Action != "mute" && len(r.Targets) == 0 {
+					preview.Errors = append(preview.Errors, domain.FieldError{Field: prefix + ".targets", Message: r.Action + " rules require at least one target"})
+					continue
+				}
+				ruleTargetsValid := true
+				seenTargetIDs := map[string]bool{}
+				for ti := range r.Targets {
+					t := &r.Targets[ti]
+					id := strings.TrimSpace(t.DestinationID)
+					t.DestinationID = id
+					targetPrefix := fmt.Sprintf("%s.targets.%d", prefix, ti)
+					if id == "" || seenTargetIDs[id] {
+						preview.Errors = append(preview.Errors, domain.FieldError{Field: targetPrefix + ".destinationId", Message: "target destination ids must be non-empty and unique"})
+						ruleTargetsValid = false
+					}
+					seenTargetIDs[id] = true
+					if t.Priority != nil && (*t.Priority < 1 || *t.Priority > 5) {
+						preview.Errors = append(preview.Errors, domain.FieldError{Field: targetPrefix + ".priority", Message: "priority must be between 1 and 5"})
+						ruleTargetsValid = false
+					}
+					if t.PrivacyMax != nil {
+						switch strings.ToLower(strings.TrimSpace(*t.PrivacyMax)) {
+						case "generic", "mailbox", "sender", "subject", "full":
+						default:
+							preview.Errors = append(preview.Errors, domain.FieldError{Field: targetPrefix + ".privacyMax", Message: "privacyMax must be generic, mailbox, sender, subject or full"})
+							ruleTargetsValid = false
+						}
+					}
+					if t.Suppress && r.Action != "adjust" {
+						preview.Errors = append(preview.Errors, domain.FieldError{Field: targetPrefix + ".suppress", Message: "suppress is only allowed on adjust rules"})
+						ruleTargetsValid = false
+					}
+					if r.Action == "adjust" && t.Priority == nil && t.PrivacyMax == nil && t.TitleFormat == nil && !t.DisableLink && !t.Suppress {
+						preview.Errors = append(preview.Errors, domain.FieldError{Field: targetPrefix, Message: "adjust targets must set at least one override"})
+						ruleTargetsValid = false
+					}
+				}
+				if !ruleTargetsValid {
 					continue
 				}
 				disabledByRef := false
@@ -430,10 +466,11 @@ func (s *Service) planImport(ctx context.Context, doc *ExportDoc, opts ImportOpt
 						r.MailboxID = target
 					}
 				}
-				if r.Action == "notify" {
-					resolved := make([]string, 0, len(r.DestinationIDs))
+				if r.Action == "notify" || r.Action == "adjust" {
+					resolved := make([]domain.RuleTarget, 0, len(r.Targets))
 					seen := map[string]bool{}
-					for _, did := range r.DestinationIDs {
+					for _, targetSpec := range r.Targets {
+						did := targetSpec.DestinationID
 						target := did
 						if mapped, ok := opts.DestinationMap[did]; ok {
 							target = mapped
@@ -453,10 +490,11 @@ func (s *Service) planImport(ctx context.Context, doc *ExportDoc, opts ImportOpt
 						}
 						if !seen[target] {
 							seen[target] = true
-							resolved = append(resolved, target)
+							targetSpec.DestinationID = target
+							resolved = append(resolved, targetSpec)
 						}
 					}
-					r.DestinationIDs = resolved
+					r.Targets = resolved
 				}
 				if disabledByRef {
 					if r.Enabled {
@@ -465,7 +503,7 @@ func (s *Service) planImport(ctx context.Context, doc *ExportDoc, opts ImportOpt
 					r.Enabled = false
 				}
 				if r.Action == "mute" {
-					r.DestinationIDs = nil
+					r.Targets = nil
 				}
 				id := r.ID
 				if id == "" || usedIDs[id] {

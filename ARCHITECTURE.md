@@ -574,11 +574,16 @@ restart or launch overlapping runs.
   title_format, click_link, secret_ciphertext, fingerprint, created_at, updated_at).
 - `rules` (id PK, position, enabled, mailbox_id, match_from_addresses_json,
   match_from_domains_json, match_list_ids_json, match_subject_json, action,
-  destination_ids_json, created_at, updated_at).
+  destination_ids_json, targets_json, created_at, updated_at). Schema migration 8
+  adds `targets_json`; rules without it derive override-free targets from
+  `destination_ids_json`. `destination_ids_json` mirrors target ids for older
+  readers.
 - `notification_jobs` (id PK, event_id, destination_id, mailbox_id, message_id,
   status, attempts, max_attempts, next_attempt_at, allowed_fields_json,
-  privacy_level, payload_json, endpoint_hash, last_error, last_http_status,
+  privacy_level, delivery_json, payload_json, endpoint_hash, last_error, last_http_status,
   created_at, updated_at, finished_at; UNIQUE(event_id, destination_id)).
+  Schema migration 8 adds `delivery_json` for frozen priority/title format/click
+  link state; empty means a pre-migration job keeps legacy destination reads.
 - `notify_links` (token_hash PK, mailbox_id, message_id, provider_id, created_at,
   expires_at).
 - `sessions` (id PK, token_hash UNIQUE, csrf, kind, user_agent, created_at,
@@ -751,9 +756,9 @@ opaque notification token and redirect to a validated local SPA route
 - `POST /api/notifications/webpush/subscribe` `{clientId, name?, endpoint, keys:{p256dh, auth}, enabled?, privacyMax?, titleFormat?}` → validates the subscription keys, HTTPS public push endpoint and destination policy; creates or refreshes one `webpush` destination identified by `clientId` (matched by client id, then identical endpoint), seals `p256dh`/`auth`, returns DestinationView with `clientId` and `endpointHost` only. `privacyMax` defaults to `full`. Generic destination create/update/secret routes reject webpush subscription fields; generic update may rename, toggle, and adjust privacy level and title format.
 - `POST /api/notifications/destinations/{id}/test` → explicit synthetic test delivery (not a mail event, no job); `{ok, status?, error?}` sanitized.
 - `GET /api/notifications/rules` → `{rules:[Rule]}`.
-- `POST /api/notifications/rules` / `PUT /api/notifications/rules/{id}` `{enabled, mailboxId?, matchFromAddresses?, matchFromDomains?, matchListIds?, matchSubjectContains?, action, destinationIds?}` → validate addresses/domains (no display names/public suffixes), list IDs exact, notify needs ≥1 existing destination and mute must not carry destinations.
+- `POST /api/notifications/rules` / `PUT /api/notifications/rules/{id}` `{enabled, mailboxId?, matchFromAddresses?, matchFromDomains?, matchListIds?, matchSubjectContains?, action, targets?, destinationIds?}` → validate addresses/domains (no display names/public suffixes), list IDs exact; action is mute, notify or adjust. Notify and adjust need ≥1 existing target; each target may set priority (ntfy only), privacyMax, titleFormat (ntfy/webpush), disableLink and, for adjust, suppress. Adjust targets need at least one override; priority/title reject incompatible target kinds; mute must carry no targets. Legacy `destinationIds` is accepted as override-free targets and preserves stored overrides for matching ids on update.
 - `DELETE /api/notifications/rules/{id}`; `PUT /api/notifications/rules/order` `{ids:[...]}` full permutation.
-- `POST /api/notifications/rules/preview` `{rule?: RuleInput, event:{mailboxId, from?, listId?, subject?, receivedAt?, unread?}, destinationIds?}` → `{decision, decidingRule?, wouldBeOverriddenBy?, selectedDestinations:[{id,name,privacyMax,allowedFields,title,body}], skippedTargets:[{id,name,reason}], payloadPreview}`. Dry run only; no delivery/job/ledger writes.
+- `POST /api/notifications/rules/preview` `{rule?: RuleInput, event:{mailboxId, from?, listId?, subject?, receivedAt?, unread?}, destinationIds?}` → `{decision, decidingRule?, wouldBeOverriddenBy?, selectedDestinations:[{id,name,kind?,privacyMax,priority?,titleFormat?,clickLink,allowedFields,title,body}], skippedTargets:[{id,name,reason}], payloadPreview}`. It uses the same route-then-adjust evaluator as queueing; skipped reasons include `missing`, `disabled` and `suppressed`. Dry run only; no delivery/job/ledger writes.
 - `GET /api/notifications/jobs?mailboxId=&destinationId=&status=&limit=` → `{jobs:[JobView]}` (sanitized errors/payload); `POST /api/notifications/jobs/{id}/replay` `{confirm:true}` → revalidates current destination/permissions and re-queues terminal failed/canceled job to the same destination (creates/reuses same event+destination; if destination config changed, privacy intersected; never to a different endpoint). `POST /api/notifications/jobs/{id}/cancel` optional. `GET /api/notifications/events?mailboxId=&limit=` → arrival ledger.
 - `GET /api/status` → `{version, startedAt, setupComplete, database:{engine,healthy}, workersPaused, mailboxes:[{id,name,provider,email,state,lastSuccessAt,lastAttemptAt,nextRunAt,lastError,possibleGap,gapNote,initialSync,running,progress?,archive?,headerIndex?,realtime?}], syncStates:[...], cache:CacheStats, notifications:{pendingJobs,failedJobs}, pendingListener?}`. `headerIndex` is `HeaderIndexProgress`; `cache` includes `messageImages` and `messageImageBytes` for the durable image cache; `realtime` reports `{state,lastError}` for push channels.
 - `GET /api/status/summary` → `{workersPaused, mailboxes, pendingListener?, editableDraftCount}`. Shares the full status mailbox logic but skips cache usage, notification job counts, detailed archive folders/failures and the sync checkpoint response. Full status remains available to maintenance, detailed views and MCP.
@@ -889,10 +894,15 @@ opaque notification token and redirect to a validated local SPA route
   retry/UI. Cache clear/rebuild removes the state. Complete folders make list
   requests local-only and set `exhausted` without provider calls.
 - **notifications**: rule matching semantics from DESIGN §5 (disabled rules skipped;
-  first match wins; mute ends evaluation; every populated field must match, OR within
-  a field; parsed addresses/domains; exact List-ID identifier; case-insensitive
-  subject contains; no regex/body/scripts/display-name matching; missing field never
-  matches; mailbox selector optional; routing edits affect future events only).
+  routing rules mute/notify and the first match decides; all matching adjust rules
+  then modify only already selected targets, never add targets; priority/title use
+  the first explicit override, disclosure is the strictest across destination cap,
+  route target and adjust targets, links can only be disabled, any suppress removes
+  the target and suppressing all targets mutes without fallback; every populated
+  field must match, OR within a field; parsed addresses/domains; exact List-ID
+  identifier; case-insensitive subject contains; no regex/body/scripts/display-name
+  matching; missing field never matches; mailbox selector optional; routing edits
+  affect future events only).
   Privacy fields limited by the destination disclosure level (`generic`, `mailbox`,
   `sender`, `subject`, `full`; default `full` for new destinations); verification-code-like
   subjects suppress both subject and body excerpt before preview, queueing and delivery;
@@ -908,7 +918,9 @@ opaque notification token and redirect to a validated local SPA route
   timeout/429/5xx/transient with exponential backoff+jitter bounded by maxAttempts;
   permanent errors stop; cancel before every attempt (including first) if
   notifications disabled for mailbox/global, destination disabled/removed, endpoint
-  or topic changed, etc.; intersect saved allowed fields with current permissions (a
+  or topic changed, etc.; final priority, disclosure, title format and click link
+  are frozen per job and legacy jobs without snapshot fields keep old reads;
+  intersect saved allowed fields with current permissions (a
   more permissive edit never reveals more on retry); failure on one channel never
   replays another or blocks sync. Web Push destinations encrypt a privacy-filtered
   JSON payload (`title`, `body`, `url`, `tag`) per RFC 8291 with the browser

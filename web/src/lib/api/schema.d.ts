@@ -2975,11 +2975,15 @@ export interface components {
         NotifyPreviewSelected: {
             allowedFields: string[] | null;
             body?: string;
+            clickLink: boolean;
             id: string;
             kind?: string;
             name: string;
+            /** Format: int64 */
+            priority?: number;
             privacyMax: string;
             title?: string;
+            titleFormat?: string;
         };
         NotifyPreviewSkipped: {
             id: string;
@@ -3000,6 +3004,7 @@ export interface components {
             matchSubjectContains: string[] | null;
             /** Format: int64 */
             position: number;
+            targets: components["schemas"]["RuleTarget"][] | null;
             /** Format: date-time */
             updatedAt?: string;
         };
@@ -3012,6 +3017,7 @@ export interface components {
             matchFromDomains?: string[] | null;
             matchListIds?: string[] | null;
             matchSubjectContains?: string[] | null;
+            targets?: components["schemas"]["RuleTarget"][] | null;
         };
         NotifyRuleListOutputBody: {
             rules: components["schemas"]["NotifyRuleDTO"][] | null;
@@ -3367,7 +3373,6 @@ export interface components {
             action: string;
             /** Format: date-time */
             createdAt: string;
-            destinationIds?: string[] | null;
             enabled: boolean;
             id: string;
             mailboxId?: string;
@@ -3377,8 +3382,18 @@ export interface components {
             matchSubjectContains?: string[] | null;
             /** Format: int64 */
             position: number;
+            targets?: components["schemas"]["RuleTarget"][] | null;
             /** Format: date-time */
             updatedAt: string;
+        };
+        RuleTarget: {
+            destinationId: string;
+            disableLink?: boolean;
+            /** Format: int64 */
+            priority?: number;
+            privacyMax?: string;
+            suppress?: boolean;
+            titleFormat?: string;
         };
         SMTPConfig: {
             host: string;

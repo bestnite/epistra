@@ -297,22 +297,89 @@ type DestinationSecret struct {
 	Auth   string `json:"auth,omitempty"`   // webpush subscription auth secret (base64url)
 }
 
-// Rule is an ordered, enabled-by-default notification routing rule. Empty
-// Match slices are unconstrained; every non-empty field must match, and values
-// inside one field are OR alternatives.
+// RuleTarget is one destination reference carried by a notification rule.
+// Pointer fields distinguish "inherit" from an explicit override. Priority and
+// TitleFormat are presentation overrides; PrivacyMax can only tighten the
+// destination's cap; DisableLink can only turn a link off; Suppress is valid
+// only on an adjust rule and removes an already selected target.
+type RuleTarget struct {
+	DestinationID string  `json:"destinationId"`
+	Priority      *int    `json:"priority,omitempty"`
+	PrivacyMax    *string `json:"privacyMax,omitempty"`
+	TitleFormat   *string `json:"titleFormat,omitempty"`
+	DisableLink   bool    `json:"disableLink,omitempty"`
+	Suppress      bool    `json:"suppress,omitempty"`
+}
+
+// Rule is an ordered notification rule. Routing rules (mute/notify) are
+// evaluated top to bottom and the first match decides. Adjust rules are all
+// evaluated after routing and may only modify or suppress already selected
+// targets. Empty Match slices are unconstrained; every non-empty field must
+// match, and values inside one field are OR alternatives.
 type Rule struct {
-	ID                 string    `json:"id"`
-	Position           int       `json:"position"`
-	Enabled            bool      `json:"enabled"`
-	MailboxID          string    `json:"mailboxId,omitempty"`
-	MatchFromAddresses []string  `json:"matchFromAddresses,omitempty"`
-	MatchFromDomains   []string  `json:"matchFromDomains,omitempty"`
-	MatchListIDs       []string  `json:"matchListIds,omitempty"`
-	MatchSubject       []string  `json:"matchSubjectContains,omitempty"`
-	Action             string    `json:"action"` // "mute" or "notify"
-	DestinationIDs     []string  `json:"destinationIds,omitempty"`
-	CreatedAt          time.Time `json:"createdAt"`
-	UpdatedAt          time.Time `json:"updatedAt"`
+	ID                 string       `json:"id"`
+	Position           int          `json:"position"`
+	Enabled            bool         `json:"enabled"`
+	MailboxID          string       `json:"mailboxId,omitempty"`
+	MatchFromAddresses []string     `json:"matchFromAddresses,omitempty"`
+	MatchFromDomains   []string     `json:"matchFromDomains,omitempty"`
+	MatchListIDs       []string     `json:"matchListIds,omitempty"`
+	MatchSubject       []string     `json:"matchSubjectContains,omitempty"`
+	Action             string       `json:"action"` // "mute", "notify" or "adjust"
+	Targets            []RuleTarget `json:"targets,omitempty"`
+	CreatedAt          time.Time    `json:"createdAt"`
+	UpdatedAt          time.Time    `json:"updatedAt"`
+}
+
+// RuleTargetsFromIDs converts a legacy destination-id list into targets with
+// no overrides.
+func RuleTargetsFromIDs(ids []string) []RuleTarget {
+	if len(ids) == 0 {
+		return nil
+	}
+	out := make([]RuleTarget, 0, len(ids))
+	for _, id := range ids {
+		out = append(out, RuleTarget{DestinationID: id})
+	}
+	return out
+}
+
+// RuleTargetIDs returns the destination ids of targets in their stored order.
+func RuleTargetIDs(targets []RuleTarget) []string {
+	if len(targets) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(targets))
+	for _, t := range targets {
+		out = append(out, t.DestinationID)
+	}
+	return out
+}
+
+// UnmarshalJSON accepts the legacy destinationIds field used by older exports
+// and API payloads. Stored and newly exported rules use targets only.
+func (r *Rule) UnmarshalJSON(data []byte) error {
+	type ruleAlias Rule
+	aux := struct {
+		*ruleAlias
+		DestinationIDs []string `json:"destinationIds,omitempty"`
+	}{ruleAlias: (*ruleAlias)(r)}
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	if len(r.Targets) == 0 && len(aux.DestinationIDs) > 0 {
+		r.Targets = RuleTargetsFromIDs(aux.DestinationIDs)
+	}
+	return nil
+}
+
+// DeliveryParams is the frozen presentation state of one notification job.
+// Nil on an older job means delivery falls back to the destination's current
+// values, preserving the old retry behavior.
+type DeliveryParams struct {
+	Priority    int    `json:"priority,omitempty"`
+	TitleFormat string `json:"titleFormat,omitempty"`
+	ClickLink   bool   `json:"clickLink,omitempty"`
 }
 
 type NotificationJob struct {
@@ -327,6 +394,7 @@ type NotificationJob struct {
 	NextAttemptAt  time.Time       `json:"nextAttemptAt"`
 	AllowedFields  []string        `json:"allowedFields,omitempty"` // subset of mailbox_label, from, to, subject, body_excerpt
 	PrivacyLevel   string          `json:"privacyLevel"`
+	Delivery       *DeliveryParams `json:"delivery,omitempty"`
 	Payload        json.RawMessage `json:"payload,omitempty"` // frozen after privacy filtering
 	EndpointHash   string          `json:"endpointHash,omitempty"`
 	LastError      string          `json:"lastError,omitempty"`

@@ -1,7 +1,7 @@
 package store
 
 // SchemaVersion is the latest schema version known to this binary.
-const SchemaVersion int64 = 7
+const SchemaVersion int64 = 8
 
 type migration struct {
 	Version    int64
@@ -394,6 +394,13 @@ var migrations = []migration{
 				truncated INTEGER NOT NULL DEFAULT 0,
 				fetched_at BIGINT NOT NULL DEFAULT 0
 			)`,
+		},
+	},
+	{
+		Version: 8,
+		Statements: []string{
+			`ALTER TABLE rules ADD COLUMN targets_json TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE notification_jobs ADD COLUMN delivery_json TEXT NOT NULL DEFAULT ''`,
 		},
 	},
 }

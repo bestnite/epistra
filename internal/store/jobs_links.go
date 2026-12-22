@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"time"
 
@@ -12,16 +13,16 @@ type jobRepo struct{ s *Store }
 
 const jobCols = `id, event_id, destination_id, mailbox_id, message_id, status,
 	attempts, max_attempts, next_attempt_at, allowed_fields_json, privacy_level,
-	payload_json, endpoint_hash, last_error, last_http_status, created_at,
+	delivery_json, payload_json, endpoint_hash, last_error, last_http_status, created_at,
 	updated_at, finished_at`
 
 func scanJob(row rowScanner) (*domain.NotificationJob, error) {
 	var j domain.NotificationJob
 	var attempts, maxAttempts, nextAttemptAt, lastHTTPStatus, createdAt, updatedAt, finishedAt int64
-	var allowedJSON, payloadJSON string
+	var allowedJSON, deliveryJSON, payloadJSON string
 	err := row.Scan(&j.ID, &j.EventID, &j.DestinationID, &j.MailboxID, &j.MessageID,
 		&j.Status, &attempts, &maxAttempts, &nextAttemptAt, &allowedJSON,
-		&j.PrivacyLevel, &payloadJSON, &j.EndpointHash, &j.LastError,
+		&j.PrivacyLevel, &deliveryJSON, &payloadJSON, &j.EndpointHash, &j.LastError,
 		&lastHTTPStatus, &createdAt, &updatedAt, &finishedAt)
 	if err != nil {
 		return nil, mapNotFound(err)
@@ -34,6 +35,13 @@ func scanJob(row rowScanner) (*domain.NotificationJob, error) {
 	j.UpdatedAt = fromMS(updatedAt)
 	j.FinishedAt = fromMS(finishedAt)
 	j.Payload = parseRawJSON(payloadJSON)
+	if deliveryJSON != "" {
+		var delivery domain.DeliveryParams
+		if err := json.Unmarshal([]byte(deliveryJSON), &delivery); err != nil {
+			return nil, errInvalid("stored delivery parameters are corrupt")
+		}
+		j.Delivery = &delivery
+	}
 	if j.AllowedFields, err = parseSlice[string](allowedJSON); err != nil {
 		return nil, err
 	}
@@ -48,16 +56,24 @@ func (r *jobRepo) CreateJob(ctx context.Context, j *domain.NotificationJob) (boo
 	if err != nil {
 		return false, err
 	}
+	deliveryJSON := ""
+	if j.Delivery != nil {
+		raw, err := json.Marshal(j.Delivery)
+		if err != nil {
+			return false, err
+		}
+		deliveryJSON = string(raw)
+	}
 	res, err := r.s.exec(ctx, `INSERT INTO notification_jobs (
 		id, event_id, destination_id, mailbox_id, message_id, status, attempts,
 		max_attempts, next_attempt_at, allowed_fields_json, privacy_level,
-		payload_json, endpoint_hash, last_error, last_http_status, created_at,
+		delivery_json, payload_json, endpoint_hash, last_error, last_http_status, created_at,
 		updated_at, finished_at
-	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	ON CONFLICT(event_id, destination_id) DO NOTHING`,
 		j.ID, j.EventID, j.DestinationID, j.MailboxID, j.MessageID, j.Status,
 		j.Attempts, j.MaxAttempts, ms(j.NextAttemptAt), allowedJSON, j.PrivacyLevel,
-		rawJSONString(j.Payload), j.EndpointHash, j.LastError, j.LastHTTPStatus,
+		deliveryJSON, rawJSONString(j.Payload), j.EndpointHash, j.LastError, j.LastHTTPStatus,
 		ms(j.CreatedAt), ms(j.UpdatedAt), ms(j.FinishedAt))
 	if err != nil {
 		return false, mapWriteError("create job", err)
@@ -81,16 +97,24 @@ func (r *jobRepo) UpdateJob(ctx context.Context, j *domain.NotificationJob) erro
 	if err != nil {
 		return err
 	}
+	deliveryJSON := ""
+	if j.Delivery != nil {
+		raw, err := json.Marshal(j.Delivery)
+		if err != nil {
+			return err
+		}
+		deliveryJSON = string(raw)
+	}
 	res, err := r.s.exec(ctx, `UPDATE notification_jobs SET
 		event_id = ?, destination_id = ?, mailbox_id = ?, message_id = ?,
 		status = ?, attempts = ?, max_attempts = ?, next_attempt_at = ?,
-		allowed_fields_json = ?, privacy_level = ?, payload_json = ?,
+		allowed_fields_json = ?, privacy_level = ?, delivery_json = ?, payload_json = ?,
 		endpoint_hash = ?, last_error = ?, last_http_status = ?, updated_at = ?,
 		finished_at = ?
 		WHERE id = ?`,
 		j.EventID, j.DestinationID, j.MailboxID, j.MessageID, j.Status,
 		j.Attempts, j.MaxAttempts, ms(j.NextAttemptAt), allowedJSON, j.PrivacyLevel,
-		rawJSONString(j.Payload), j.EndpointHash, j.LastError, j.LastHTTPStatus,
+		deliveryJSON, rawJSONString(j.Payload), j.EndpointHash, j.LastError, j.LastHTTPStatus,
 		ms(j.UpdatedAt), ms(j.FinishedAt), j.ID)
 	if err != nil {
 		return mapWriteError("update job", err)

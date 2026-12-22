@@ -176,13 +176,12 @@ type webPushPayload struct {
 	Tag   string `json:"tag,omitempty"`
 }
 
-func buildWebPushPayload(dest *domain.Destination, fields map[string]string, deepURL, eventID string, isTest bool) ([]byte, error) {
+func buildWebPushPayload(opt deliveryOptions, fields map[string]string, deepURL, eventID string, isTest bool) ([]byte, error) {
 	title := "Test notification"
 	body := "This is a test notification."
 	if !isTest {
-		level := canonicalPrivacy(dest.PrivacyMax)
-		title = renderTitle(level, dest.TitleFormat, fields)
-		body = buildWebPushBody(level, fields)
+		title = renderTitle(opt.level, opt.titleFormat, fields)
+		body = buildWebPushBody(opt.level, fields)
 	}
 	return json.Marshal(webPushPayload{Title: title, Body: body, URL: deepURL, Tag: eventID})
 }
@@ -229,7 +228,7 @@ func (e *Engine) WebPushPublicKey(ctx context.Context) (string, error) {
 // sendWebPush encrypts and posts one push message through the outbound policy
 // client. It maps push-service responses onto the same outcome vocabulary as
 // the ntfy and webhook HTTP paths so retry and cancellation rules stay shared.
-func (e *Engine) sendWebPush(ctx context.Context, dest *domain.Destination, secret *domain.DestinationSecret, eventID, typ string, receivedAt time.Time, fields map[string]string, deepURL string, isTest bool) httpOutcome {
+func (e *Engine) sendWebPush(ctx context.Context, dest *domain.Destination, secret *domain.DestinationSecret, opt deliveryOptions, eventID, typ string, receivedAt time.Time, fields map[string]string, deepURL string, isTest bool) httpOutcome {
 	if e.vapidKeys == nil {
 		return httpOutcome{errCategory: "vapid_unavailable"}
 	}
@@ -243,7 +242,7 @@ func (e *Engine) sendWebPush(ctx context.Context, dest *domain.Destination, secr
 	if secret == nil || ValidateWebPushKeys(secret.P256DH, secret.Auth) != nil {
 		return httpOutcome{errCategory: "subscription_invalid"}
 	}
-	payload, err := buildWebPushPayload(dest, fields, deepURL, eventID, isTest)
+	payload, err := buildWebPushPayload(opt, fields, deepURL, eventID, isTest)
 	if err != nil {
 		return httpOutcome{errCategory: "payload_invalid"}
 	}

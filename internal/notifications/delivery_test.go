@@ -198,9 +198,9 @@ func TestProcessArrivalRoutingNoFallthrough(t *testing.T) {
 	fallback := env.addDestination(&domain.Destination{ID: "fb", Kind: KindWebhook, Enabled: true, PrivacyMax: PrivacySubject, Endpoint: fx.server.URL + "/fb"})
 	disabled := env.addDestination(&domain.Destination{ID: "disabled", Kind: KindWebhook, Enabled: false, PrivacyMax: PrivacySubject, Endpoint: fx.server.URL + "/disabled"})
 	env.settings.setGlobal(settings.KeyNotifyFallback, []string{fallback.ID, good2.ID})
-	env.addRule(domain.Rule{ID: "r1", Position: 1, Enabled: true, MatchSubject: []string{"route"}, Action: "notify", DestinationIDs: []string{"missing", disabled.ID, good.ID}})
-	env.addRule(domain.Rule{ID: "r2", Position: 2, Enabled: true, MatchSubject: []string{"route"}, Action: "notify", DestinationIDs: []string{good2.ID}})
-	env.addRule(domain.Rule{ID: "r3", Position: 3, Enabled: true, MatchSubject: []string{"nobody"}, Action: "notify", DestinationIDs: []string{"gone", disabled.ID}})
+	env.addRule(domain.Rule{ID: "r1", Position: 1, Enabled: true, MatchSubject: []string{"route"}, Action: "notify", Targets: domain.RuleTargetsFromIDs([]string{"missing", disabled.ID, good.ID})})
+	env.addRule(domain.Rule{ID: "r2", Position: 2, Enabled: true, MatchSubject: []string{"route"}, Action: "notify", Targets: domain.RuleTargetsFromIDs([]string{good2.ID})})
+	env.addRule(domain.Rule{ID: "r3", Position: 3, Enabled: true, MatchSubject: []string{"nobody"}, Action: "notify", Targets: domain.RuleTargetsFromIDs([]string{"gone", disabled.ID})})
 
 	env.process(mb, env.message("r1", "a@b.test", "please route this", now), ArrivalOptions{Now: now})
 	rec := env.arrival(mb.ID, "r1")
@@ -1304,5 +1304,96 @@ func TestNtfyTitlePlaceholderInjection(t *testing.T) {
 	}
 	if strings.Contains(req.Header.Get("Title"), "SECRET-SUBJECT") {
 		t.Fatal("subject leaked through placeholder injection")
+	}
+}
+
+func TestRuleOverridesAreFrozenIntoJobDelivery(t *testing.T) {
+	fx := newHTTPFixture(t, nil)
+	env := newTestEnv(t, func(service string, timeout time.Duration) *http.Client { return fx.server.Client() })
+	env.settings.setGlobal(settings.KeyNotifyEnabled, true)
+	env.settings.setGlobal(settings.KeyNotifyUnreadOnly, true)
+	env.settings.setGlobal(settings.KeyNotifyCatchUp, 24)
+	mb := env.addMailbox("mb")
+	dest := env.addDestination(&domain.Destination{
+		ID: "p", Name: "Phone", Kind: KindNtfy, Enabled: true, PrivacyMax: PrivacyFull,
+		Endpoint: fx.server.URL, Topic: "alerts", Priority: 2,
+		TitleFormat: "base {mailbox_label}", ClickLink: true,
+	})
+	env.addRule(domain.Rule{
+		ID: "r", Position: 1, Enabled: true, MatchSubject: []string{"invoice"},
+		Action: "notify",
+		Targets: []domain.RuleTarget{{
+			DestinationID: dest.ID,
+			Priority:      testIntPtr(5),
+			PrivacyMax:    testStringPtr(PrivacySubject),
+			TitleFormat:   testStringPtr("{from}: {subject}"),
+		}},
+	})
+	now := env.clock.Now()
+	env.process(mb, env.message("frozen1", "alice@example.org", "Invoice ready", now), ArrivalOptions{Now: now})
+	jobs := env.jobs()
+	if len(jobs) != 1 {
+		t.Fatalf("jobs=%d", len(jobs))
+	}
+	job := jobs[0]
+	if job.PrivacyLevel != PrivacySubject || job.Delivery == nil ||
+		job.Delivery.Priority != 5 || job.Delivery.TitleFormat != "{from}: {subject}" || !job.Delivery.ClickLink {
+		t.Fatalf("frozen delivery=%+v job=%+v", job.Delivery, job)
+	}
+
+	// Changing destination presentation fields after queueing must not rewrite
+	// the already frozen job. The destination identity stays unchanged.
+	changed := *dest
+	changed.Priority = 1
+	changed.TitleFormat = "changed {mailbox_label}"
+	changed.ClickLink = false
+	if err := env.store.Destinations().UpdateDestination(context.Background(), &changed); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.engine.DeliverDue(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	reqs := fx.Requests()
+	if len(reqs) != 1 {
+		t.Fatalf("requests=%d", len(reqs))
+	}
+	req := reqs[0]
+	if req.Header.Get("Title") != "alice@example.org: Invoice ready" {
+		t.Fatalf("title=%q", req.Header.Get("Title"))
+	}
+	if req.Header.Get("Priority") != "5" {
+		t.Fatalf("priority=%q", req.Header.Get("Priority"))
+	}
+	if req.Header.Get("Click") == "" {
+		t.Fatal("frozen click-link setting was not delivered")
+	}
+	if !strings.Contains(string(req.Body), "Subject: Invoice ready") {
+		t.Fatalf("body=%q", req.Body)
+	}
+}
+
+func TestAdjustRuleCanDisableWebhookLink(t *testing.T) {
+	fx := newHTTPFixture(t, nil)
+	env, mb, dest := webhookPreviewEnv(t, fx, PrivacySubject)
+	env.addRule(domain.Rule{
+		ID: "no-link", Position: 1, Enabled: true, MatchSubject: []string{"nolink"},
+		Action:  "adjust",
+		Targets: []domain.RuleTarget{{DestinationID: dest.ID, DisableLink: true}},
+	})
+	now := env.clock.Now()
+	env.process(mb, env.message("nolink1", "alice@example.org", "A nolink subject", now), ArrivalOptions{Now: now})
+	if _, err := env.engine.DeliverDue(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	reqs := fx.Requests()
+	if len(reqs) != 1 {
+		t.Fatalf("requests=%d", len(reqs))
+	}
+	body := decodeJSONBody(t, reqs[0].Body)
+	if _, ok := body["url"]; ok {
+		t.Fatalf("disabled webhook link was still included: %v", body)
+	}
+	if body["subject"] != "A nolink subject" {
+		t.Fatalf("webhook body = %v", body)
 	}
 }

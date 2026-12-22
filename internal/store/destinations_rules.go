@@ -100,14 +100,14 @@ type ruleRepo struct{ s *Store }
 
 const ruleCols = `id, position, enabled, mailbox_id, match_from_addresses_json,
 	match_from_domains_json, match_list_ids_json, match_subject_json, action,
-	destination_ids_json, created_at, updated_at`
+	destination_ids_json, targets_json, created_at, updated_at`
 
 func scanRule(row rowScanner) (*domain.Rule, error) {
 	var rule domain.Rule
 	var enabled, position, createdAt, updatedAt int64
-	var fromAddrs, fromDomains, listIDs, subjects, destIDs string
+	var fromAddrs, fromDomains, listIDs, subjects, destIDs, targetsJSON string
 	err := row.Scan(&rule.ID, &position, &enabled, &rule.MailboxID, &fromAddrs,
-		&fromDomains, &listIDs, &subjects, &rule.Action, &destIDs, &createdAt, &updatedAt)
+		&fromDomains, &listIDs, &subjects, &rule.Action, &destIDs, &targetsJSON, &createdAt, &updatedAt)
 	if err != nil {
 		return nil, mapNotFound(err)
 	}
@@ -127,13 +127,23 @@ func scanRule(row rowScanner) (*domain.Rule, error) {
 	if rule.MatchSubject, err = parseSlice[string](subjects); err != nil {
 		return nil, err
 	}
-	if rule.DestinationIDs, err = parseSlice[string](destIDs); err != nil {
-		return nil, err
+	if targetsJSON != "" {
+		if rule.Targets, err = parseSlice[domain.RuleTarget](targetsJSON); err != nil {
+			return nil, err
+		}
+	} else {
+		// Rules written before targets_json existed stored only destination ids.
+		// They become targets with no overrides.
+		ids, err := parseSlice[string](destIDs)
+		if err != nil {
+			return nil, err
+		}
+		rule.Targets = domain.RuleTargetsFromIDs(ids)
 	}
 	return &rule, nil
 }
 
-func ruleJSON(r *domain.Rule) (a, b, c, d, e string, err error) {
+func ruleJSON(r *domain.Rule) (a, b, c, d, targets, ids string, err error) {
 	if a, err = jsonSlice(r.MatchFromAddresses); err != nil {
 		return
 	}
@@ -146,7 +156,10 @@ func ruleJSON(r *domain.Rule) (a, b, c, d, e string, err error) {
 	if d, err = jsonSlice(r.MatchSubject); err != nil {
 		return
 	}
-	e, err = jsonSlice(r.DestinationIDs)
+	if targets, err = jsonSlice(r.Targets); err != nil {
+		return
+	}
+	ids, err = jsonSlice(domain.RuleTargetIDs(r.Targets))
 	return
 }
 
@@ -154,17 +167,17 @@ func (r *ruleRepo) CreateRule(ctx context.Context, rule *domain.Rule) error {
 	if rule == nil {
 		return errInvalid("nil rule")
 	}
-	fromAddrs, fromDomains, listIDs, subjects, destIDs, err := ruleJSON(rule)
+	fromAddrs, fromDomains, listIDs, subjects, targets, destIDs, err := ruleJSON(rule)
 	if err != nil {
 		return err
 	}
 	_, err = r.s.exec(ctx, `INSERT INTO rules (
 		id, position, enabled, mailbox_id, match_from_addresses_json,
 		match_from_domains_json, match_list_ids_json, match_subject_json, action,
-		destination_ids_json, created_at, updated_at
-	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		destination_ids_json, targets_json, created_at, updated_at
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		rule.ID, rule.Position, boolInt(rule.Enabled), rule.MailboxID,
-		fromAddrs, fromDomains, listIDs, subjects, rule.Action, destIDs,
+		fromAddrs, fromDomains, listIDs, subjects, rule.Action, destIDs, targets,
 		ms(rule.CreatedAt), ms(rule.UpdatedAt))
 	return mapWriteError("create rule", err)
 }
@@ -173,17 +186,17 @@ func (r *ruleRepo) UpdateRule(ctx context.Context, rule *domain.Rule) error {
 	if rule == nil {
 		return errInvalid("nil rule")
 	}
-	fromAddrs, fromDomains, listIDs, subjects, destIDs, err := ruleJSON(rule)
+	fromAddrs, fromDomains, listIDs, subjects, targets, destIDs, err := ruleJSON(rule)
 	if err != nil {
 		return err
 	}
 	res, err := r.s.exec(ctx, `UPDATE rules SET
 		position = ?, enabled = ?, mailbox_id = ?, match_from_addresses_json = ?,
 		match_from_domains_json = ?, match_list_ids_json = ?, match_subject_json = ?,
-		action = ?, destination_ids_json = ?, updated_at = ?
+		action = ?, destination_ids_json = ?, targets_json = ?, updated_at = ?
 		WHERE id = ?`,
 		rule.Position, boolInt(rule.Enabled), rule.MailboxID, fromAddrs,
-		fromDomains, listIDs, subjects, rule.Action, destIDs,
+		fromDomains, listIDs, subjects, rule.Action, destIDs, targets,
 		ms(rule.UpdatedAt), rule.ID)
 	if err != nil {
 		return mapWriteError("update rule", err)
