@@ -320,8 +320,8 @@ func TestSanitizeNoRemoteImagesAndTextViews(t *testing.T) {
 	if len(d.Viewer.Modes) != 3 || d.Viewer.Modes[0] != "html" || d.Viewer.Modes[1] != "simplified" || d.Viewer.Modes[2] != "text" {
 		t.Errorf("modes = %+v", d.Viewer.Modes)
 	}
-	if d.Viewer.HTML != "" || d.Viewer.SimplifiedHTML != "" {
-		t.Errorf("text-only message produced HTML: %q / %q", d.Viewer.HTML, d.Viewer.SimplifiedHTML)
+	if d.Viewer.HTML != "<p>Hello<br>world</p>" || d.Viewer.SimplifiedHTML != d.Viewer.HTML {
+		t.Errorf("text-only HTML views = %q / %q", d.Viewer.HTML, d.Viewer.SimplifiedHTML)
 	}
 	if !strings.Contains(d.Viewer.PlainText, "Hello") || !strings.Contains(d.Viewer.PlainText, "world") {
 		t.Errorf("plain text = %q", d.Viewer.PlainText)
@@ -339,6 +339,26 @@ func TestSanitizeNoRemoteImagesAndTextViews(t *testing.T) {
 	}
 	if got, _ := e.settings.String(nil, "mb1", "reading.mode"); got != "text" {
 		t.Errorf("reading.mode changed to %q", got)
+	}
+}
+
+func TestSanitizeTextOnlyEscapesMarkupAndKeepsParagraphs(t *testing.T) {
+	raw := []byte("From: sender@example.com\r\nTo: me@example.org\r\nSubject: Plain markup\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n" +
+		"First <script>alert(1)</script> & line\r\nsecond line\r\n\r\nNext paragraph\r\n")
+	e := newTestEnv(t, raw, baseCaps())
+	d := e.detail("")
+	want := "<p>First &lt;script&gt;alert(1)&lt;/script&gt; &amp; line<br>second line</p>\n<p>Next paragraph</p>"
+	if d.Viewer.HTML != want {
+		t.Errorf("html = %q, want %q", d.Viewer.HTML, want)
+	}
+	if d.Viewer.SimplifiedHTML != want {
+		t.Errorf("simplified html = %q, want %q", d.Viewer.SimplifiedHTML, want)
+	}
+	if strings.Contains(d.Viewer.HTML, "<script>") {
+		t.Errorf("plain text markup was interpreted: %s", d.Viewer.HTML)
+	}
+	if !strings.Contains(d.Viewer.PlainText, "First <script>alert(1)</script> & line") {
+		t.Errorf("plain text = %q", d.Viewer.PlainText)
 	}
 }
 
