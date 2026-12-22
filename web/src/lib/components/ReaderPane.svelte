@@ -317,6 +317,7 @@
         move: Boolean(v.capabilities?.move),
         archive: Boolean(v.capabilities?.archive),
         trash: Boolean(v.capabilities?.trash),
+        junk: Boolean(v.capabilities?.junk),
         flags: Boolean(v.capabilities?.flags),
         search: Boolean(v.capabilities?.search),
         bodySearch: Boolean(v.capabilities?.bodySearch),
