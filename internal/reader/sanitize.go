@@ -104,10 +104,19 @@ var voidTags = map[string]bool{
 // MIME parts for cid: images.
 func sanitizeHTML(parsed *mimeparse.Parsed, raw []byte, limits sanitizeLimits) *sanitizedMessage {
 	out := &sanitizedMessage{Links: []Link{}, Images: []rawRemoteImage{}}
-	if parsed == nil || strings.TrimSpace(parsed.HTML) == "" {
+	if parsed == nil {
 		return out
 	}
-	doc, err := html.Parse(strings.NewReader(parsed.HTML))
+	source := parsed.HTML
+	if strings.TrimSpace(source) == "" {
+		// A text/plain-only message still has readable HTML views. Build them
+		// from escaped literal text; markup in the text is never interpreted.
+		source = plainTextToHTML(parsed.Text)
+	}
+	if strings.TrimSpace(source) == "" {
+		return out
+	}
+	doc, err := html.Parse(strings.NewReader(source))
 	if err != nil {
 		return out
 	}
@@ -145,6 +154,45 @@ func sanitizeHTML(parsed *mimeparse.Parsed, raw []byte, limits sanitizeLimits) *
 		out.SimplifiedHTML = string([]byte(out.SimplifiedHTML))
 	}
 	return out
+}
+
+// plainTextToHTML converts plain text literally into escaped paragraphs, using
+// <br> for single line breaks.
+func plainTextToHTML(text string) string {
+	text = strings.ReplaceAll(text, "\r\n", "\n")
+	text = strings.ReplaceAll(text, "\r", "\n")
+	if strings.TrimSpace(text) == "" {
+		return ""
+	}
+	var b strings.Builder
+	lines := strings.Split(text, "\n")
+	paragraph := make([]string, 0, len(lines))
+	flush := func() {
+		if len(paragraph) == 0 {
+			return
+		}
+		if b.Len() > 0 {
+			b.WriteByte('\n')
+		}
+		b.WriteString("<p>")
+		for i, line := range paragraph {
+			if i > 0 {
+				b.WriteString("<br>")
+			}
+			b.WriteString(html.EscapeString(line))
+		}
+		b.WriteString("</p>")
+		paragraph = paragraph[:0]
+	}
+	for _, line := range lines {
+		if strings.TrimSpace(line) == "" {
+			flush()
+			continue
+		}
+		paragraph = append(paragraph, line)
+	}
+	flush()
+	return b.String()
 }
 
 func findBody(doc *html.Node) *html.Node {
