@@ -43,7 +43,7 @@
   import FormField from '$lib/components/FormField.svelte';
   import {
     ArrowLeft, Reply, ReplyAll, Forward, MailOpen, Mail, Star, Archive, FolderInput,
-    Trash2, MoreHorizontal, ImageOff, ShieldAlert, ShieldCheck, ExternalLink, Copy, Download,
+    Trash2, MoreHorizontal, ImageOff, ShieldAlert, ShieldCheck, ShieldX, ExternalLink, Copy, Download,
     Search, BellOff, Tag, Code2, FileText, LoaderCircle, CircleAlert, CheckCircle2, Info,
     Paperclip, X, Link2, Eye, ChevronDown, Receipt, History, Undo2, Sparkles
   } from '@lucide/svelte';
@@ -161,7 +161,7 @@
   // ---------------- Derived helpers ----------------
   const junkBlocked = $derived(Boolean(detail && (detail.message.junk || detail.message.phishing || detail.viewer.remoteContentDisabledReason)));
   const caps = $derived(detail?.viewer.capabilities ?? {
-    provider: '', labels: false, move: false, archive: false, trash: false, flags: false,
+    provider: '', labels: false, move: false, archive: false, trash: false, junk: false, flags: false,
     search: false, bodySearch: false, oneClickUnsubscribe: false, readReceipts: false, rawDownload: false, maxSendBytes: 0
   });
   const fromAddress = $derived(detail?.message.fromAddress || '');
@@ -827,7 +827,7 @@
     if (message.flagged === applied) detail = { ...detail, message: { ...message, flagged: prevFlagged } };
   }
 
-  async function mutateOne(op: 'read' | 'unread' | 'flag' | 'unflag' | 'archive' | 'trash' | 'move' | 'add_label' | 'remove_label', folderId?: string, silent = false) {
+  async function mutateOne(op: 'read' | 'unread' | 'flag' | 'unflag' | 'archive' | 'trash' | 'junk' | 'not_junk' | 'move' | 'add_label' | 'remove_label', folderId?: string, silent = false) {
     if (!detail || actionBusy) return false;
     const id = detail.message.id;
     const prevUnread = detail.message.unread;
@@ -854,8 +854,10 @@
         if (op === 'read') app.toast({ title: t('reader.markedRead'), duration: 2200 });
         else if (op === 'unread') app.toast({ title: t('reader.markedUnread'), duration: 2200 });
         else if (op === 'archive') app.toast({ title: t('reader.archiveDone'), duration: 2200 });
+        else if (op === 'junk') app.toast({ title: t('actions.markedJunk'), duration: 2200 });
+        else if (op === 'not_junk') app.toast({ title: t('actions.markedNotJunk'), duration: 2200 });
       }
-      if (isActiveMessage(id) && (op === 'archive' || op === 'trash' || op === 'move')) {
+      if (isActiveMessage(id) && (op === 'archive' || op === 'trash' || op === 'junk' || op === 'not_junk' || op === 'move')) {
         onclose?.();
       }
       return true;
@@ -2066,6 +2068,20 @@ hr{border:0;border-top:1px solid ${border};margin:1em 0;}
           onclick={openMoveDialog}
         >
           <FolderInput class="size-4" aria-hidden="true" />
+        </IconButton>
+        <IconButton
+          label={detail.message.junk
+            ? actionLabel('actions.notJunk', Boolean(caps.junk), 'error.unsupported')
+            : actionLabel('actions.markJunk', Boolean(caps.junk), 'error.unsupported')}
+          size="sm"
+          disabled={!caps.junk || Boolean(actionBusy)}
+          onclick={() => mutateOne(detail?.message.junk ? 'not_junk' : 'junk')}
+        >
+          {#if detail.message.junk}
+            <ShieldCheck class="size-4" aria-hidden="true" />
+          {:else}
+            <ShieldX class="size-4" aria-hidden="true" />
+          {/if}
         </IconButton>
         <IconButton
           label={actionLabel('reader.trash', caps.trash, 'reader.unsupported.trash')}
