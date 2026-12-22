@@ -42,7 +42,7 @@
   import Banner from '$lib/components/ui/Banner.svelte';
   import FormField from '$lib/components/FormField.svelte';
   import {
-    ArrowLeft, Reply, ReplyAll, Forward, MailOpen, Mail, Star, StarOff, Archive, FolderInput,
+    ArrowLeft, Reply, ReplyAll, Forward, MailOpen, Mail, Star, Archive, FolderInput,
     Trash2, MoreHorizontal, ImageOff, ShieldAlert, ShieldCheck, ExternalLink, Copy, Download,
     Search, BellOff, Tag, Code2, FileText, LoaderCircle, CircleAlert, CheckCircle2, Info,
     Paperclip, X, Link2, Eye, ChevronDown, Receipt, History, Undo2, Sparkles
@@ -2095,7 +2095,7 @@ hr{border:0;border-top:1px solid ${border};margin:1em 0;}
           active={detail?.message.flagged}
           onclick={() => mutateOne(detail?.message.flagged ? 'unflag' : 'flag')}
         >
-          {#if detail.message.flagged}<Star class="size-4 fill-current" aria-hidden="true" />{:else}<StarOff class="size-4" aria-hidden="true" />{/if}
+          <Star class={detail.message.flagged ? 'size-4 fill-current' : 'size-4'} aria-hidden="true" />
         </IconButton>
       </div>
       <span class="head-spacer"></span>

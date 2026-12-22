@@ -5,6 +5,7 @@
     id: string;
     label: string;
     icon?: Component;
+    iconClass?: string;
     onSelect: () => void;
     disabled?: boolean;
     destructive?: boolean;
@@ -186,7 +187,7 @@
         onclick={() => choose(item)}
       >
         {#if item.icon}
-          <item.icon class="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+          <item.icon class={cn('mt-0.5 size-3.5 shrink-0', item.iconClass)} aria-hidden="true" />
         {/if}
         <span class="flex min-w-0 flex-1 flex-col gap-0.5">
           <span class="truncate">{item.label}</span>

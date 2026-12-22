@@ -53,7 +53,7 @@
   import { buildSearchParams, newConditionDraft, type SearchFormState } from '$lib/search-conditions';
   import {
     Menu, Pencil, Search, RefreshCw, Inbox, Mail, MailOpen, Star,
-    StarOff, Archive, Trash2, Paperclip, TriangleAlert, LoaderCircle, X, CheckCircle2,
+    Archive, Trash2, Paperclip, TriangleAlert, LoaderCircle, X, CheckCircle2,
     Settings, WifiOff, CheckCheck, MoreHorizontal, Reply, ReplyAll, Forward,
     FolderInput, ShieldX, ShieldCheck, SlidersHorizontal, ChevronRight, ChevronDown
   } from '@lucide/svelte';
@@ -286,7 +286,8 @@
       {
         id: 'flag',
         label: msg.flagged ? t('actions.unflag') : t('actions.flag'),
-        icon: msg.flagged ? StarOff : Star,
+        icon: Star,
+        iconClass: msg.flagged ? 'fill-current' : undefined,
         onSelect: () => menuOp(msg, flagOp)
       },
       {
@@ -1404,7 +1405,7 @@
               <Star class="size-3.5" aria-hidden="true" />
             </IconButton>
             <IconButton label={t('list.batchUnflag')} size="sm" disabled={batchBusy} onclick={() => runBatch('unflag')}>
-              <StarOff class="size-3.5" aria-hidden="true" />
+              <Star class="size-3.5 fill-current" aria-hidden="true" />
             </IconButton>
             <IconButton label={t('list.batchArchive')} size="sm" disabled={batchBusy} onclick={() => runBatch('archive')}>
               <Archive class="size-3.5" aria-hidden="true" />
