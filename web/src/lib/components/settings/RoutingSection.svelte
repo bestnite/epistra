@@ -530,7 +530,6 @@
     <div class="panel flex flex-col items-center gap-2 py-10 text-center">
       <ListOrdered class="size-6 text-muted-foreground" aria-hidden="true" />
       <p class="text-sm font-semibold">{t('settings.routing.noRules')}</p>
-      <Button variant="outline" size="sm" onclick={openCreate}><Plus class="size-3.5" aria-hidden="true" /> {t('settings.routing.addRule')}</Button>
     </div>
   {:else}
     <ol class="flex flex-col gap-2">
