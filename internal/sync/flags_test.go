@@ -204,3 +204,148 @@ func TestInboxFlagSnapshotConditionalVersionSkipsAndReconcileForces(t *testing.T
 		t.Fatalf("third call = %+v, want v1 and forced reconcile", calls[2])
 	}
 }
+
+func TestInboxFlagSnapshotConditionalPersistsAdvancedVersionWithoutApply(t *testing.T) {
+	env := newSyncEnv(t)
+	env.addMailbox("mb", string(domain.ProviderIMAP), "imap.example.test")
+	fp := env.providers.get("mb")
+	now := env.clock.Now()
+	setSyncHook(fp, func(_ context.Context, req domain.SyncPageRequest) (domain.SyncPageResult, error) {
+		if req.Baseline {
+			return domain.SyncPageResult{
+				Events: []domain.SyncEvent{{
+					Kind:    domain.SyncEventBaseline,
+					Message: msgMeta("p1", "a@example.test", "One", now.Add(-time.Minute), "INBOX"),
+				}},
+				Done:            true,
+				CompletedCursor: req.State,
+			}, nil
+		}
+		return domain.SyncPageResult{Done: true, CompletedCursor: req.State}, nil
+	})
+	baselineNow(t, env, "mb")
+
+	var calls int
+	fp.mu.Lock()
+	fp.flagSnapshotIfChanged = func(_ context.Context, folderID, since string, force bool) (domain.FolderFlagSnapshot, string, bool, error) {
+		calls++
+		switch calls {
+		case 1:
+			if since != "" {
+				t.Fatalf("first flag version = %q, want empty after baseline", since)
+			}
+			return domain.FolderFlagSnapshot{
+				Flags:       []domain.MessageFlagState{{ProviderID: "p1", Unread: false, Flagged: true}},
+				TotalCount:  1,
+				UnreadCount: 0,
+				CountsKnown: true,
+			}, "v1", true, nil
+		default:
+			if since != "v1" || force {
+				t.Fatalf("second flag args since=%q force=%v, want v1 and no force", since, force)
+			}
+			// A version-only advance must not apply a stale snapshot.
+			return domain.FolderFlagSnapshot{
+				Flags:       []domain.MessageFlagState{{ProviderID: "p1", Unread: true, Flagged: false}},
+				TotalCount:  1,
+				UnreadCount: 1,
+				CountsKnown: true,
+			}, "v2", false, nil
+		}
+	}
+	fp.mu.Unlock()
+
+	env.trigger("mb")
+	stored := env.messages("mb")[domain.MessageID("mb", "p1")]
+	if stored.Unread || !stored.Flagged {
+		t.Fatalf("first flag snapshot not applied: %+v", stored)
+	}
+	if v := env.store.data.meta["sync.flagversion.mb"]; v != "v1" {
+		t.Fatalf("stored flag version = %q, want v1", v)
+	}
+
+	env.trigger("mb")
+	stored = env.messages("mb")[domain.MessageID("mb", "p1")]
+	if stored.Unread || !stored.Flagged {
+		t.Fatalf("unchanged snapshot overwrote flags: %+v", stored)
+	}
+	if v := env.store.data.meta["sync.flagversion.mb"]; v != "v2" {
+		t.Fatalf("stored flag version = %q, want v2", v)
+	}
+	if calls != 2 {
+		t.Fatalf("conditional flag calls = %d, want 2", calls)
+	}
+}
+
+func TestInboxFlagSnapshotRebuildClearsStoredVersion(t *testing.T) {
+	env := newSyncEnv(t)
+	env.addMailbox("mb", string(domain.ProviderIMAP), "imap.example.test")
+	fp := env.providers.get("mb")
+	now := env.clock.Now()
+	setBoundary(fp, "b0")
+	setSyncHook(fp, func(_ context.Context, req domain.SyncPageRequest) (domain.SyncPageResult, error) {
+		return domain.SyncPageResult{
+			Events: []domain.SyncEvent{{
+				Kind:    domain.SyncEventBaseline,
+				Message: msgMeta("p1", "a@example.test", "One", now.Add(-time.Minute), "INBOX"),
+			}},
+			Done:            true,
+			CompletedCursor: req.State,
+		}, nil
+	})
+	baselineNow(t, env, "mb")
+
+	var sinceCalls []string
+	fp.mu.Lock()
+	fp.flagSnapshotIfChanged = func(_ context.Context, folderID, since string, force bool) (domain.FolderFlagSnapshot, string, bool, error) {
+		sinceCalls = append(sinceCalls, since)
+		return domain.FolderFlagSnapshot{}, "v1", false, nil
+	}
+	fp.mu.Unlock()
+	env.clock.Advance(5 * time.Minute)
+	env.runDue()
+	if v := env.store.data.meta["sync.flagversion.mb"]; v != "v1" {
+		t.Fatalf("stored flag version = %q, want v1", v)
+	}
+
+	// The next incremental pass reports an expired cursor and forces a silent
+	// rebuild. The stored flag version must be discarded before the rebuild
+	// baseline completes.
+	setBoundary(fp, "b1")
+	phase := 0
+	setSyncHook(fp, func(_ context.Context, req domain.SyncPageRequest) (domain.SyncPageResult, error) {
+		if req.Baseline {
+			return domain.SyncPageResult{
+				Events: []domain.SyncEvent{{
+					Kind:    domain.SyncEventBaseline,
+					Message: msgMeta("p1", "a@example.test", "One", now.Add(-time.Minute), "INBOX"),
+				}},
+				Done:            true,
+				CompletedCursor: req.State,
+			}, nil
+		}
+		phase++
+		if phase == 1 {
+			return domain.SyncPageResult{NeedRebuild: true, RebuildReason: "History Expired!"}, nil
+		}
+		return domain.SyncPageResult{Done: true, CompletedCursor: req.State}, nil
+	})
+	env.clock.Advance(5 * time.Minute)
+	if report := env.runDue(); report.Succeeded != 1 {
+		t.Fatalf("rebuild report = %+v", report)
+	}
+	if _, ok := env.store.data.meta["sync.flagversion.mb"]; ok {
+		t.Fatal("rebuild retained the stored flag version")
+	}
+
+	// The first incremental pass after rebuild starts without a stored
+	// version, so it cannot skip flag reconciliation.
+	env.clock.Advance(5 * time.Minute)
+	env.runDue()
+	if len(sinceCalls) < 2 {
+		t.Fatalf("conditional flag versions = %v, want post-rebuild call", sinceCalls)
+	}
+	if got := sinceCalls[len(sinceCalls)-1]; got != "" {
+		t.Fatalf("post-rebuild flag version = %q, want empty", got)
+	}
+}

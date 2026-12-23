@@ -442,4 +442,30 @@ func TestHeaderIndexIncrementalFlagVersionSkipsUnchangedSnapshot(t *testing.T) {
 	if prov.flagSnapshotCalls != 0 {
 		t.Fatalf("full flag snapshot called %d times despite conditional capability", prov.flagSnapshotCalls)
 	}
+
+	// A version-only advance (for example an expunge that changed no fetched
+	// flags) is persisted without applying the stale empty snapshot.
+	prov.flagSnapshotIfChanged = func(_ context.Context, folderID, since string, force bool) (domain.FolderFlagSnapshot, string, bool, error) {
+		if since != "v1" || force {
+			t.Fatalf("third incremental flag args since=%q force=%v, want v1 and no force", since, force)
+		}
+		return domain.FolderFlagSnapshot{
+			Flags:       []domain.MessageFlagState{{ProviderID: "p1", Unread: true, Flagged: false}},
+			CountsKnown: true,
+			TotalCount:  1,
+			UnreadCount: 1,
+		}, "v2", false, nil
+	}
+	now = now.Add(31 * time.Minute)
+	if !svc.stepMailbox(ctx, mb) {
+		t.Fatal("version-only incremental step did no work")
+	}
+	got, err = st.Messages().GetMessage(ctx, m1.ID)
+	if err != nil || got.Unread || !got.Flagged {
+		t.Fatalf("version-only unchanged flags overwrote local state: %+v err=%v", got, err)
+	}
+	state, _ = svc.loadState(ctx, "mb_t")
+	if state.Folders[0].FlagVersion != "v2" {
+		t.Fatalf("stored version after unchanged snapshot = %q, want v2", state.Folders[0].FlagVersion)
+	}
 }

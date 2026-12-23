@@ -562,6 +562,11 @@ func (s *Scheduler) runRebuild(ctx context.Context, mb *domain.Mailbox, provider
 		if err := st.SyncStates().DeleteSyncStates(ctx, mb.ID); err != nil {
 			return err
 		}
+		// A rebuild clears cached messages and cursor state, so the stored
+		// flag revision must not let the next incremental pass skip flags.
+		if err := metaDelete(ctx, st.Meta(), inboxFlagVersionKey(mb.ID)); err != nil {
+			return err
+		}
 		return st.Meta().Set(ctx, gapKey(mb.ID), note)
 	})
 	if err != nil {
