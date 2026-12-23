@@ -15,6 +15,7 @@
   import Skeleton from '$lib/components/ui/Skeleton.svelte';
   import HintTip from '$lib/components/ui/HintTip.svelte';
   import Banner from '$lib/components/ui/Banner.svelte';
+  import SettingsCard from '$lib/components/settings/SettingsCard.svelte';
   import { Database, Trash2, RefreshCw, TriangleAlert, Globe, HardDrive } from '@lucide/svelte';
 
   let {
@@ -196,15 +197,11 @@
 
 <div class="flex flex-col gap-4">
   <!-- Sync interval affected mailboxes preview -->
-  <section class="panel">
-    <h2 class="flex items-center gap-1.5 text-sm font-semibold">
-      {t('settings.affectedMailboxes')}
-      <HintTip text={t('settings.background.intervalPreviewHint')} ariaLabel={t('common.helpLabel', { label: t('settings.affectedMailboxes') })} />
-    </h2>
+  <SettingsCard title={t('settings.affectedMailboxes')} help={t('settings.background.intervalPreviewHint')}>
     {#if mailboxes.length === 0}
-      <p class="mt-3 text-xs text-muted-foreground">{t('settings.affectedNone')}</p>
+      <p class="text-xs text-muted-foreground">{t('settings.affectedNone')}</p>
     {:else}
-      <div class="mt-3 flex flex-wrap gap-1.5">
+      <div class="flex flex-wrap gap-1.5">
         {#each mailboxes as m (m.id)}
           <span class="inline-flex max-w-full items-center gap-1 rounded-full border border-border bg-muted/40 px-2.5 py-1 text-xs">
             <Globe class="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
@@ -213,53 +210,46 @@
         {/each}
       </div>
     {/if}
-  </section>
+  </SettingsCard>
 
-  <section>
-    <h2 class="mb-2 text-sm font-semibold">{t('settings.background.title')}</h2>
-    <RegistryFields
-      keys={['sync.intervalMinutes', 'sync.headerIndexMinutes', 'sync.scanOverlapMinutes', 'sync.reconcileIntervalMinutes', 'sync.prefetchNewBodies']}
-      {response}
-      {mailboxId}
-      {mailboxes}
-      bind:dirty
-      {onSaved}
-    />
-  </section>
+  <RegistryFields
+    title={t('settings.background.title')}
+    keys={['sync.intervalMinutes', 'sync.headerIndexMinutes', 'sync.scanOverlapMinutes', 'sync.reconcileIntervalMinutes', 'sync.prefetchNewBodies']}
+    {response}
+    {mailboxId}
+    {mailboxes}
+    bind:dirty
+    {onSaved}
+  />
 
   <!-- Cache stats -->
-  <section class="panel">
-    <div class="flex flex-wrap items-start justify-between gap-2">
-      <div>
-        <h2 class="flex items-center gap-1.5 text-sm font-semibold">
-          <Database class="size-4" aria-hidden="true" /> {t('settings.cache.statsTitle')}
-          <HintTip text={t('settings.cache.retentionNote')} ariaLabel={t('common.helpLabel', { label: t('settings.cache.statsTitle') })} />
-        </h2>
-      </div>
+  <SettingsCard title={t('settings.cache.statsTitle')} help={t('settings.cache.retentionNote')}>
+    {#snippet icon()}<Database class="size-4" aria-hidden="true" />{/snippet}
+    {#snippet actions()}
       <Button variant="ghost" size="sm" onclick={() => loadStatus(true)}><RefreshCw class="size-3.5" aria-hidden="true" /> {t('common.refresh')}</Button>
-    </div>
+    {/snippet}
     {#if statusError}
-      <Banner variant="destructive" className="mt-3">
+      <Banner variant="destructive">
         {#snippet icon()}<TriangleAlert class="size-4" aria-hidden="true" />{/snippet}
         {#snippet actions()}<Button variant="outline" size="sm" onclick={() => loadStatus(true)}>{t('common.retry')}</Button>{/snippet}
         <span class="flex-1">{statusError}</span>
       </Banner>
     {:else if statusLoading && !cache}
-      <div class="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3">
+      <div class="grid grid-cols-2 gap-2 sm:grid-cols-3">
         {#each Array(6) as _, i (i)}<Skeleton className="h-16 w-full" />{/each}
       </div>
     {:else if cache}
-      <dl class="mt-3 grid grid-cols-2 gap-2 text-xs sm:grid-cols-3">
-        <div class="rounded-md border border-border bg-muted/25 p-2.5"><dt class="text-xs text-muted-foreground">{t('settings.cache.messages')}</dt><dd class="mt-0.5 text-base font-semibold tabular-nums">{formatNumber(cache.messages)}</dd></div>
-        <div class="rounded-md border border-border bg-muted/25 p-2.5"><dt class="text-xs text-muted-foreground">{t('settings.cache.messageBytes')}</dt><dd class="mt-0.5 text-base font-semibold tabular-nums">{formatBytes(cache.messageBytes)}</dd></div>
-        <div class="rounded-md border border-border bg-muted/25 p-2.5"><dt class="text-xs text-muted-foreground">{t('settings.cache.messageBodies')}</dt><dd class="mt-0.5 text-base font-semibold tabular-nums">{formatNumber(cache.messageBodies)}</dd></div>
-        <div class="rounded-md border border-border bg-muted/25 p-2.5"><dt class="text-xs text-muted-foreground">{t('settings.cache.messageBodyBytes')}</dt><dd class="mt-0.5 text-base font-semibold tabular-nums">{formatBytes(cache.messageBodyBytes)}</dd></div>
-        <div class="rounded-md border border-border bg-muted/25 p-2.5"><dt class="text-xs text-muted-foreground">{t('settings.cache.messageImages')}</dt><dd class="mt-0.5 text-base font-semibold tabular-nums">{formatNumber(cache.messageImages || 0)}</dd></div>
-        <div class="rounded-md border border-border bg-muted/25 p-2.5"><dt class="text-xs text-muted-foreground">{t('settings.cache.messageImageBytes')}</dt><dd class="mt-0.5 text-base font-semibold tabular-nums">{formatBytes(cache.messageImageBytes || 0)}</dd></div>
-        <div class="rounded-md border border-border bg-muted/25 p-2.5"><dt class="text-xs text-muted-foreground">{t('settings.cache.drafts')}</dt><dd class="mt-0.5 text-base font-semibold tabular-nums">{formatNumber(cache.drafts)}</dd></div>
-        <div class="rounded-md border border-border bg-muted/25 p-2.5"><dt class="text-xs text-muted-foreground">{t('settings.cache.uploads')}</dt><dd class="mt-0.5 text-base font-semibold tabular-nums">{formatNumber(cache.uploads)} · {formatBytes(cache.uploadBytes)}</dd></div>
-        <div class="rounded-md border border-border bg-muted/25 p-2.5"><dt class="text-xs text-muted-foreground">{t('settings.maintenance.cacheJobsLabel')}</dt><dd class="mt-0.5 text-base font-semibold tabular-nums">{formatNumber(cache.pendingJobs)}</dd>{#if cache.failedJobs}<dd class="text-xs text-destructive">{t('settings.maintenance.cacheJobsFailed', { failed: cache.failedJobs })}</dd>{/if}</div>
-        <div class="rounded-md border border-border bg-muted/25 p-2.5"><dt class="text-xs text-muted-foreground">{t('settings.maintenance.cacheUnresolvedLabel')}</dt><dd class="mt-0.5 text-base font-semibold tabular-nums">{formatNumber(cache.unresolvedAttempts ?? 0)}</dd></div>
+      <dl class="grid grid-cols-2 gap-x-4 gap-y-3 text-xs sm:grid-cols-3">
+        <div><dt class="text-xs text-muted-foreground">{t('settings.cache.messages')}</dt><dd class="mt-0.5 text-base font-semibold tabular-nums">{formatNumber(cache.messages)}</dd></div>
+        <div><dt class="text-xs text-muted-foreground">{t('settings.cache.messageBytes')}</dt><dd class="mt-0.5 text-base font-semibold tabular-nums">{formatBytes(cache.messageBytes)}</dd></div>
+        <div><dt class="text-xs text-muted-foreground">{t('settings.cache.messageBodies')}</dt><dd class="mt-0.5 text-base font-semibold tabular-nums">{formatNumber(cache.messageBodies)}</dd></div>
+        <div><dt class="text-xs text-muted-foreground">{t('settings.cache.messageBodyBytes')}</dt><dd class="mt-0.5 text-base font-semibold tabular-nums">{formatBytes(cache.messageBodyBytes)}</dd></div>
+        <div><dt class="text-xs text-muted-foreground">{t('settings.cache.messageImages')}</dt><dd class="mt-0.5 text-base font-semibold tabular-nums">{formatNumber(cache.messageImages || 0)}</dd></div>
+        <div><dt class="text-xs text-muted-foreground">{t('settings.cache.messageImageBytes')}</dt><dd class="mt-0.5 text-base font-semibold tabular-nums">{formatBytes(cache.messageImageBytes || 0)}</dd></div>
+        <div><dt class="text-xs text-muted-foreground">{t('settings.cache.drafts')}</dt><dd class="mt-0.5 text-base font-semibold tabular-nums">{formatNumber(cache.drafts)}</dd></div>
+        <div><dt class="text-xs text-muted-foreground">{t('settings.cache.uploads')}</dt><dd class="mt-0.5 text-base font-semibold tabular-nums">{formatNumber(cache.uploads)} · {formatBytes(cache.uploadBytes)}</dd></div>
+        <div><dt class="text-xs text-muted-foreground">{t('settings.maintenance.cacheJobsLabel')}</dt><dd class="mt-0.5 text-base font-semibold tabular-nums">{formatNumber(cache.pendingJobs)}</dd>{#if cache.failedJobs}<dd class="text-xs text-destructive">{t('settings.maintenance.cacheJobsFailed', { failed: cache.failedJobs })}</dd>{/if}</div>
+        <div><dt class="text-xs text-muted-foreground">{t('settings.maintenance.cacheUnresolvedLabel')}</dt><dd class="mt-0.5 text-base font-semibold tabular-nums">{formatNumber(cache.unresolvedAttempts ?? 0)}</dd></div>
       </dl>
     {/if}
 
@@ -271,33 +261,30 @@
       </div>
     {/if}
 
-    <div class="mt-3 flex flex-wrap items-center gap-2 border-t border-border pt-3">
-      <div class="ml-auto flex flex-wrap gap-2">
-        <Button variant="outline" size="sm" loading={working === 'clear'} disabled={Boolean(working) || targetBusy} onclick={() => { confirmClear = true; }}>
-          <Trash2 class="size-3.5" aria-hidden="true" /> {t('settings.cache.clearButton')}
-        </Button>
-        <Button variant="outline" size="sm" loading={working === 'rebuild' || rebuilding} disabled={Boolean(working) || targetBusy} onclick={() => { confirmRebuild = true; }}>
-          <HardDrive class="size-3.5" aria-hidden="true" /> {t('settings.cache.rebuildButton')}
-        </Button>
-        <Button variant="outline" size="sm" loading={working === 'body'} disabled={Boolean(working) || targetBusy} onclick={() => { confirmClearBody = true; }}>
-          <Trash2 class="size-3.5" aria-hidden="true" /> {t('settings.cache.clearBodyButton')}
-        </Button>
-      </div>
-    </div>
-  </section>
+    {#snippet footer()}
+      <Button variant="outline" size="sm" loading={working === 'clear'} disabled={Boolean(working) || targetBusy} onclick={() => { confirmClear = true; }}>
+        <Trash2 class="size-3.5" aria-hidden="true" /> {t('settings.cache.clearButton')}
+      </Button>
+      <Button variant="outline" size="sm" loading={working === 'rebuild' || rebuilding} disabled={Boolean(working) || targetBusy} onclick={() => { confirmRebuild = true; }}>
+        <HardDrive class="size-3.5" aria-hidden="true" /> {t('settings.cache.rebuildButton')}
+      </Button>
+      <Button variant="outline" size="sm" loading={working === 'body'} disabled={Boolean(working) || targetBusy} onclick={() => { confirmClearBody = true; }}>
+        <Trash2 class="size-3.5" aria-hidden="true" /> {t('settings.cache.clearBodyButton')}
+      </Button>
+    {/snippet}
+  </SettingsCard>
+
 
   {#if scopedMailboxes.length > 0}
-    <section class="panel">
-      <h2 class="text-sm font-semibold">{t('settings.headerIndex.title')}</h2>
-      <p class="mt-1 text-xs text-muted-foreground">{t('settings.headerIndex.description')}</p>
-      <ul class="mt-3 space-y-2">
+    <SettingsCard title={t('settings.headerIndex.title')} description={t('settings.headerIndex.description')}>
+      <ul class="divide-y divide-border border-t border-border">
         {#each scopedMailboxes as m (m.id)}
           {@const idx = m.headerIndex}
           {@const status = idx?.status || 'not_started'}
           {@const indexing = status === 'indexing'}
           {@const foldersTotal = idx?.foldersTotal || 0}
           {@const foldersDone = idx?.foldersDone || 0}
-          <li class="rounded-md border border-border bg-muted/20 px-3 py-2 text-xs">
+          <li class="py-2 text-xs">
             <div class="flex flex-wrap items-center gap-2">
               <span class="min-w-0 flex-1 truncate font-medium">{m.name || m.email}</span>
               {#if status === 'complete' && idx}
@@ -361,17 +348,15 @@
           </li>
         {/each}
       </ul>
-    </section>
+    </SettingsCard>
 
-    <section class="panel">
-      <h2 class="text-sm font-semibold">{t('settings.archive.title')}</h2>
-      <p class="mt-1 text-xs text-muted-foreground">{t('settings.archive.description')}</p>
-      <ul class="mt-3 space-y-2">
+    <SettingsCard title={t('settings.archive.title')} description={t('settings.archive.description')}>
+      <ul class="divide-y divide-border border-t border-border">
         {#each scopedMailboxes as m (m.id)}
           {@const archive = m.archive}
           {@const partial = Boolean(archive && !archive.enumerationDone)}
           {@const scanning = archive?.status === 'enumerating' && !archive.enumerationDone}
-          <li class="rounded-md border border-border bg-muted/20 px-3 py-2 text-xs">
+          <li class="py-2 text-xs">
             <div class="flex flex-wrap items-center gap-2">
               <span class="min-w-0 flex-1 truncate font-medium">{m.name || m.email}</span>
               {#if archive}
@@ -428,7 +413,7 @@
           </li>
         {/each}
       </ul>
-    </section>
+    </SettingsCard>
   {/if}
 </div>
 

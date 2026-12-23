@@ -38,9 +38,9 @@
     <BackgroundSection {response} {mailboxId} {mailboxes} {onSaved} bind:dirty={backgroundDirty} />
   </div>
 
-  <section id="limits">
-    <h2 class="mb-2 text-sm font-semibold">{t('settings.runtime.limitsTitle')}</h2>
+  <div id="limits">
     <RegistryFields
+      title={t('settings.runtime.limitsTitle')}
       keys={['limits.maxConcurrentRequests', 'limits.maxPerHost', 'limits.requestTimeoutSeconds', 'limits.uploadBudgetMB', 'limits.retryBudget', 'limits.historyRetentionDays']}
       {response}
       {mailboxId}
@@ -48,5 +48,5 @@
       bind:dirty={limitsDirty}
       {onSaved}
     />
-  </section>
+  </div>
 </div>

@@ -9,6 +9,7 @@
   import Checkbox from '$lib/components/ui/Checkbox.svelte';
   import Badge from '$lib/components/ui/Badge.svelte';
   import Banner from '$lib/components/ui/Banner.svelte';
+  import SettingsCard from '$lib/components/settings/SettingsCard.svelte';
   import Skeleton from '$lib/components/ui/Skeleton.svelte';
   import AlertDialog from '$lib/components/ui/AlertDialog.svelte';
   import Dialog from '$lib/components/ui/Dialog.svelte';
@@ -146,14 +147,9 @@
 </script>
 
 <div class="flex flex-col gap-4">
-  <section class="panel">
-    <div class="flex flex-wrap items-start justify-between gap-2">
-      <h2 class="flex items-center gap-1.5 text-sm font-semibold">
-        <Plug class="size-4" aria-hidden="true" /> {t('settings.mcp.endpointTitle')}
-        <HintTip text={t('settings.mcp.endpointIntro')} ariaLabel={t('common.helpLabel', { label: t('settings.mcp.endpointTitle') })} />
-      </h2>
-    </div>
-    <p class="mt-2 text-xs text-muted-foreground">{t('settings.mcp.endpointIntro')}</p>
+  <SettingsCard title={t('settings.mcp.endpointTitle')} help={t('settings.mcp.endpointIntro')}>
+    {#snippet icon()}<Plug class="size-4" aria-hidden="true" />{/snippet}
+    <p class="text-xs text-muted-foreground">{t('settings.mcp.endpointIntro')}</p>
     <div class="mt-3 flex flex-wrap items-center gap-2 rounded-md border border-border bg-muted/20 px-3 py-2">
       <code class="min-w-0 flex-1 break-all font-mono text-xs">{endpoint || '/mcp'}</code>
       <Button variant="outline" size="sm" disabled={!endpoint} onclick={() => copyValue(endpoint)}>
@@ -161,24 +157,19 @@
       </Button>
     </div>
     <p class="mt-2 text-xs text-muted-foreground">{t('settings.mcp.reachableHint')}</p>
-  </section>
+  </SettingsCard>
 
-  <section class="panel">
-    <div class="flex flex-wrap items-start justify-between gap-2">
-      <h2 class="flex items-center gap-1.5 text-sm font-semibold">
-        <KeyRound class="size-4" aria-hidden="true" /> {t('settings.mcp.tokensTitle')}
-        <HintTip text={t('settings.mcp.tokensIntro')} ariaLabel={t('common.helpLabel', { label: t('settings.mcp.tokensTitle') })} />
-      </h2>
-      <div class="flex flex-wrap items-center gap-1.5">
-        <Button variant="ghost" size="sm" loading={loading} onclick={loadTokens}>
-          <RefreshCw class="size-3.5" aria-hidden="true" /> {t('common.refresh')}
-        </Button>
-        <Button variant="primary" size="sm" onclick={() => { createOpen = true; }}>
-          <Plus class="size-3.5" aria-hidden="true" /> {t('settings.mcp.createButton')}
-        </Button>
-      </div>
-    </div>
-    <p class="mt-2 text-xs text-muted-foreground">{t('settings.mcp.tokensIntro')}</p>
+  <SettingsCard title={t('settings.mcp.tokensTitle')} help={t('settings.mcp.tokensIntro')}>
+    {#snippet icon()}<KeyRound class="size-4" aria-hidden="true" />{/snippet}
+    {#snippet actions()}
+      <Button variant="ghost" size="sm" loading={loading} onclick={loadTokens}>
+        <RefreshCw class="size-3.5" aria-hidden="true" /> {t('common.refresh')}
+      </Button>
+      <Button variant="primary" size="sm" onclick={() => { createOpen = true; }}>
+        <Plus class="size-3.5" aria-hidden="true" /> {t('settings.mcp.createButton')}
+      </Button>
+    {/snippet}
+    <p class="text-xs text-muted-foreground">{t('settings.mcp.tokensIntro')}</p>
 
     {#if createdToken}
       <div class="mt-3 rounded-lg border border-warning-border bg-warning-bg p-3">
@@ -215,9 +206,9 @@
     {:else if tokens.length === 0}
       <p class="mt-4 text-xs text-muted-foreground">{t('settings.mcp.noTokens')}</p>
     {:else}
-      <ul class="mt-4 flex flex-col gap-2">
+      <ul class="mt-4 divide-y divide-border border-t border-border">
         {#each tokens as token (token.id)}
-          <li class="flex flex-wrap items-start gap-3 rounded-lg border border-border bg-muted/10 p-3">
+          <li class="flex flex-wrap items-start gap-3 py-3">
             <div class="min-w-0 flex-1">
               <div class="flex flex-wrap items-center gap-1.5">
                 <span class="text-xs font-medium">{token.name}</span>
@@ -242,7 +233,7 @@
         {/each}
       </ul>
     {/if}
-  </section>
+  </SettingsCard>
 </div>
 
 <Dialog bind:open={createOpen} title={t('settings.mcp.createTitle')} description={t('settings.mcp.defaultHint')} size="md" closeOnOutsideClick={false}>

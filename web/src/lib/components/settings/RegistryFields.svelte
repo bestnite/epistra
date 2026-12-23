@@ -16,6 +16,7 @@
   import AlertDialog from '$lib/components/ui/AlertDialog.svelte';
   import HintTip from '$lib/components/ui/HintTip.svelte';
   import Banner from '$lib/components/ui/Banner.svelte';
+  import SettingsCard from '$lib/components/settings/SettingsCard.svelte';
   import { browserTimeZone, timeZoneNames } from '$lib/time-zones';
   import { Save, ChevronDown, ChevronRight, TriangleAlert } from '@lucide/svelte';
 
@@ -25,7 +26,9 @@
     mailboxId = '',
     dirty = $bindable(false),
     onSaved,
-    mailboxes = []
+    mailboxes = [],
+    title = '',
+    help = ''
   }: {
     keys: string[];
     response: SettingsResponse;
@@ -33,6 +36,8 @@
     dirty?: boolean;
     onSaved: (resp: SettingsResponse) => void | Promise<void>;
     mailboxes?: { id: string; name: string; email: string }[];
+    title?: string;
+    help?: string;
   } = $props();
 
   let edits = $state<Record<string, unknown>>({});
@@ -295,7 +300,7 @@
     </Banner>
   {/if}
 
-  <div class="settings-card">
+  <SettingsCard {title} {help} bodyClass="p-0">
     {#each visibleDefs as def (def.key)}
       {@const item = itemFor(def.key)}
       {@const ro = readOnlyDefinition(def)}
@@ -388,30 +393,32 @@
         </div>
       </div>
     {/each}
-  </div>
 
-  {#if hasAdvanced}
-    <Button variant="ghost" size="sm" className="self-start" aria-expanded={showAdvanced} onclick={() => { showAdvanced = !showAdvanced; }}>
-      {#if showAdvanced}<ChevronDown class="size-4" aria-hidden="true" />{:else}<ChevronRight class="size-4" aria-hidden="true" />{/if}
-      {showAdvanced ? t('common.hideAdvanced') : t('common.showAdvanced')}
-    </Button>
-  {/if}
+    {#if hasAdvanced}
+      <div class="border-t border-border px-5 py-3">
+        <Button variant="ghost" size="sm" aria-expanded={showAdvanced} onclick={() => { showAdvanced = !showAdvanced; }}>
+          {#if showAdvanced}<ChevronDown class="size-4" aria-hidden="true" />{:else}<ChevronRight class="size-4" aria-hidden="true" />{/if}
+          {showAdvanced ? t('common.hideAdvanced') : t('common.showAdvanced')}
+        </Button>
+      </div>
+    {/if}
 
-  <div class="settings-actions">
-    {#if pendingCount > 0}
-      <span class="unsaved-note">{t('settings.unsavedNotice', { count: pendingCount })}</span>
-    {/if}
-    {#if anyOverrides}
-      <Button variant="ghost" size="sm" onclick={() => { resetAllOpen = true; }}>{resetAllLabel}</Button>
-    {/if}
-    {#if pendingCount > 0}
-      <Button variant="ghost" size="sm" disabled={saving} onclick={() => { edits = {}; clientErrors = {}; serverFieldErrors = {}; saveError = ''; }}>{t('settings.discardChanges')}</Button>
-    {/if}
-    <Button variant="primary" loading={saving} disabled={pendingCount === 0} onclick={save}>
-      {#if !saving}<Save class="size-4" aria-hidden="true" />{/if}
-      {saving ? t('settings.savingSection') : t('settings.saveSection')}
-    </Button>
-  </div>
+    {#snippet footer()}
+      {#if pendingCount > 0}
+        <span class="unsaved-note">{t('settings.unsavedNotice', { count: pendingCount })}</span>
+      {/if}
+      {#if anyOverrides}
+        <Button variant="ghost" size="sm" onclick={() => { resetAllOpen = true; }}>{resetAllLabel}</Button>
+      {/if}
+      {#if pendingCount > 0}
+        <Button variant="ghost" size="sm" disabled={saving} onclick={() => { edits = {}; clientErrors = {}; serverFieldErrors = {}; saveError = ''; }}>{t('settings.discardChanges')}</Button>
+      {/if}
+      <Button variant="primary" loading={saving} disabled={pendingCount === 0} onclick={save}>
+        {#if !saving}<Save class="size-4" aria-hidden="true" />{/if}
+        {saving ? t('settings.savingSection') : t('settings.saveSection')}
+      </Button>
+    {/snippet}
+  </SettingsCard>
 </div>
 
 <AlertDialog

@@ -14,6 +14,7 @@
   import Skeleton from '$lib/components/ui/Skeleton.svelte';
   import HintTip from '$lib/components/ui/HintTip.svelte';
   import Banner from '$lib/components/ui/Banner.svelte';
+  import SettingsCard from '$lib/components/settings/SettingsCard.svelte';
   import SyncProgress from '$lib/components/SyncProgress.svelte';
   import {
     RefreshCw, Play, Pause,
@@ -197,40 +198,35 @@
   {/if}
 
   <!-- Status summary -->
-  <section class="panel">
-    <div class="flex flex-wrap items-start justify-between gap-2">
-      <div>
-        <h2 class="flex items-center gap-1.5 text-sm font-semibold"><Server class="size-4" aria-hidden="true" /> {t('settings.maintenance.statusTitle')}</h2>
-        {#if lastRefresh}<p class="mt-0.5 text-xs text-muted-foreground">{t('settings.maintenance.autoRefresh')} {fmt(lastRefresh)}</p>{/if}
-      </div>
-      <div class="flex flex-wrap items-center gap-2">
-        <label class="flex items-center gap-1.5 text-xs text-muted-foreground"><Checkbox checked={autoRefresh} onCheckedChange={(v) => { autoRefresh = v; }} ariaLabel={t('settings.maintenance.autoRefresh')} /><span>{t('settings.maintenance.autoRefresh')}</span></label>
-        <Button variant="ghost" size="sm" loading={loading} onclick={() => manualRefresh()}><RefreshCw class="size-3.5" aria-hidden="true" /> {t('settings.maintenance.refresh')}</Button>
-      </div>
-    </div>
+  <SettingsCard title={t('settings.maintenance.statusTitle')} description={lastRefresh ? `${t('settings.maintenance.autoRefresh')} ${fmt(lastRefresh)}` : ''}>
+    {#snippet icon()}<Server class="size-4" aria-hidden="true" />{/snippet}
+    {#snippet actions()}
+      <label class="flex items-center gap-1.5 text-xs text-muted-foreground"><Checkbox checked={autoRefresh} onCheckedChange={(v) => { autoRefresh = v; }} ariaLabel={t('settings.maintenance.autoRefresh')} /><span>{t('settings.maintenance.autoRefresh')}</span></label>
+      <Button variant="ghost" size="sm" loading={loading} onclick={() => manualRefresh()}><RefreshCw class="size-3.5" aria-hidden="true" /> {t('settings.maintenance.refresh')}</Button>
+    {/snippet}
 
     {#if loading && !status}
-      <div class="mt-3 grid gap-2 sm:grid-cols-3">{#each Array(3) as _, i (i)}<Skeleton className="h-16 w-full" />{/each}</div>
+      <div class="grid gap-2 sm:grid-cols-3">{#each Array(3) as _, i (i)}<Skeleton className="h-16 w-full" />{/each}</div>
     {:else if status}
-      <dl class="mt-3 grid gap-2 text-xs sm:grid-cols-2 lg:grid-cols-4">
-        <div class="rounded-md border border-border bg-muted/25 p-2.5">
+      <dl class="grid gap-x-4 gap-y-3 text-xs sm:grid-cols-2 lg:grid-cols-4">
+        <div>
           <dt class="text-xs text-muted-foreground">{t('settings.maintenance.version')}</dt>
           <dd class="mt-0.5 font-mono text-sm font-semibold">{status.version || '—'}</dd>
         </div>
-        <div class="rounded-md border border-border bg-muted/25 p-2.5">
+        <div>
           <dt class="text-xs text-muted-foreground">{t('settings.maintenance.databaseLabel')}</dt>
           <dd class="mt-0.5 flex flex-wrap items-center gap-1.5 font-semibold">
             <Badge variant={status.database?.healthy ? 'success' : 'destructive'}>{t(status.database?.healthy ? 'settings.maintenance.databaseHealthy' : 'settings.maintenance.databaseUnhealthy', { engine: status.database?.engine || '—' })}</Badge>
           </dd>
           {#if status.database?.message}<dd class="mt-1 break-words text-xs text-muted-foreground">{status.database.message}</dd>{/if}
         </div>
-        <div class="rounded-md border border-border bg-muted/25 p-2.5">
+        <div>
           <dt class="text-xs text-muted-foreground">{t('settings.maintenance.workers')}</dt>
           <dd class="mt-0.5 flex items-center gap-1.5 font-semibold">
             <Badge variant={workersPaused ? 'warning' : 'success'}>{workersPaused ? t('settings.maintenance.workersPaused') : t('settings.maintenance.workersRunning')}</Badge>
           </dd>
         </div>
-        <div class="rounded-md border border-border bg-muted/25 p-2.5">
+        <div>
           <dt class="text-xs text-muted-foreground">{t('settings.maintenance.setupComplete')}</dt>
           <dd class="mt-0.5 flex items-center gap-1.5 font-semibold">
             <Badge variant={status.setupComplete ? 'success' : 'warning'}>{status.setupComplete ? t('common.yes') : t('common.no')}</Badge>
@@ -238,31 +234,26 @@
           </dd>
         </div>
       </dl>
-      <div class="mt-3 flex flex-wrap items-center gap-2 border-t border-border pt-3">
-        {#if workersPaused}<p class="mr-auto text-xs text-warning-fg">{t('sidebar.workersPausedNote')}</p>{/if}
-        {#if workersPaused}
-          <Button variant="primary" size="sm" loading={workersBusy} onclick={resumeWorkers}><Play class="size-3.5" aria-hidden="true" /> {t('settings.maintenance.resumeWorkers')}</Button>
-        {:else}
-          <Button variant="outline" size="sm" disabled={workersBusy} onclick={() => { pauseOpen = true; }}><Pause class="size-3.5" aria-hidden="true" /> {t('settings.maintenance.pauseWorkers')}</Button>
-        {/if}
-      </div>
     {/if}
-  </section>
+    {#snippet footer()}
+      {#if workersPaused}<p class="foot-note text-warning-fg">{t('sidebar.workersPausedNote')}</p>{/if}
+      {#if workersPaused}
+        <Button variant="primary" size="sm" loading={workersBusy} onclick={resumeWorkers}><Play class="size-3.5" aria-hidden="true" /> {t('settings.maintenance.resumeWorkers')}</Button>
+      {:else}
+        <Button variant="outline" size="sm" disabled={workersBusy} onclick={() => { pauseOpen = true; }}><Pause class="size-3.5" aria-hidden="true" /> {t('settings.maintenance.pauseWorkers')}</Button>
+      {/if}
+    {/snippet}
+  </SettingsCard>
 
   <!-- Sync table -->
-  <section class="panel">
-    <div class="flex flex-wrap items-start justify-between gap-2">
-      <h2 class="flex items-center gap-1.5 text-sm font-semibold">
-        <ListChecks class="size-4" aria-hidden="true" /> {t('settings.maintenance.syncTitle')}
-        <HintTip text={t('sidebar.recentListNote')} ariaLabel={t('common.helpLabel', { label: t('settings.maintenance.syncTitle') })} />
-      </h2>
-    </div>
+  <SettingsCard title={t('settings.maintenance.syncTitle')} help={t('sidebar.recentListNote')}>
+    {#snippet icon()}<ListChecks class="size-4" aria-hidden="true" />{/snippet}
     {#if !status || mailboxList().length === 0}
-      <p class="mt-3 rounded-md border border-dashed border-border p-4 text-center text-xs text-muted-foreground">{t('settings.maintenance.noMailboxes')}</p>
+      <p class="rounded-md border border-dashed border-border p-4 text-center text-xs text-muted-foreground">{t('settings.maintenance.noMailboxes')}</p>
     {:else}
-      <div class="mt-3 overflow-x-auto rounded-lg border border-border">
+      <div class="overflow-x-auto">
         <table class="w-full min-w-[44rem] border-collapse text-left text-xs">
-          <thead class="bg-muted/35 text-xs uppercase tracking-wide text-muted-foreground">
+          <thead class="border-b border-border text-xs uppercase tracking-wide text-muted-foreground">
             <tr>
               <th class="px-2.5 py-2 font-semibold">{t('settings.maintenance.mailbox')}</th>
               <th class="px-2.5 py-2 font-semibold">{t('settings.maintenance.state')}</th>
@@ -290,30 +281,27 @@
         </table>
       </div>
     {/if}
-  </section>
+  </SettingsCard>
 
   <!-- Failed jobs -->
-  <section class="panel">
-    <div class="flex flex-wrap items-start justify-between gap-2">
-      <h2 class="flex items-center gap-1.5 text-sm font-semibold">
-        <BellRing class="size-4" aria-hidden="true" /> {t('settings.maintenance.failedJobsTitle')}
-        <HintTip text={`${t('settings.maintenance.jobsTitle')} · ${t('settings.maintenance.replayNote')}`} ariaLabel={t('common.helpLabel', { label: t('settings.maintenance.failedJobsTitle') })} />
-      </h2>
+  <SettingsCard title={t('settings.maintenance.failedJobsTitle')} help={`${t('settings.maintenance.jobsTitle')} · ${t('settings.maintenance.replayNote')}`}>
+    {#snippet icon()}<BellRing class="size-4" aria-hidden="true" />{/snippet}
+    {#snippet actions()}
       <Button variant="ghost" size="sm" loading={jobsLoading} onclick={() => loadJobs()}><RefreshCw class="size-3.5" aria-hidden="true" /> {t('common.refresh')}</Button>
-    </div>
+    {/snippet}
     {#if jobsError}
-      <Banner variant="destructive" className="mt-3">
+      <Banner variant="destructive">
         {#snippet actions()}<Button variant="outline" size="sm" onclick={() => loadJobs()}>{t('common.retry')}</Button>{/snippet}
         <span class="flex-1">{jobsError}</span>
       </Banner>
     {:else if jobsLoading && jobs.length === 0}
-      <div class="mt-3 flex items-center gap-2 text-xs text-muted-foreground"><LoaderCircle class="size-3.5 animate-spin" aria-hidden="true" /> {t('common.loading')}</div>
+      <div class="flex items-center gap-2 text-xs text-muted-foreground"><LoaderCircle class="size-3.5 animate-spin" aria-hidden="true" /> {t('common.loading')}</div>
     {:else if failedJobs.length === 0}
-      <div class="mt-3 flex items-center gap-2 rounded-lg border border-dashed border-border p-4 text-xs text-muted-foreground"><CheckCircle2 class="size-4 text-success-fg" aria-hidden="true" /> {t('settings.maintenance.noFailedJobs')}</div>
+      <div class="flex items-center gap-2 rounded-lg border border-dashed border-border p-4 text-xs text-muted-foreground"><CheckCircle2 class="size-4 text-success-fg" aria-hidden="true" /> {t('settings.maintenance.noFailedJobs')}</div>
     {:else}
-      <ul class="mt-3 flex flex-col gap-2">
+      <ul class="divide-y divide-border border-t border-border">
         {#each failedJobs as j (j.id)}
-          <li class="rounded-lg border border-border bg-muted/15 p-3 text-xs">
+          <li class="py-3 text-xs">
             <div class="flex flex-wrap items-start gap-2">
               <div class="min-w-0 flex-1">
                 <div class="flex flex-wrap items-center gap-1.5">
@@ -327,7 +315,7 @@
                   {#if j.createdAt}<span>{t('settings.maintenance.lastAttempt')}: {fmt(j.createdAt)}</span>{/if}
                   {#if j.lastHttpStatus}<span>HTTP {j.lastHttpStatus}</span>{/if}
                 </p>
-                {#if j.lastError}<p class="mt-1 break-words rounded border border-destructive/30 bg-destructive/5 px-2 py-1 text-xs text-destructive">{t('settings.maintenance.jobError', { error: j.lastError })}</p>{/if}
+                {#if j.lastError}<p class="mt-1 break-words text-xs text-destructive">{t('settings.maintenance.jobError', { error: j.lastError })}</p>{/if}
               </div>
               <Button variant="outline" size="sm" loading={replayingId === j.id} disabled={Boolean(replayingId)} onclick={() => { replayTarget = j; replayOpen = true; }}>
                 <Play class="size-3.5" aria-hidden="true" /> {replayingId === j.id ? t('settings.maintenance.replaying') : t('settings.maintenance.replayJob')}
@@ -337,7 +325,7 @@
         {/each}
       </ul>
     {/if}
-  </section>
+  </SettingsCard>
 </div>
 
 <AlertDialog

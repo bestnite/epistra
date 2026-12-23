@@ -12,6 +12,7 @@
   import Skeleton from '$lib/components/ui/Skeleton.svelte';
   import HintTip from '$lib/components/ui/HintTip.svelte';
   import Banner from '$lib/components/ui/Banner.svelte';
+  import SettingsCard from '$lib/components/settings/SettingsCard.svelte';
   import { Save, RefreshCw, CircleAlert, FolderTree } from '@lucide/svelte';
 
   const MAPPABLE_ROLES = ['inbox', 'sent', 'drafts', 'trash', 'junk', 'archive'] as const;
@@ -236,64 +237,53 @@
 </script>
 
 {#if !mailboxId}
-  <section class="panel">
-    <h2 class="flex items-center gap-1.5 text-sm font-semibold">
-      <FolderTree class="size-4" aria-hidden="true" /> {t('settings.identity.profileTitle')}
-    </h2>
-    <p class="mt-2 text-xs text-muted-foreground">
+  <SettingsCard title={t('settings.identity.profileTitle')}>
+    <p class="text-xs text-muted-foreground">
       {mailboxes.length ? t('settings.identity.profileSelectHint') : t('settings.identity.noMailboxes')}
     </p>
-  </section>
+  </SettingsCard>
 {:else if !mailbox}
-  <section class="panel">
-    <h2 class="flex items-center gap-1.5 text-sm font-semibold">
-      <FolderTree class="size-4" aria-hidden="true" /> {t('settings.identity.profileTitle')}
-    </h2>
-    <Banner variant="warning" className="mt-3">
+  <SettingsCard title={t('settings.identity.profileTitle')}>
+    <Banner variant="warning">
       {#snippet icon()}<CircleAlert class="size-4" aria-hidden="true" />{/snippet}
       <span>{t('settings.identity.noMailboxes')}</span>
     </Banner>
-  </section>
+  </SettingsCard>
 {:else}
-  <div class="flex flex-col gap-4">
-    <section class="panel" id="identity-profile">
-      <div class="flex flex-wrap items-start justify-between gap-2">
-        <h2 class="text-sm font-semibold">{t('settings.identity.title')}</h2>
-        <div class="flex flex-wrap items-center gap-1.5">
-          <Badge variant="outline">{providerName(mailbox.provider)}</Badge>
+  <SettingsCard id="identity-profile" title={t('settings.identity.title')}>
+    {#snippet actions()}
+      <Badge variant="outline">{providerName(mailbox.provider)}</Badge>
+    {/snippet}
+    {#if saveError}<Banner variant="destructive">{saveError}</Banner>{/if}
+    <div class="grid gap-3 sm:grid-cols-2">
+      <div class="flex flex-col gap-1">
+        <div class="flex items-center gap-1.5">
+          <label class="label-text" for="identity-name">{t('settings.identity.name')}</label>
+          <HintTip text={t('settings.identity.mailboxNameHint')} ariaLabel={t('common.helpLabel', { label: t('settings.identity.name') })} />
         </div>
+        <Input id="identity-name" bind:value={name} invalid={Boolean(fieldErrors.name)} aria-label={t('settings.identity.name')} />
+        {#if fieldErrors.name}<p class="field-error">{fieldErrors.name}</p>{/if}
       </div>
-      {#if saveError}<Banner variant="destructive" className="mt-3">{saveError}</Banner>{/if}
-      <div class="mt-3 grid gap-3 sm:grid-cols-2">
-        <div class="flex flex-col gap-1">
-          <div class="flex items-center gap-1.5">
-            <label class="label-text" for="identity-name">{t('settings.identity.name')}</label>
-            <HintTip text={t('settings.identity.mailboxNameHint')} ariaLabel={t('common.helpLabel', { label: t('settings.identity.name') })} />
-          </div>
-          <Input id="identity-name" bind:value={name} invalid={Boolean(fieldErrors.name)} aria-label={t('settings.identity.name')} />
-          {#if fieldErrors.name}<p class="field-error">{fieldErrors.name}</p>{/if}
+      <label class="flex flex-col gap-1">
+        <span class="label-text">{t('settings.identity.email')}</span>
+        <Input value={mailbox.email} disabled aria-label={t('settings.identity.email')} />
+      </label>
+      <div class="flex flex-col gap-1">
+        <div class="flex items-center gap-1.5">
+          <label class="label-text" for="identity-sort-order">{t('settings.identity.sortOrder')}</label>
+          <HintTip text={t('settings.identity.sortHint')} ariaLabel={t('common.helpLabel', { label: t('settings.identity.sortOrder') })} />
         </div>
-        <label class="flex flex-col gap-1">
-          <span class="label-text">{t('settings.identity.email')}</span>
-          <Input value={mailbox.email} disabled aria-label={t('settings.identity.email')} />
-        </label>
-        <div class="flex flex-col gap-1">
-          <div class="flex items-center gap-1.5">
-            <label class="label-text" for="identity-sort-order">{t('settings.identity.sortOrder')}</label>
-            <HintTip text={t('settings.identity.sortHint')} ariaLabel={t('common.helpLabel', { label: t('settings.identity.sortOrder') })} />
-          </div>
-          <Input id="identity-sort-order" type="number" step={1} bind:value={sortOrder} invalid={Boolean(fieldErrors.sortOrder)} aria-label={t('settings.identity.sortOrder')} />
-          {#if fieldErrors.sortOrder}<p class="field-error">{fieldErrors.sortOrder}</p>{/if}
-        </div>
+        <Input id="identity-sort-order" type="number" step={1} bind:value={sortOrder} invalid={Boolean(fieldErrors.sortOrder)} aria-label={t('settings.identity.sortOrder')} />
+        {#if fieldErrors.sortOrder}<p class="field-error">{fieldErrors.sortOrder}</p>{/if}
       </div>
-    </section>
+    </div>
 
-    <section class="panel outline-none" id="identity-folders" tabindex="-1">
+    <div id="identity-folders" class="mt-6 border-t border-border pt-5 outline-none" tabindex="-1">
       <div class="flex flex-wrap items-start justify-between gap-2">
-        <h2 class="flex items-center gap-1.5 text-sm font-semibold">
+        <h3 class="flex items-center gap-1.5 text-sm font-semibold">
           {t('settings.identity.folderMapping')}
           <HintTip text={t('settings.connections.folderMappingHint')} ariaLabel={t('common.helpLabel', { label: t('settings.identity.folderMapping') })} />
-        </h2>
+        </h3>
         <div class="flex flex-wrap items-center gap-1.5">
           <Badge variant="outline">{t('settings.identity.folderMappedCount', { count: mappingCount(folderMapping) })}</Badge>
           <Button variant="outline" size="sm" loading={foldersLoading} onclick={() => loadFolders(mailbox, true)}>
@@ -309,17 +299,17 @@
       {#if foldersLoading && folders.length === 0}
         <div class="mt-3 flex flex-col gap-2"><Skeleton className="h-9 w-full" /><Skeleton className="h-9 w-full" /><Skeleton className="h-9 w-full" /></div>
       {:else if folders.length === 0}
-        <div class="mt-3 rounded-md border border-dashed border-border p-4 text-center text-xs text-muted-foreground">{t('settings.identity.folderEmpty')}</div>
+        <p class="mt-3 rounded-md border border-dashed border-border p-4 text-center text-xs text-muted-foreground">{t('settings.identity.folderEmpty')}</p>
       {:else}
-        <div class="mt-3 overflow-hidden rounded-lg border border-border">
-          <div class="grid grid-cols-[1fr_1fr] gap-2 border-b border-border bg-muted/35 px-3 py-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+        <div class="mt-3">
+          <div class="grid grid-cols-[1fr_1fr] gap-2 border-b border-border px-1 pb-1.5 text-xs font-semibold text-muted-foreground">
             <span>{t('settings.identity.folderRole')}</span>
             <span>{t('settings.identity.folderTarget')}</span>
           </div>
           {#each MAPPABLE_ROLES as role (role)}
             {@const current = folderMapping[role] || ''}
             {@const valid = folders.some((f) => (f.providerId || f.id) === current)}
-            <div class="grid grid-cols-[1fr_1fr] items-center gap-2 border-b border-border px-3 py-2 last:border-b-0">
+            <div class="grid grid-cols-[1fr_1fr] items-center gap-2 border-b border-border px-1 py-2 last:border-b-0">
               <div>
                 <p class="text-xs font-medium">{folderRoleLabel(role)}</p>
                 <p class="text-xs text-muted-foreground">{current && valid ? t('settings.identity.mappedBadge') : t('settings.identity.folderUnmapped')}</p>
@@ -338,11 +328,11 @@
           {/each}
         </div>
       {/if}
-    </section>
+    </div>
 
     {#if isImap}
-      <section class="panel">
-        <h2 class="text-sm font-semibold">{t('settings.identity.sentTitle')}</h2>
+      <div class="mt-6 border-t border-border pt-5">
+        <h3 class="text-sm font-semibold">{t('settings.identity.sentTitle')}</h3>
         <div class="mt-3 grid gap-3 sm:grid-cols-2">
           <div class="flex flex-col gap-1">
             <div class="flex items-center gap-1.5">
@@ -370,10 +360,10 @@
             />
           </label>
         </div>
-      </section>
+      </div>
     {/if}
 
-    <div class="flex flex-wrap items-center justify-end gap-2">
+    {#snippet footer()}
       {#if snapshot !== baseline}
         <Button variant="ghost" size="sm" disabled={saving} onclick={resetChanges}>{t('settings.discardChanges')}</Button>
       {/if}
@@ -381,6 +371,6 @@
         {#if !saving}<Save class="size-4" aria-hidden="true" />{/if}
         {saving ? t('settings.savingSection') : t('settings.identity.save')}
       </Button>
-    </div>
-  </div>
+    {/snippet}
+  </SettingsCard>
 {/if}

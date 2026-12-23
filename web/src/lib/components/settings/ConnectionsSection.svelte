@@ -28,6 +28,7 @@
   import Tooltip from '$lib/components/ui/Tooltip.svelte';
   import HintTip from '$lib/components/ui/HintTip.svelte';
   import Banner from '$lib/components/ui/Banner.svelte';
+  import SettingsCard from '$lib/components/settings/SettingsCard.svelte';
   import {
     Mail, Link2, Copy, Check, RefreshCw, Plus, Settings2, Play, CircleAlert, CheckCircle2,
     LoaderCircle, Pause, RotateCw, Trash2, ShieldAlert, Info, TriangleAlert, KeyRound,
@@ -58,6 +59,7 @@
   let clearingProvider = $state<'gmail' | 'graph' | ''>('');
   let clearProviderOpen = $state(false);
   let expandedProvider = $state<'gmail' | 'graph' | ''>('');
+  let providerDialogOpen = $state(false);
 
   // Per-mailbox action state
   let actionBusy = $state<Record<string, string>>({});
@@ -371,8 +373,14 @@
     clearProviderOpen = true;
   }
 
-  function toggleProviderEdit(provider: 'gmail' | 'graph') {
-    expandedProvider = expandedProvider === provider ? '' : provider;
+  function openProviderEdit(provider: 'gmail' | 'graph') {
+    expandedProvider = provider;
+    providerDialogOpen = true;
+  }
+
+  function closeProviderEdit() {
+    providerDialogOpen = false;
+    expandedProvider = '';
   }
 
   async function clearProvider() {
@@ -845,86 +853,44 @@
     <div class="flex flex-col gap-3"><Skeleton className="h-36 w-full" /><Skeleton className="h-36 w-full" /><Skeleton className="h-28 w-full" /></div>
   {:else}
     <!-- OAuth providers -->
-    <section class="settings-card">
-      <div class="card-head">
-        <h2 class="card-title flex items-center gap-1.5"><KeyRound class="size-4" aria-hidden="true" /> {t('settings.connections.oauthTitle')}</h2>
-      </div>
-      <div class="p-4">
-      <ul class="flex flex-col gap-2">
+    <SettingsCard title={t('settings.connections.oauthTitle')} bodyClass="p-0">
+      {#snippet icon()}<KeyRound class="size-4" aria-hidden="true" />{/snippet}
+      <ul class="divide-y divide-border">
         {#each providerMeta as p (p.id)}
-          {@const ed = providerEdits[p.id]}
-          {@const callback = p.info?.callbackUrl || ''}
-          {@const editing = expandedProvider === p.id}
-          <li class="rounded-[var(--radius-sm)] border border-border bg-background p-3">
-            <div class="flex flex-wrap items-center justify-between gap-2">
-              <div class="flex flex-wrap items-center gap-2">
-                <h3 class="text-sm font-semibold">{p.name}</h3>
-                {#if p.configured}<Badge variant="success">{t('settings.connections.connected')}</Badge>{:else}<Badge variant="outline">{t('settings.connections.providerNotConfigured')}</Badge>{/if}
-              </div>
-              <IconButton label={t('common.edit')} size="sm" active={editing} aria-expanded={editing} onclick={() => toggleProviderEdit(p.id)}>
-                <Pencil class="size-3.5" aria-hidden="true" />
-              </IconButton>
+          <li class="flex flex-wrap items-center justify-between gap-2 px-5 py-3">
+            <div class="flex flex-wrap items-center gap-2">
+              <h3 class="text-sm font-semibold">{p.name}</h3>
+              {#if p.configured}<Badge variant="success">{t('settings.connections.connected')}</Badge>{:else}<Badge variant="outline">{t('settings.connections.providerNotConfigured')}</Badge>{/if}
             </div>
-            {#if editing}
-              <div class="mt-3 flex min-w-0 flex-col gap-2.5 border-t border-border pt-3">
-                <div class="min-w-0">
-                  <span class="label-text">{t('settings.connections.callbackUrl')}</span>
-                  <div class="mt-1 flex items-center gap-1.5">
-                    <code class="min-w-0 flex-1 break-all rounded-md border border-border bg-muted/25 px-2 py-1.5 font-mono text-xs">{callback || '—'}</code>
-                    <IconButton label={t('settings.connections.copyCallback')} size="sm" disabled={!callback} onclick={() => copyCallback(p.id)}>
-                      {#if copiedCallback === p.id}<Check class="size-3.5 text-success-fg" aria-hidden="true" />{:else}<Copy class="size-3.5" aria-hidden="true" />{/if}
-                    </IconButton>
-                  </div>
-                </div>
-                <div class="grid gap-2 sm:grid-cols-2">
-                  <label class="flex flex-col gap-1">
-                    <span class="label-text">{t('settings.connections.clientId')}</span>
-                    <Input value={ed.clientId} autocomplete="off" aria-label={t('settings.connections.clientId')} oninput={(e) => { ed.clientId = e.currentTarget.value; }} />
-                  </label>
-                  <label class="flex flex-col gap-1">
-                    <span class="label-text">{t('settings.connections.clientSecret')}</span>
-                    <Input type="password" autocomplete="new-password" value={ed.secret} placeholder={p.info?.hasSecret ? t('settings.connections.secretKeep') : undefined} aria-label={t('settings.connections.clientSecret')} oninput={(e) => { ed.secret = e.currentTarget.value; }} />
-                  </label>
-                </div>
-                {#if ed.error}<p class="field-error" role="alert">{ed.error}</p>{/if}
-                <div class="flex flex-wrap items-center justify-end gap-1.5">
-                  {#if p.configured}
-                    <Button variant="ghost" size="sm" className="mr-auto" onclick={() => askClearProvider(p.id)}>{t('settings.connections.clearProvider')}</Button>
-                  {/if}
-                  <Button variant="outline" size="sm" loading={ed.saving} onclick={() => saveProvider(p.id)}>{t('settings.connections.saveProvider')}</Button>
-                  <Button variant="primary" size="sm" disabled={!p.configured} onclick={() => authorize(p.id)}><Link2 class="size-3.5" aria-hidden="true" /> {p.id === 'gmail' ? t('settings.connections.connectGmail') : t('settings.connections.connectGraph')}</Button>
-                </div>
-              </div>
-            {/if}
+            <div class="flex flex-wrap items-center gap-1.5">
+              <Button variant="outline" size="sm" disabled={!p.configured} onclick={() => authorize(p.id)}><Link2 class="size-3.5" aria-hidden="true" /> {p.id === 'gmail' ? t('settings.connections.connectGmail') : t('settings.connections.connectGraph')}</Button>
+              <Button variant="ghost" size="sm" onclick={() => openProviderEdit(p.id)}><Pencil class="size-3.5" aria-hidden="true" /> {t('common.edit')}</Button>
+            </div>
           </li>
         {/each}
       </ul>
-      </div>
-    </section>
+    </SettingsCard>
 
     <!-- Mailboxes -->
-    <section class="settings-card">
-      <div class="card-head">
-        <h2 class="card-title flex items-center gap-1.5"><Mail class="size-4" aria-hidden="true" /> {t('settings.connections.mailboxesTitle')}</h2>
-        <div class="flex flex-wrap items-center gap-1.5">
-          <IconButton label={t('common.refresh')} size="sm" disabled={loading} onclick={loadAll}>
-            <RefreshCw class={loading ? 'size-3.5 animate-spin' : 'size-3.5'} aria-hidden="true" />
-          </IconButton>
-          <Button variant="primary" size="sm" onclick={openAdd}><Plus class="size-3.5" aria-hidden="true" /> {t('settings.connections.addImap')}</Button>
-        </div>
-      </div>
-      <div class="p-4">
+    <SettingsCard title={t('settings.connections.mailboxesTitle')} bodyClass="p-0">
+      {#snippet icon()}<Mail class="size-4" aria-hidden="true" />{/snippet}
+      {#snippet actions()}
+        <IconButton label={t('common.refresh')} size="sm" disabled={loading} onclick={loadAll}>
+          <RefreshCw class={loading ? 'size-3.5 animate-spin' : 'size-3.5'} aria-hidden="true" />
+        </IconButton>
+        <Button variant="primary" size="sm" onclick={openAdd}><Plus class="size-3.5" aria-hidden="true" /> {t('settings.connections.addImap')}</Button>
+      {/snippet}
       {#if mailboxes.length === 0}
-        <div class="flex flex-col items-center gap-2 rounded-[var(--radius-sm)] border border-dashed border-border py-8 text-center">
+        <div class="flex flex-col items-center gap-2 px-5 py-8 text-center">
           <Mail class="size-6 text-muted-foreground" aria-hidden="true" />
           <p class="text-sm font-medium">{t('settings.connections.noMailboxes')}</p>
           <Button variant="outline" size="sm" onclick={openAdd}><Plus class="size-3.5" aria-hidden="true" /> {t('settings.connections.addImap')}</Button>
         </div>
       {:else}
-        <ul class="flex flex-col gap-2">
+        <ul class="divide-y divide-border">
           {#each mailboxes as m (m.id)}
             {@const busy = actionBusy[m.id] || ''}
-            <li class="rounded-[var(--radius-sm)] border border-border bg-background p-3">
+            <li class="px-5 py-3">
               <div class="flex flex-wrap items-start gap-2">
                 <div class="min-w-0 flex-1">
                   <div class="flex flex-wrap items-center gap-1.5">
@@ -978,10 +944,47 @@
           {/each}
         </ul>
       {/if}
-      </div>
-    </section>
+    </SettingsCard>
   {/if}
 </div>
+
+<!-- OAuth provider config dialog -->
+<Dialog bind:open={providerDialogOpen} title={expandedProvider ? providerName(expandedProvider) : ''} size="lg" closeOnOutsideClick={false} onOpenChange={(open) => { if (!open) closeProviderEdit(); }}>
+  {#if expandedProvider}
+    {@const provider = expandedProvider}
+    {@const p = providerMeta.find((x) => x.id === provider)}
+    {@const ed = providerEdits[provider]}
+    {#if p}
+      <form id="provider-config-form" class="flex flex-col gap-3" onsubmit={(e) => { e.preventDefault(); void saveProvider(provider); }}>
+        <div class="min-w-0">
+          <span class="label-text">{t('settings.connections.callbackUrl')}</span>
+          <div class="mt-1 flex items-center gap-1.5">
+            <code class="min-w-0 flex-1 break-all rounded-md border border-border bg-muted/25 px-2 py-1.5 font-mono text-xs">{p.info?.callbackUrl || '—'}</code>
+            <IconButton label={t('settings.connections.copyCallback')} size="sm" disabled={!p.info?.callbackUrl} onclick={() => copyCallback(p.id)}>
+              {#if copiedCallback === p.id}<Check class="size-3.5 text-success-fg" aria-hidden="true" />{:else}<Copy class="size-3.5" aria-hidden="true" />{/if}
+            </IconButton>
+          </div>
+        </div>
+        <label class="flex flex-col gap-1">
+          <span class="label-text">{t('settings.connections.clientId')}</span>
+          <Input value={ed.clientId} autocomplete="off" aria-label={t('settings.connections.clientId')} oninput={(e) => { ed.clientId = e.currentTarget.value; }} />
+        </label>
+        <label class="flex flex-col gap-1">
+          <span class="label-text">{t('settings.connections.clientSecret')}</span>
+          <Input type="password" autocomplete="new-password" value={ed.secret} placeholder={p.info?.hasSecret ? t('settings.connections.secretKeep') : undefined} aria-label={t('settings.connections.clientSecret')} oninput={(e) => { ed.secret = e.currentTarget.value; }} />
+        </label>
+        {#if ed.error}<p class="field-error" role="alert">{ed.error}</p>{/if}
+      </form>
+    {/if}
+  {/if}
+  {#snippet footer()}
+    {#if expandedProvider && providers?.[expandedProvider]?.configured}
+      <Button variant="ghost" size="sm" className="mr-auto" onclick={() => { askClearProvider(expandedProvider as 'gmail' | 'graph'); closeProviderEdit(); }}>{t('settings.connections.clearProvider')}</Button>
+    {/if}
+    <Button variant="ghost" type="button" onclick={closeProviderEdit}>{t('common.cancel')}</Button>
+    <Button variant="primary" type="submit" form="provider-config-form" loading={expandedProvider ? providerEdits[expandedProvider].saving : false}>{t('settings.connections.saveProvider')}</Button>
+  {/snippet}
+</Dialog>
 
 <!-- Clear provider confirm -->
 <AlertDialog

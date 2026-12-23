@@ -8,6 +8,7 @@
   import Skeleton from '$lib/components/ui/Skeleton.svelte';
   import Banner from '$lib/components/ui/Banner.svelte';
   import { Info, Tag, GitBranch, Clock, ExternalLink } from '@lucide/svelte';
+  import SettingsCard from '$lib/components/settings/SettingsCard.svelte';
 
   const repoUrl = 'https://git.nite07.com/nite/epistra';
   const repoLabel = 'git.nite07.com/nite/epistra';
@@ -45,25 +46,14 @@
     <Skeleton className="h-28 w-full" /><Skeleton className="h-20 w-full" />
   </div>
 {:else if status}
-  <section class="panel">
-    <div class="flex items-start gap-3">
-      <div class="flex size-10 shrink-0 items-center justify-center rounded-lg border border-border bg-muted/40 text-primary">
-        <Info class="size-5" aria-hidden="true" />
-      </div>
-      <div class="min-w-0">
-        <h2 class="text-base font-semibold">{t('common.appName')}</h2>
-        <p class="mt-0.5 text-sm text-muted-foreground">{t('settings.about.tagline')}</p>
-      </div>
-    </div>
-  </section>
-
-  <section class="panel">
-    <dl class="grid gap-2 text-xs sm:grid-cols-2">
-      <div class="rounded-md border border-border bg-muted/25 p-2.5">
+  <SettingsCard title={t('common.appName')} description={t('settings.about.tagline')}>
+    {#snippet icon()}<Info class="size-4" aria-hidden="true" />{/snippet}
+    <dl class="grid gap-x-4 gap-y-3 text-xs sm:grid-cols-2">
+      <div>
         <dt class="flex items-center gap-1.5 text-xs text-muted-foreground"><Tag class="size-3.5" aria-hidden="true" /> {t('settings.about.version')}</dt>
         <dd class="mt-0.5 font-mono text-sm font-semibold">{status.version || '—'}</dd>
       </div>
-      <div class="rounded-md border border-border bg-muted/25 p-2.5">
+      <div>
         <dt class="flex items-center gap-1.5 text-xs text-muted-foreground"><GitBranch class="size-3.5" aria-hidden="true" /> {t('settings.about.repository')}</dt>
         <dd class="mt-0.5">
           <a
@@ -79,11 +69,11 @@
         </dd>
       </div>
       {#if status.startedAt}
-        <div class="rounded-md border border-border bg-muted/25 p-2.5 sm:col-span-2">
+        <div class="sm:col-span-2">
           <dt class="flex items-center gap-1.5 text-xs text-muted-foreground"><Clock class="size-3.5" aria-hidden="true" /> {t('settings.about.startedAt')}</dt>
           <dd class="mt-0.5 text-sm font-semibold">{fmtDate(status.startedAt)}</dd>
         </div>
       {/if}
     </dl>
-  </section>
+  </SettingsCard>
 {/if}

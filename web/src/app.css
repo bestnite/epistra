@@ -490,7 +490,8 @@
     border-top: 1px solid var(--border);
   }
   .settings-card > .destination-item:first-child,
-  .settings-card > ul > .destination-item:first-child { border-top: 0; }
+  .settings-card > ul > .destination-item:first-child,
+  .card-body > ul > .destination-item:first-child { border-top: 0; }
   .dest-icon {
     display: inline-flex;
     align-items: center;
@@ -1377,16 +1378,29 @@
     background: var(--card);
     overflow: hidden;
   }
-  .settings-card + .settings-card { margin-top: 1rem; }
   .card-head {
     display: flex;
-    align-items: center;
+    align-items: flex-start;
     justify-content: space-between;
     gap: 0.75rem;
     padding: 0.8125rem 1.25rem;
     border-bottom: 1px solid var(--border);
   }
   .card-title { margin: 0; font-size: 0.875rem; font-weight: 600; }
+  .card-desc { margin: 0.25rem 0 0; font-size: 0.75rem; line-height: 1.45; color: var(--muted-foreground); max-width: 52ch; }
+  .card-head-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 0.375rem; flex: 0 0 auto; }
+  .card-body { padding: 1rem 1.25rem; }
+  .settings-card-foot {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 0.5rem;
+    padding: 0.75rem 1.25rem;
+    border-top: 1px solid var(--border);
+  }
+  .settings-card-foot .unsaved-note { margin-right: auto; font-size: 0.75rem; color: var(--muted-foreground); }
+  .settings-card-foot .foot-note { margin-right: auto; font-size: 0.75rem; color: var(--muted-foreground); }
   .setting-row {
     display: flex;
     align-items: center;
@@ -1395,7 +1409,7 @@
     padding: 1rem 1.25rem;
     border-top: 1px solid var(--border);
   }
-  .card-head + .setting-row, .settings-card > .setting-row:first-child { border-top: 0; }
+  .card-head + .setting-row, .settings-card > .setting-row:first-child, .card-body > .setting-row:first-child { border-top: 0; }
   .setting-copy { min-width: 0; flex: 1; }
   .setting-copy label, .setting-label { display: block; font-size: 0.875rem; font-weight: 500; color: var(--foreground); }
   .setting-copy p { margin: 3px 0 0; font-size: 0.875rem; line-height: 1.45; color: var(--muted-foreground); max-width: 52ch; }

@@ -5,6 +5,7 @@
   import { app } from '$lib/state.svelte';
   import { router } from '$lib/router.svelte';
   import Button from '$lib/components/ui/Button.svelte';
+  import SettingsCard from '$lib/components/settings/SettingsCard.svelte';
   import Input from '$lib/components/ui/Input.svelte';
   import HintTip from '$lib/components/ui/HintTip.svelte';
   import Banner from '$lib/components/ui/Banner.svelte';
@@ -100,45 +101,33 @@
 
 <div id="identity">
   {#if !mailboxId}
-    <section class="panel">
-      <h2 class="flex items-center gap-1.5 text-sm font-semibold">
-        <AtSign class="size-4" aria-hidden="true" /> {t('settings.compose.senderTitle')}
-        <HintTip text={t('settings.identity.displayNameHint')} ariaLabel={t('common.helpLabel', { label: t('settings.compose.senderTitle') })} />
-      </h2>
-      <p class="mt-2 text-xs text-muted-foreground">
+    <SettingsCard title={t('settings.compose.senderTitle')} help={t('settings.identity.displayNameHint')}>
+      <p class="text-xs text-muted-foreground">
         {mailboxes.length ? t('settings.compose.senderSelect') : t('settings.identity.noMailboxes')}
       </p>
-    </section>
+    </SettingsCard>
   {:else if !mailbox}
-    <section class="panel">
-      <h2 class="flex items-center gap-1.5 text-sm font-semibold">
-        <AtSign class="size-4" aria-hidden="true" /> {t('settings.compose.senderTitle')}
-        <HintTip text={t('settings.identity.displayNameHint')} ariaLabel={t('common.helpLabel', { label: t('settings.compose.senderTitle') })} />
-      </h2>
-      <Banner variant="warning" className="mt-3">
+    <SettingsCard title={t('settings.compose.senderTitle')} help={t('settings.identity.displayNameHint')}>
+      <Banner variant="warning">
         {t('settings.identity.noMailboxes')}
       </Banner>
-    </section>
+    </SettingsCard>
   {:else}
-    <section class="panel">
-      <div class="flex flex-wrap items-start justify-between gap-2">
-        <h2 class="flex items-center gap-1.5 text-sm font-semibold">
-          <AtSign class="size-4" aria-hidden="true" /> {t('settings.compose.senderTitle')}
-          <HintTip text={t('settings.identity.displayNameHint')} ariaLabel={t('common.helpLabel', { label: t('settings.compose.senderTitle') })} />
-        </h2>
+    <SettingsCard title={t('settings.compose.senderTitle')} help={t('settings.identity.displayNameHint')}>
+      {#snippet actions()}
         <span class="text-xs text-muted-foreground">{mailbox.email}</span>
-      </div>
-      {#if saveError}<Banner variant="destructive" className="mt-3">{saveError}</Banner>{/if}
-      <div class="mt-3 flex flex-col gap-3 sm:flex-row sm:items-end">
-        <label class="flex flex-1 flex-col gap-1">
-          <span class="label-text">{t('settings.identity.displayName')}</span>
-          <Input id="sender-display-name" bind:value={displayName} aria-label={t('settings.identity.displayName')} />
-        </label>
+      {/snippet}
+      {#if saveError}<Banner variant="destructive">{saveError}</Banner>{/if}
+      <label class="flex flex-col gap-1">
+        <span class="label-text">{t('settings.identity.displayName')}</span>
+        <Input id="sender-display-name" bind:value={displayName} aria-label={t('settings.identity.displayName')} />
+      </label>
+      {#snippet footer()}
         <Button variant="primary" loading={saving} disabled={displayName === baseline} onclick={save}>
           {#if !saving}<Save class="size-4" aria-hidden="true" />{/if}
           {saving ? t('settings.savingSection') : t('settings.identity.save')}
         </Button>
-      </div>
-    </section>
+      {/snippet}
+    </SettingsCard>
   {/if}
 </div>

@@ -15,6 +15,7 @@
   import AlertDialog from '$lib/components/ui/AlertDialog.svelte';
   import Skeleton from '$lib/components/ui/Skeleton.svelte';
   import HintTip from '$lib/components/ui/HintTip.svelte';
+  import SettingsCard from '$lib/components/settings/SettingsCard.svelte';
   import Banner from '$lib/components/ui/Banner.svelte';
   import {
     ShieldAlert, Plus, Pencil, Trash2, X, LoaderCircle, Filter,
@@ -304,98 +305,25 @@
 <div class="flex flex-col gap-4">
   <Banner variant="warning" role="note">{t('settings.privacy.warningBanner')}</Banner>
 
-  <section>
-    <h2 class="mb-2 text-sm font-semibold">{t('settings.privacy.remoteCardTitle')}</h2>
-    <RegistryFields
-      keys={['privacy.remoteDefault', 'privacy.warnSuspiciousLinks', 'privacy.askBeforeExternalLinks', 'privacy.receiptPolicy']}
-      {response}
-      {mailboxId}
-      {mailboxes}
-      bind:dirty
-      {onSaved}
-    />
-  </section>
+  <RegistryFields
+    title={t('settings.privacy.remoteCardTitle')}
+    keys={['privacy.remoteDefault', 'privacy.warnSuspiciousLinks', 'privacy.askBeforeExternalLinks', 'privacy.receiptPolicy']}
+    {response}
+    {mailboxId}
+    {mailboxes}
+    bind:dirty
+    {onSaved}
+  />
 
-  <section>
-    <div class="mb-2 flex flex-wrap items-center justify-between gap-2">
-      <h2 class="flex items-center gap-1.5 text-sm font-semibold">
-        {t('settings.privacy.exceptionsManagerTitle')}
-        <HintTip
-          text={`${t('settings.privacy.exceptionsIntro')} ${t('settings.privacy.publicSuffixNote')} ${t('settings.privacy.exceptionsOverrideNote')} ${t('settings.privacy.exceptionsOneTimeNote')}`}
-          ariaLabel={t('common.helpLabel', { label: t('settings.privacy.exceptionsManagerTitle') })}
-        />
-      </h2>
+  <SettingsCard
+    title={t('settings.privacy.exceptionsManagerTitle')}
+    help={`${t('settings.privacy.exceptionsIntro')} ${t('settings.privacy.publicSuffixNote')} ${t('settings.privacy.exceptionsOverrideNote')} ${t('settings.privacy.exceptionsOneTimeNote')}`}
+  >
+    {#snippet actions()}
       <Button variant="outline" size="sm" onclick={startCreate}><Plus class="size-3.5" aria-hidden="true" /> {t('settings.privacy.exceptionsAdd')}</Button>
-    </div>
+    {/snippet}
 
-    <!-- Add / edit form -->
-    {#if showForm}
-        <form class="panel mb-3 flex flex-col gap-3 border-primary/40" onsubmit={(e) => { e.preventDefault(); void saveException(); }}>
-          <div class="flex items-center justify-between">
-            <h3 class="text-xs font-semibold">{editing ? t('settings.privacy.exceptionsEdit') : t('settings.privacy.exceptionsAdd')}</h3>
-            <Button variant="ghost" size="sm" type="button" onclick={cancelForm}><X class="size-3.5" aria-hidden="true" /> {t('common.cancel')}</Button>
-          </div>
-          {#if formError}<Banner variant="destructive">{formError}</Banner>{/if}
-          <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-            <label class="flex flex-col gap-1">
-              <span class="label-text">{t('settings.privacy.exceptionsScope')}</span>
-              <Select
-                value={form.scope}
-                options={scopeOptions}
-                disabled={Boolean(editing)}
-                ariaLabel={t('settings.privacy.exceptionsScope')}
-                onValueChange={(v) => { form.scope = v === 'mailbox' ? 'mailbox' : 'global'; }}
-              />
-            </label>
-            <label class="flex flex-col gap-1">
-              <span class="label-text">{t('settings.privacy.exceptionsType')}</span>
-              <Select
-                value={form.type}
-                options={typeOptions}
-                ariaLabel={t('settings.privacy.exceptionsType')}
-                onValueChange={(v) => { form.type = v as 'sender' | 'sender_domain' | 'resource_origin'; form.confirmBroad = false; formError = ''; }}
-              />
-            </label>
-            <label class="flex flex-col gap-1 sm:col-span-2">
-              <span class="label-text">{t('settings.privacy.exceptionsValue')}</span>
-              <Input
-                value={form.value}
-                placeholder={placeholderFor(form.type)}
-                invalid={Boolean(fieldErrors.value) || Boolean(formError)}
-                aria-label={t('settings.privacy.exceptionsValue')}
-                oninput={(e) => { form.value = e.currentTarget.value; formError = ''; }}
-              />
-            </label>
-            <label class="flex flex-col gap-1">
-              <span class="label-text">{t('settings.privacy.exceptionsDecision')}</span>
-              <Select
-                value={form.decision}
-                options={decisionOptions}
-                ariaLabel={t('settings.privacy.exceptionsDecision')}
-                onValueChange={(v) => { form.decision = v === 'block' ? 'block' : 'allow'; }}
-              />
-            </label>
-            <div class="flex items-end pb-1">
-              {#if form.value.trim()}
-                <p class="text-xs text-muted-foreground">{t('settings.normalizedPreview', { value: normalizePreview(form.value, form.type) })}</p>
-              {/if}
-            </div>
-          </div>
-          {#if form.type === 'sender_domain'}
-            <label class="flex items-start gap-2 rounded-md border border-warning-border bg-warning-bg p-2 text-xs text-warning-fg">
-              <Checkbox checked={form.confirmBroad} onCheckedChange={(v) => { form.confirmBroad = v; formError = ''; }} ariaLabel={t('settings.privacy.exceptionsBroadConfirm', { domain: normalizePreview(form.value, form.type) || '…' })} />
-              <span>{t('settings.privacy.exceptionsBroadConfirm', { domain: normalizePreview(form.value, form.type) || '…' })}</span>
-            </label>
-          {/if}
-          <div class="flex justify-end gap-2">
-            <Button variant="ghost" type="button" disabled={saving} onclick={cancelForm}>{t('common.cancel')}</Button>
-            <Button variant="primary" type="submit" loading={saving}>{t('settings.privacy.exceptionsSave')}</Button>
-          </div>
-        </form>
-    {/if}
-
-    <!-- Filters -->
-    <div class="mb-2 flex flex-wrap items-end gap-2">
+    <div class="mb-3 flex flex-wrap items-end gap-2">
       <label class="flex min-w-[9rem] flex-1 flex-col gap-1 sm:max-w-[11rem]">
         <span class="label-text">{t('settings.privacy.exceptionsFilter')}</span>
         <Select value={filterType} options={typeFilterOptions} ariaLabel={t('settings.privacy.exceptionsFilter')} onValueChange={(v) => { filterType = v; }} />
@@ -413,7 +341,7 @@
     </div>
 
     {#if loading && !exceptions}
-      <div class="panel flex flex-col gap-2">
+      <div class="flex flex-col gap-2 py-2">
         <p class="flex items-center gap-1.5 text-xs text-muted-foreground"><LoaderCircle class="size-3.5 animate-spin" aria-hidden="true" /> {t('settings.privacy.exceptionsLoading')}</p>
         {#each Array(2) as _, i (i)}<Skeleton className="h-10 w-full" />{/each}
       </div>
@@ -423,41 +351,104 @@
         <span class="flex-1">{loadError}</span>
       </Banner>
     {:else if entries.length === 0}
-      <div class="panel flex flex-col items-center gap-2 py-8 text-center">
+      <div class="flex flex-col items-center gap-2 py-8 text-center">
         <ShieldAlert class="size-6 text-muted-foreground" aria-hidden="true" />
         <p class="text-sm font-medium">{t('settings.privacy.exceptionsNone')}</p>
       </div>
     {:else if filtered.length === 0}
-      <div class="panel flex flex-col items-center gap-2 py-8 text-center">
+      <div class="flex flex-col items-center gap-2 py-8 text-center">
         <Filter class="size-6 text-muted-foreground" aria-hidden="true" />
         <p class="text-sm font-medium">{t('settings.privacy.exceptionsNoMatch')}</p>
       </div>
     {:else}
-      <div class="overflow-hidden rounded-lg border border-border bg-card">
-        <ul class="divide-y divide-border">
-          {#each filtered as e (e.key)}
-            <li class="flex flex-wrap items-center gap-2 px-3 py-2.5 text-xs">
-              {#if e.type === 'resource_origin'}<Link2 class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-              {:else if e.type === 'sender'}<Mail class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-              {:else}<Globe class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />{/if}
-              <div class="min-w-0 flex-1">
-                <p class="break-all font-mono text-sm font-medium">{e.value}</p>
-                <p class="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
-                  <span>{typeLabel(e.type)}</span>
-                  <span>·</span>
-                  <span>{e.entryScope === 'mailbox' ? t('settings.privacy.exceptionsMailboxScope', { mailbox: mailboxes.find((m) => m.id === mailboxId)?.name || mailboxId }) : t('settings.privacy.exceptionsGlobalScope')}</span>
-                </p>
-              </div>
-              <Badge variant={e.decision === 'block' ? 'destructive' : 'success'}>{decisionLabel(e.decision)}</Badge>
-              <Button variant="ghost" size="sm" onclick={() => startEdit(e)} aria-label={t('settings.privacy.exceptionsEdit')}><Pencil class="size-3.5" aria-hidden="true" /></Button>
-              <Button variant="ghost" size="sm" onclick={() => { removeTarget = e; removeOpen = true; }} aria-label={t('settings.privacy.exceptionsRemove')}><Trash2 class="size-3.5" aria-hidden="true" /></Button>
-            </li>
-          {/each}
-        </ul>
-      </div>
+      <ul class="divide-y divide-border border-t border-border">
+        {#each filtered as e (e.key)}
+          <li class="flex flex-wrap items-center gap-2 py-2.5 text-xs">
+            {#if e.type === 'resource_origin'}<Link2 class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+            {:else if e.type === 'sender'}<Mail class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+            {:else}<Globe class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />{/if}
+            <div class="min-w-0 flex-1">
+              <p class="break-all font-mono text-sm font-medium">{e.value}</p>
+              <p class="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+                <span>{typeLabel(e.type)}</span>
+                <span>·</span>
+                <span>{e.entryScope === 'mailbox' ? t('settings.privacy.exceptionsMailboxScope', { mailbox: mailboxes.find((m) => m.id === mailboxId)?.name || mailboxId }) : t('settings.privacy.exceptionsGlobalScope')}</span>
+              </p>
+            </div>
+            <Badge variant={e.decision === 'block' ? 'destructive' : 'success'}>{decisionLabel(e.decision)}</Badge>
+            <Button variant="ghost" size="sm" onclick={() => startEdit(e)} aria-label={t('settings.privacy.exceptionsEdit')}><Pencil class="size-3.5" aria-hidden="true" /></Button>
+            <Button variant="ghost" size="sm" onclick={() => { removeTarget = e; removeOpen = true; }} aria-label={t('settings.privacy.exceptionsRemove')}><Trash2 class="size-3.5" aria-hidden="true" /></Button>
+          </li>
+        {/each}
+      </ul>
     {/if}
-  </section>
+  </SettingsCard>
 </div>
+
+<Dialog
+  bind:open={showForm}
+  title={editing ? t('settings.privacy.exceptionsEdit') : t('settings.privacy.exceptionsAdd')}
+  size="lg"
+  closeOnOutsideClick={false}
+  onOpenChange={(open) => { if (!open) cancelForm(); }}
+>
+  <form id="privacy-exception-form" class="flex flex-col gap-3" onsubmit={(e) => { e.preventDefault(); void saveException(); }}>
+    {#if formError}<Banner variant="destructive">{formError}</Banner>{/if}
+    <div class="grid gap-3 sm:grid-cols-2">
+      <label class="flex flex-col gap-1">
+        <span class="label-text">{t('settings.privacy.exceptionsScope')}</span>
+        <Select
+          value={form.scope}
+          options={scopeOptions}
+          disabled={Boolean(editing)}
+          ariaLabel={t('settings.privacy.exceptionsScope')}
+          onValueChange={(v) => { form.scope = v === 'mailbox' ? 'mailbox' : 'global'; }}
+        />
+      </label>
+      <label class="flex flex-col gap-1">
+        <span class="label-text">{t('settings.privacy.exceptionsType')}</span>
+        <Select
+          value={form.type}
+          options={typeOptions}
+          ariaLabel={t('settings.privacy.exceptionsType')}
+          onValueChange={(v) => { form.type = v as 'sender' | 'sender_domain' | 'resource_origin'; form.confirmBroad = false; formError = ''; }}
+        />
+      </label>
+      <label class="flex flex-col gap-1 sm:col-span-2">
+        <span class="label-text">{t('settings.privacy.exceptionsValue')}</span>
+        <Input
+          value={form.value}
+          placeholder={placeholderFor(form.type)}
+          invalid={Boolean(fieldErrors.value) || Boolean(formError)}
+          aria-label={t('settings.privacy.exceptionsValue')}
+          oninput={(e) => { form.value = e.currentTarget.value; formError = ''; }}
+        />
+      </label>
+      <label class="flex flex-col gap-1">
+        <span class="label-text">{t('settings.privacy.exceptionsDecision')}</span>
+        <Select
+          value={form.decision}
+          options={decisionOptions}
+          ariaLabel={t('settings.privacy.exceptionsDecision')}
+          onValueChange={(v) => { form.decision = v === 'block' ? 'block' : 'allow'; }}
+        />
+      </label>
+      {#if form.value.trim()}
+        <p class="self-end text-xs text-muted-foreground">{t('settings.normalizedPreview', { value: normalizePreview(form.value, form.type) })}</p>
+      {/if}
+    </div>
+    {#if form.type === 'sender_domain'}
+      <label class="flex items-start gap-2 rounded-md border border-warning-border bg-warning-bg p-2 text-xs text-warning-fg">
+        <Checkbox checked={form.confirmBroad} onCheckedChange={(v) => { form.confirmBroad = v; formError = ''; }} ariaLabel={t('settings.privacy.exceptionsBroadConfirm', { domain: normalizePreview(form.value, form.type) || '…' })} />
+        <span>{t('settings.privacy.exceptionsBroadConfirm', { domain: normalizePreview(form.value, form.type) || '…' })}</span>
+      </label>
+    {/if}
+  </form>
+  {#snippet footer()}
+    <Button variant="ghost" type="button" disabled={saving} onclick={cancelForm}>{t('common.cancel')}</Button>
+    <Button variant="primary" type="submit" form="privacy-exception-form" loading={saving}>{t('settings.privacy.exceptionsSave')}</Button>
+  {/snippet}
+</Dialog>
 
 <AlertDialog
   bind:open={removeOpen}

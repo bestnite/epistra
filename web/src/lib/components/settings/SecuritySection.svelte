@@ -6,6 +6,7 @@
   import { copyText, downloadBlob, formatDate as fmtDate, formatMailboxLabel } from '$lib/utils';
   import RegistryFields from '$lib/components/settings/RegistryFields.svelte';
   import AuthMethodsSection from '$lib/components/settings/AuthMethodsSection.svelte';
+  import SettingsCard from '$lib/components/settings/SettingsCard.svelte';
   import Button from '$lib/components/ui/Button.svelte';
   import Input from '$lib/components/ui/Input.svelte';
   import Textarea from '$lib/components/ui/Textarea.svelte';
@@ -458,57 +459,46 @@
 </script>
 
 <div class="flex flex-col gap-4">
-  <section>
-    <h2 class="mb-2 flex items-center gap-1.5 text-sm font-semibold">
-      {t('settings.security.sessionLifetimeTitle')}
-      <HintTip text={`${t('settings.security.freshAuthTitle')} · ${t('settings.security.freshAuthNote')}`} ariaLabel={t('common.helpLabel', { label: t('settings.security.sessionLifetimeTitle') })} />
-    </h2>
-    <RegistryFields
-      keys={['security.sessionLifetimeHours', 'security.requireReauthForSensitive']}
-      {response}
-      {mailboxId}
-      {mailboxes}
-      bind:dirty={regDirty}
-      {onSaved}
-    />
-  </section>
+  <RegistryFields
+    title={t('settings.security.sessionLifetimeTitle')}
+    help={`${t('settings.security.freshAuthTitle')} · ${t('settings.security.freshAuthNote')}`}
+    keys={['security.sessionLifetimeHours', 'security.requireReauthForSensitive']}
+    {response}
+    {mailboxId}
+    {mailboxes}
+    bind:dirty={regDirty}
+    {onSaved}
+  />
 
   <!-- Password -->
-  <section class="panel">
-    <div class="flex flex-wrap items-start justify-between gap-2">
-      <h2 class="flex items-center gap-1.5 text-sm font-semibold">
-        <Lock class="size-4" aria-hidden="true" /> {t('settings.security.passwordTitle')}
-        <HintTip text={t('auth.passwordHint')} ariaLabel={t('common.helpLabel', { label: t('settings.security.passwordTitle') })} />
-      </h2>
+  <SettingsCard title={t('settings.security.passwordTitle')} help={t('auth.passwordHint')}>
+    {#snippet icon()}<Lock class="size-4" aria-hidden="true" />{/snippet}
+    {#snippet actions()}
       <Button variant="outline" size="sm" onclick={openPassword}>{t('settings.security.changePassword')}</Button>
-    </div>
-  </section>
+    {/snippet}
+  </SettingsCard>
 
   <!-- Sign-in methods and two-factor authentication -->
   <AuthMethodsSection />
 
   <!-- Sessions -->
-  <section class="panel">
-    <div class="flex flex-wrap items-start justify-between gap-2">
-      <h2 class="flex items-center gap-1.5 text-sm font-semibold">
-        {t('settings.security.sessionsTitle')}
-        <HintTip text={`${t('settings.security.freshAuthTitle')} · ${t('settings.security.sessionLifetimeTitle')}`} ariaLabel={t('common.helpLabel', { label: t('settings.security.sessionsTitle') })} />
-      </h2>
+  <SettingsCard title={t('settings.security.sessionsTitle')} help={`${t('settings.security.freshAuthTitle')} · ${t('settings.security.sessionLifetimeTitle')}`}>
+    {#snippet actions()}
       <Button variant="ghost" size="sm" loading={sessionsLoading} onclick={loadSessions}><RefreshCw class="size-3.5" aria-hidden="true" /> {t('common.refresh')}</Button>
-    </div>
+    {/snippet}
     {#if sessionsError}
-      <Banner variant="destructive" className="mt-3">
+      <Banner variant="destructive">
         {#snippet actions()}<Button variant="outline" size="sm" onclick={loadSessions}>{t('common.retry')}</Button>{/snippet}
         <span class="flex-1">{sessionsError}</span>
       </Banner>
     {:else if sessionsLoading && sessions.length === 0}
-      <div class="mt-3 flex flex-col gap-2"><Skeleton className="h-10 w-full" /><Skeleton className="h-10 w-full" /></div>
+      <div class="flex flex-col gap-2"><Skeleton className="h-10 w-full" /><Skeleton className="h-10 w-full" /></div>
     {:else if sessions.length === 0}
-      <p class="mt-3 text-xs text-muted-foreground">{t('settings.security.noSessions')}</p>
+      <p class="text-xs text-muted-foreground">{t('settings.security.noSessions')}</p>
     {:else}
-      <ul class="mt-3 flex flex-col gap-2">
+      <ul class="divide-y divide-border border-t border-border">
         {#each sessions as s (s.id)}
-          <li class="flex flex-wrap items-center gap-2 rounded-md border border-border bg-muted/15 p-2.5 text-xs">
+          <li class="flex flex-wrap items-center gap-2 py-2.5 text-xs">
             <div class="min-w-0 flex-1">
               <div class="flex flex-wrap items-center gap-1.5">
                 <span class="font-medium">{shortAgent(s.userAgent)}</span>
@@ -527,56 +517,41 @@
         {/each}
       </ul>
     {/if}
-  </section>
+  </SettingsCard>
 
   <!-- Master key -->
-  <section class="panel">
-    <div class="flex flex-wrap items-start justify-between gap-2">
-      <h2 class="flex items-center gap-1.5 text-sm font-semibold">
-        <KeyRound class="size-4" aria-hidden="true" /> {t('settings.security.masterKeyTitle')}
-        <HintTip text={t('settings.security.masterKeyIntro')} ariaLabel={t('common.helpLabel', { label: t('settings.security.masterKeyTitle') })} />
-      </h2>
+  <SettingsCard title={t('settings.security.masterKeyTitle')} help={t('settings.security.masterKeyIntro')} bodyClass={mkFingerprint ? '' : 'hidden'}>
+    {#snippet icon()}<KeyRound class="size-4" aria-hidden="true" />{/snippet}
+    {#snippet actions()}
       <Button variant="outline" size="sm" onclick={openMasterKey}><RotateCw class="size-3.5" aria-hidden="true" /> {t('settings.security.masterKeyRotate')}</Button>
-    </div>
+    {/snippet}
     {#if mkFingerprint}
-      <p class="mt-2 rounded-md border border-success-border bg-success-bg px-2.5 py-1.5 text-xs text-success-fg">{t('settings.security.masterKeyRotated')} · <span class="font-mono break-all">{mkFingerprint}</span></p>
+      <p class="text-xs text-success-fg">{t('settings.security.masterKeyRotated')} · <span class="font-mono break-all">{mkFingerprint}</span></p>
     {/if}
-  </section>
+  </SettingsCard>
 
   <!-- Recovery credential -->
-  <section class="panel">
-    <div class="flex flex-wrap items-start justify-between gap-2">
-      <h2 class="flex items-center gap-1.5 text-sm font-semibold">
-        {t('settings.security.recoveryTitle')}
-        <HintTip text={t('settings.security.recoveryIntro')} ariaLabel={t('common.helpLabel', { label: t('settings.security.recoveryTitle') })} />
-      </h2>
+  <SettingsCard title={t('settings.security.recoveryTitle')} help={t('settings.security.recoveryIntro')}>
+    {#snippet actions()}
       <Button variant="outline" size="sm" onclick={openRenew}>{t('settings.security.renewRecovery')}</Button>
-    </div>
-  </section>
+    {/snippet}
+  </SettingsCard>
 
   <!-- Setup state -->
-  <section class="panel">
-    <div class="flex flex-wrap items-center justify-between gap-2">
-      <h2 class="flex items-center gap-1.5 text-sm font-semibold">
-        {t('settings.security.setupDisabled')}
-        <HintTip text={t('settings.security.setupDisabledNote')} ariaLabel={t('common.helpLabel', { label: t('settings.security.setupDisabled') })} />
-      </h2>
+  <SettingsCard title={t('settings.security.setupDisabled')} help={t('settings.security.setupDisabledNote')}>
+    {#snippet actions()}
       {#if setupStatus}
         <Badge variant={setupStatus.setupDisabled ? 'success' : 'warning'}>{setupStatus.setupDisabled ? t('common.enabled') : t('common.disabled')}</Badge>
       {:else}
         <Badge variant="outline">{t('common.unknown')}</Badge>
       {/if}
-    </div>
-  </section>
+    {/snippet}
+  </SettingsCard>
 
   <!-- Export / import -->
-  <section class="panel">
-    <h2 class="flex items-center gap-1.5 text-sm font-semibold">
-      {t('settings.exportImport')}
-      <HintTip text={t('settings.security.exportIntro')} ariaLabel={t('common.helpLabel', { label: t('settings.exportImport') })} />
-    </h2>
-    <div class="mt-3 grid gap-3 sm:grid-cols-2">
-      <div class="rounded-lg border border-border p-3">
+  <SettingsCard title={t('settings.exportImport')} help={t('settings.security.exportIntro')}>
+    <div class="grid gap-5 sm:grid-cols-2">
+      <div>
         <h3 class="flex items-center gap-1.5 text-xs font-semibold"><Download class="size-3.5" aria-hidden="true" /> {t('settings.security.exportTitle')}</h3>
         <label class="mt-2 flex items-start gap-2 text-xs">
           <Checkbox checked={exportIncludeExceptions} onCheckedChange={(v) => { exportIncludeExceptions = v; }} ariaLabel={t('settings.security.exportIncludeExceptions')} />
@@ -587,7 +562,7 @@
           {exporting ? t('settings.security.exporting') : t('settings.security.exportDownload')}
         </Button>
       </div>
-      <div class="rounded-lg border border-border p-3">
+      <div>
         <h3 class="flex items-center gap-1.5 text-xs font-semibold">
           <Upload class="size-3.5" aria-hidden="true" /> {t('settings.security.importTitle')}
           <HintTip text={t('settings.security.importIntro')} ariaLabel={t('common.helpLabel', { label: t('settings.security.importTitle') })} />
@@ -595,7 +570,7 @@
         <Button variant="outline" size="sm" className="mt-3" onclick={openImport}><FileJson class="size-3.5" aria-hidden="true" /> {t('settings.security.importPreview')}</Button>
       </div>
     </div>
-  </section>
+  </SettingsCard>
 </div>
 
 <!-- Password dialog -->
