@@ -1148,6 +1148,7 @@ export const es: Record<MessageKey, string> = {
   'settings.compose.senderTitle': 'Identidad del remitente',
   'settings.compose.senderSelect': 'Selecciona un buzón arriba para editar su nombre de remitente.',
   'settings.runtime.limitsTitle': 'Límites de recursos',
+  'settings.about.title': 'Información del sistema',
   'settings.about.tagline': 'Cliente de correo web personal autoalojado',
   'settings.about.version': 'Versión',
   'settings.about.repository': 'Repositorio',

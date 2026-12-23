@@ -1148,6 +1148,7 @@ export const zhTW: Record<MessageKey, string> = {
   'settings.compose.senderTitle': '寄件者身分',
   'settings.compose.senderSelect': '在上方選擇一個信箱，編輯它的寄件者名稱。',
   'settings.runtime.limitsTitle': '資源限制',
+  'settings.about.title': '系統資訊',
   'settings.about.tagline': '個人自架網頁信箱用戶端',
   'settings.about.version': '版本',
   'settings.about.repository': '儲存庫',

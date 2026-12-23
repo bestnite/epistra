@@ -1148,6 +1148,7 @@ export const ja: Record<MessageKey, string> = {
   'settings.compose.senderTitle': '送信者情報',
   'settings.compose.senderSelect': '上部でメールボックスを選択し、その送信者名を編集します。',
   'settings.runtime.limitsTitle': 'リソース上限',
+  'settings.about.title': 'システム情報',
   'settings.about.tagline': 'セルフホスト型の個人用 Web メールクライアント',
   'settings.about.version': 'バージョン',
   'settings.about.repository': 'リポジトリ',

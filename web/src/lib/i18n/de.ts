@@ -1148,6 +1148,7 @@ export const de: Record<MessageKey, string> = {
   'settings.compose.senderTitle': 'Absenderidentität',
   'settings.compose.senderSelect': 'Wählen Sie oben ein Postfach aus, um dessen Absendernamen zu bearbeiten.',
   'settings.runtime.limitsTitle': 'Ressourcenlimits',
+  'settings.about.title': 'Systeminformationen',
   'settings.about.tagline': 'Selbstgehosteter Webmail-Client',
   'settings.about.version': 'Version',
   'settings.about.repository': 'Repository',

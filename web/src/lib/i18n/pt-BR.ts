@@ -1148,6 +1148,7 @@ export const ptBR: Record<MessageKey, string> = {
   'settings.compose.senderTitle': 'Identidade do remetente',
   'settings.compose.senderSelect': 'Selecione uma caixa de correio no topo para editar o nome do remetente.',
   'settings.runtime.limitsTitle': 'Limites de recursos',
+  'settings.about.title': 'Informações do sistema',
   'settings.about.tagline': 'Cliente de webmail pessoal auto-hospedado',
   'settings.about.version': 'Versão',
   'settings.about.repository': 'Repositório',
