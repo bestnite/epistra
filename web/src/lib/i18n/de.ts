@@ -1267,6 +1267,8 @@ export const de: Record<MessageKey, string> = {
   'settings.reader.showCodeCopy.description': 'Eine Kopieren-Schaltfläche anzeigen, wenn ein Bestätigungscode erkannt wird.',
   'settings.reader.showSenderActions.label': 'Absenderaktionen anzeigen',
   'settings.reader.showSenderActions.description': 'Zusammengehörige E-Mails sowie Aktionen zum Stummschalten und Weiterleiten anzeigen.',
+  'settings.reader.showSummaryAction.label': 'Zusammenfassungs-Schaltfläche anzeigen',
+  'settings.reader.showSummaryAction.description': 'Zeigt die KI-Zusammenfassungs-Schaltfläche in der Nachrichtenansicht. Öffnet die KI-Einstellungen, wenn kein KI-Anbieter konfiguriert ist.',
   'settings.reader.oneClickUnsubscribe.label': 'Verifiziertes Ein-Klick-Abmelden erlauben',
   'settings.reader.oneClickUnsubscribe.description': 'Eine Ein-Klick-Abmeldung erst nach Bestätigung in jeder Nachricht absenden.',
   'settings.reader.codeDetection.label': 'Codes lokal erkennen',

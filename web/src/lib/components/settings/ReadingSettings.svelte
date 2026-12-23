@@ -28,7 +28,7 @@
 <div class="flex flex-col gap-4">
   <section>
     <RegistryFields
-      keys={['reading.mode', 'reading.markReadDelaySeconds', 'reading.markReadPolicy', 'reader.showUnsubscribe', 'reader.showCodeCopy', 'reader.showSenderActions', 'reader.oneClickUnsubscribe', 'reader.codeDetection']}
+      keys={['reading.mode', 'reading.markReadDelaySeconds', 'reading.markReadPolicy', 'reader.showUnsubscribe', 'reader.showCodeCopy', 'reader.showSenderActions', 'reader.showSummaryAction', 'reader.oneClickUnsubscribe', 'reader.codeDetection']}
       {response}
       {mailboxId}
       {mailboxes}

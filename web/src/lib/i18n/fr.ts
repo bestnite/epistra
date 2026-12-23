@@ -1267,6 +1267,8 @@ export const fr: Record<MessageKey, string> = {
   'settings.reader.showCodeCopy.description': 'Afficher un bouton « Copier » lorsqu\'un code de vérification est détecté.',
   'settings.reader.showSenderActions.label': 'Afficher les actions de l\'expéditeur',
   'settings.reader.showSenderActions.description': 'Afficher les messages associés et les actions de mise en sourdine/routage.',
+  'settings.reader.showSummaryAction.label': 'Afficher le bouton de résumé',
+  'settings.reader.showSummaryAction.description': 'Affiche le bouton de résumé IA dans l\'affichage du message. Ouvre les paramètres IA si aucun fournisseur IA n\'est configuré.',
   'settings.reader.oneClickUnsubscribe.label': 'Autoriser la désinscription en un clic vérifiée',
   'settings.reader.oneClickUnsubscribe.description': 'N\'envoyer une désinscription en un clic qu\'après confirmation dans chaque message.',
   'settings.reader.codeDetection.label': 'Détecter les codes localement',

@@ -1267,6 +1267,8 @@ export const zhTW: Record<MessageKey, string> = {
   'settings.reader.showCodeCopy.description': '偵測到驗證碼時顯示複製按鈕。',
   'settings.reader.showSenderActions.label': '顯示寄件者相關操作',
   'settings.reader.showSenderActions.description': '顯示尋找相關郵件與靜音/路由操作。',
+  'settings.reader.showSummaryAction.label': '顯示摘要按鈕',
+  'settings.reader.showSummaryAction.description': '在郵件檢視中顯示 AI 摘要按鈕。尚未設定 AI 介面時，點擊會前往 AI 設定。',
   'settings.reader.oneClickUnsubscribe.label': '允許送出已驗證的一鍵取消訂閱',
   'settings.reader.oneClickUnsubscribe.description': '僅在每封郵件中確認後送出一鍵取消訂閱要求。',
   'settings.reader.codeDetection.label': '本機偵測驗證碼',

@@ -1267,6 +1267,8 @@ export const es: Record<MessageKey, string> = {
   'settings.reader.showCodeCopy.description': 'Mostrar un botón de copiar cuando se detecte un código de verificación.',
   'settings.reader.showSenderActions.label': 'Mostrar acciones del remitente',
   'settings.reader.showSenderActions.description': 'Mostrar correo relacionado y acciones de silenciar/enrutar.',
+  'settings.reader.showSummaryAction.label': 'Mostrar botón de resumen',
+  'settings.reader.showSummaryAction.description': 'Muestra el botón de resumen con IA en la vista del mensaje. Abre la configuración de IA si no hay un proveedor de IA configurado.',
   'settings.reader.oneClickUnsubscribe.label': 'Permitir baja en un clic verificada',
   'settings.reader.oneClickUnsubscribe.description': 'Enviar una baja en un clic solo tras confirmarla en cada mensaje.',
   'settings.reader.codeDetection.label': 'Detectar códigos localmente',

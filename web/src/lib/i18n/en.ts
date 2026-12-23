@@ -1316,6 +1316,8 @@ export const en: Record<MessageKey, string> = {
   'settings.reader.showCodeCopy.description': 'Show a copy button when a verification code is detected.',
   'settings.reader.showSenderActions.label': 'Show sender actions',
   'settings.reader.showSenderActions.description': 'Show related mail and mute/route actions.',
+  'settings.reader.showSummaryAction.label': 'Show summary button',
+  'settings.reader.showSummaryAction.description': 'Show the AI summary button in the message view. Opens AI settings when no AI provider is configured.',
   'settings.reader.oneClickUnsubscribe.label': 'Allow verified one-click unsubscribe',
   'settings.reader.oneClickUnsubscribe.description': 'Submit a one-click unsubscribe only after confirmation in each message.',
   'settings.reader.codeDetection.label': 'Detect codes locally',

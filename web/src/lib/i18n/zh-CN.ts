@@ -1315,6 +1315,8 @@ export const zhCN = {
   'settings.reader.showCodeCopy.description': '检测到验证码时显示复制按钮。',
   'settings.reader.showSenderActions.label': '显示发件人相关操作',
   'settings.reader.showSenderActions.description': '显示查找相关邮件与静音/路由操作。',
+  'settings.reader.showSummaryAction.label': '显示摘要按钮',
+  'settings.reader.showSummaryAction.description': '在邮件视图中显示 AI 摘要按钮。未配置 AI 接口时，点击会前往 AI 设置。',
   'settings.reader.oneClickUnsubscribe.label': '允许提交已验证的一键退订',
   'settings.reader.oneClickUnsubscribe.description': '仅在每封邮件中确认后提交一键退订请求。',
   'settings.reader.codeDetection.label': '本地检测验证码',

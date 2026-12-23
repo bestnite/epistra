@@ -1267,6 +1267,8 @@ export const ru: Record<MessageKey, string> = {
   'settings.reader.showCodeCopy.description': 'Показывать кнопку копирования при обнаружении кода подтверждения.',
   'settings.reader.showSenderActions.label': 'Показывать действия с отправителем',
   'settings.reader.showSenderActions.description': 'Показывать связанные письма и действия отключения уведомлений или маршрутизации.',
+  'settings.reader.showSummaryAction.label': 'Показывать кнопку резюме',
+  'settings.reader.showSummaryAction.description': 'Показывать кнопку ИИ-резюме в просмотре письма. Если поставщик ИИ не настроен, открывает настройки ИИ.',
   'settings.reader.oneClickUnsubscribe.label': 'Разрешить проверенную отписку в один клик',
   'settings.reader.oneClickUnsubscribe.description': 'Отправлять отписку в один клик только после подтверждения в каждом письме.',
   'settings.reader.codeDetection.label': 'Обнаруживать коды локально',

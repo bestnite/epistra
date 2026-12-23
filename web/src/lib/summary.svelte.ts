@@ -27,6 +27,8 @@ const SUMMARY_ERROR_KEYS: Record<string, string> = {
   invalid: 'summary.error.invalid'
 };
 
+export type SummaryStartOutcome = 'started' | 'needs_config' | 'failed';
+
 export function summaryErrorText(entry?: SummaryEntry | null): string {
   if (!entry) return '';
   if (entry.requestError) return entry.requestError;
@@ -127,11 +129,15 @@ class SummaryStore {
     return task;
   }
 
-  /** Start or regenerate a summary. No-op while already running or starting. */
-  async start(id: string, force: boolean): Promise<void> {
-    if (!id) return;
+  /**
+   * Start or regenerate a summary. No-op while already running or starting.
+   * Returns "needs_config" when the server reports the AI provider is missing
+   * or invalid so the caller can route to the AI settings page.
+   */
+  async start(id: string, force: boolean): Promise<SummaryStartOutcome> {
+    if (!id) return 'failed';
     const entry = this.ensure(id);
-    if (entry.state === 'running' || entry.starting || this.starting.has(id)) return;
+    if (entry.state === 'running' || entry.starting || this.starting.has(id)) return 'started';
     this.starting.add(id);
     this.patch(id, { starting: true, requestError: undefined });
     const gen = this.nextSeq(id);
@@ -145,15 +151,27 @@ class SummaryStore {
         // the start completed so a pre-start GET cannot hide the new state.
         void this.refresh(id);
       }
+      return 'started';
     } catch (err) {
+      const code = err instanceof ApiError ? (err.title || '').toLowerCase() : '';
+      const needsConfig = code === 'ai_not_configured' || code === 'ai_config_invalid';
       if (gen >= (this.applied.get(id) ?? 0)) {
-        this.patch(id, { requestError: startErrorText(err) });
+        this.patch(id, {
+          requestError: startErrorText(err),
+          ...(code === 'ai_not_configured' ? { available: false } : {})
+        });
       }
+      return needsConfig ? 'needs_config' : 'failed';
     } finally {
       this.starting.delete(id);
       this.patch(id, { starting: false });
       this.reconcilePolling();
     }
+  }
+
+  /** Clear a client-side start error, e.g. after routing to AI settings. */
+  clearRequestError(id: string): void {
+    if (this.entries[id]?.requestError) this.patch(id, { requestError: undefined });
   }
 
   private refreshKnown(): void {
