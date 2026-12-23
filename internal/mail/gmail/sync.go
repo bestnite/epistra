@@ -750,6 +750,77 @@ func gmailOlderMetaMatches(q domain.ListOlderQuery, meta domain.MessageMeta) boo
 	return true
 }
 
+// gmailOlderProbeBudget bounds one ListOlder hasMore probe independently from
+// the main listing's context budget. A probe can never issue more than five
+// list requests or six metadata requests, and its query-cost units stay under
+// the cap so confirming HasMore cannot drain the mailbox quota.
+const (
+	gmailOlderProbeMaxListRequests     = 5
+	gmailOlderProbeMaxMetadataRequests = 6
+	gmailOlderProbeMaxQuotaUnits       = 150
+	gmailOlderListQueryCost            = 5
+	gmailOlderMetadataQueryCost        = 20
+	// gmailOlderProbeTimeout keeps a hasMore probe from consuming the main
+	// request's entire operation deadline. A probe that runs out of time
+	// returns HasMore=true conservatively.
+	gmailOlderProbeTimeout = 3 * time.Second
+)
+
+type gmailOlderProbeBudget struct {
+	listRequests     int
+	metadataRequests int
+	quotaUnits       int
+}
+
+func (b *gmailOlderProbeBudget) reserveList(p *Provider, ctx context.Context, query url.Values) bool {
+	if b.listRequests >= gmailOlderProbeMaxListRequests ||
+		b.quotaUnits+gmailOlderListQueryCost > gmailOlderProbeMaxQuotaUnits {
+		return false
+	}
+	if !p.hasRequestBudget(ctx, "/users/me/messages", query) {
+		return false
+	}
+	b.listRequests++
+	b.quotaUnits += gmailOlderListQueryCost
+	return true
+}
+
+func (b *gmailOlderProbeBudget) reserveMetadata(p *Provider, ctx context.Context, id string) bool {
+	if b.metadataRequests >= gmailOlderProbeMaxMetadataRequests ||
+		b.quotaUnits+gmailOlderMetadataQueryCost > gmailOlderProbeMaxQuotaUnits {
+		return false
+	}
+	path := "/users/me/messages/" + url.PathEscape(id)
+	if !p.hasRequestBudget(ctx, path, metadataQuery()) {
+		return false
+	}
+	b.metadataRequests++
+	b.quotaUnits += gmailOlderMetadataQueryCost
+	return true
+}
+
+func cloneGmailQuery(base url.Values) url.Values {
+	out := url.Values{}
+	for k, vals := range base {
+		out[k] = append([]string(nil), vals...)
+	}
+	return out
+}
+
+func gmailOlderQueryTerms(q domain.ListOlderQuery, beforeCutoff string) string {
+	terms := make([]string, 0, 3)
+	if beforeCutoff != "" {
+		terms = append(terms, "before:"+beforeCutoff)
+	}
+	if q.UnreadOnly {
+		terms = append(terms, "is:unread")
+	}
+	if q.FlaggedOnly {
+		terms = append(terms, "is:starred")
+	}
+	return strings.Join(terms, " ")
+}
+
 // probeOlderCandidate checks one extra candidate without appending it to the
 // page. inconclusive reports deadline or quota pressure that prevented a
 // definitive answer.
@@ -786,50 +857,40 @@ func (p *Provider) probeOlderCandidate(ctx context.Context, q domain.ListOlderQu
 	return gmailOlderMetaMatches(q, *res.meta), false, nil
 }
 
-// probeOlderHasMore looks for one valid candidate beyond a full page. It
-// stops as soon as one is found, fetches metadata for only the candidates it
-// must inspect under local filters, and requests later pages with
-// maxResults=1. It returns true when an extra candidate exists or when
-// deadline/quota safety limits prevent an exact answer.
-func (p *Provider) probeOlderHasMore(ctx context.Context, q domain.ListOlderQuery, baseQuery url.Values, remainingIDs []string, nextToken string, seen map[string]bool) (bool, error) {
-	for _, raw := range remainingIDs {
-		id := strings.TrimSpace(raw)
-		if id == "" {
-			continue
-		}
-		valid, inconclusive, err := p.probeOlderCandidate(ctx, q, id)
-		if err != nil {
-			return false, err
-		}
-		if inconclusive || valid {
-			return true, nil
-		}
+func (p *Provider) probeOlderCandidateBudget(ctx context.Context, q domain.ListOlderQuery, id string, budget *gmailOlderProbeBudget) (valid, inconclusive bool, err error) {
+	if !gmailOlderNeedsMetadata(q) {
+		return true, false, nil
 	}
-	token := nextToken
-	for probePages := 0; token != ""; probePages++ {
-		if probePages >= 20 {
-			// The probe bound was reached with a live page token, so the
-			// listing is not proven exhausted.
-			return true, nil
+	if !budget.reserveMetadata(p, ctx, id) {
+		return false, true, nil
+	}
+	return p.probeOlderCandidate(ctx, q, id)
+}
+
+// probeOlderListPages scans one server-filtered list stream with maxResults=1.
+// It stops at the first valid candidate. exhausted is false when the probe
+// budget or context stopped the scan before proving the stream empty.
+func (p *Provider) probeOlderListPages(ctx context.Context, q domain.ListOlderQuery, probeQuery url.Values, token string, initial bool, seen map[string]bool, budget *gmailOlderProbeBudget) (found bool, exhausted bool, err error) {
+	for first := initial; first || token != ""; first = false {
+		pageQuery := cloneGmailQuery(probeQuery)
+		pageQuery.Set("maxResults", "1")
+		if token != "" {
+			pageQuery.Set("pageToken", token)
+		} else {
+			pageQuery.Del("pageToken")
 		}
-		probeQuery := url.Values{}
-		for k, vals := range baseQuery {
-			probeQuery[k] = append([]string(nil), vals...)
-		}
-		probeQuery.Set("maxResults", "1")
-		probeQuery.Set("pageToken", token)
-		if !p.hasRequestBudget(ctx, "/users/me/messages", probeQuery) {
-			return true, nil
+		if !budget.reserveList(p, ctx, pageQuery) {
+			return false, false, nil
 		}
 		var list messagesListResponse
-		if err := p.doGETJSON(ctx, "/users/me/messages", probeQuery, &list); err != nil {
+		if err := p.doGETJSON(ctx, "/users/me/messages", pageQuery, &list); err != nil {
 			if isDeadlineOrTimeout(err) || (ctx.Err() != nil && errors.Is(ctx.Err(), context.DeadlineExceeded)) {
-				return true, nil
+				return false, false, nil
 			}
 			if ctxErr := ctx.Err(); ctxErr != nil {
-				return false, ctxErr
+				return false, false, ctxErr
 			}
-			return false, err
+			return false, false, err
 		}
 		token = strings.TrimSpace(list.NextPageToken)
 		for _, ref := range list.Messages {
@@ -838,14 +899,72 @@ func (p *Provider) probeOlderHasMore(ctx context.Context, q domain.ListOlderQuer
 				continue
 			}
 			seen[id] = true
-			valid, inconclusive, err := p.probeOlderCandidate(ctx, q, id)
+			valid, inconclusive, err := p.probeOlderCandidateBudget(ctx, q, id, budget)
 			if err != nil {
-				return false, err
+				return false, false, err
 			}
 			if inconclusive || valid {
-				return true, nil
+				return true, false, nil
 			}
 		}
+	}
+	return false, true, nil
+}
+
+// probeOlderHasMore looks for one valid candidate beyond a full page. It
+// keeps the server-side q filters (before:, is:unread, is:starred), first
+// checks a date-windowed query strictly older than the boundary day so
+// boundary-day messages that local exact-time filtering would discard are not
+// scanned page by page, and then inspects residual candidates through minimal
+// maxResults=1 pages and metadata reads. The probe has its own strict
+// request/quota budget; exhausting it or the context returns HasMore=true
+// conservatively because absence of extra candidates was not proven.
+func (p *Provider) probeOlderHasMore(ctx context.Context, q domain.ListOlderQuery, baseQuery url.Values, remainingIDs []string, nextToken string, seen map[string]bool) (bool, error) {
+	probeCtx, cancel := context.WithTimeout(ctx, gmailOlderProbeTimeout)
+	defer cancel()
+	budget := &gmailOlderProbeBudget{}
+	for _, raw := range remainingIDs {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			continue
+		}
+		valid, inconclusive, err := p.probeOlderCandidateBudget(probeCtx, q, id, budget)
+		if err != nil {
+			return false, err
+		}
+		if inconclusive || valid {
+			return true, nil
+		}
+	}
+	if nextToken == "" {
+		return false, nil
+	}
+	if !q.Before.IsZero() {
+		skipQuery := cloneGmailQuery(baseQuery)
+		skipQuery.Del("pageToken")
+		if terms := gmailOlderQueryTerms(q, q.Before.UTC().Format("2006/01/02")); terms != "" {
+			skipQuery.Set("q", terms)
+		} else {
+			skipQuery.Del("q")
+		}
+		found, exhausted, err := p.probeOlderListPages(probeCtx, q, skipQuery, "", true, seen, budget)
+		if err != nil {
+			return false, err
+		}
+		if found {
+			return true, nil
+		}
+		if !exhausted {
+			return true, nil
+		}
+	}
+	baseProbeQuery := cloneGmailQuery(baseQuery)
+	found, exhausted, err := p.probeOlderListPages(probeCtx, q, baseProbeQuery, nextToken, false, seen, budget)
+	if err != nil {
+		return false, err
+	}
+	if found || !exhausted {
+		return true, nil
 	}
 	return false, nil
 }
@@ -856,21 +975,14 @@ func (p *Provider) probeOlderHasMore(ctx context.Context, q domain.ListOlderQuer
 func (p *Provider) ListOlder(ctx context.Context, q domain.ListOlderQuery) (domain.OlderPage, error) {
 	folderID := folderOrInbox(q.FolderID)
 	limit := clampLimit(q.Limit, 25, 100)
-	terms := make([]string, 0, 3)
+	cutoff := ""
 	if !q.Before.IsZero() {
-		cutoff := q.Before.UTC().AddDate(0, 0, 1).Format("2006/01/02")
-		terms = append(terms, "before:"+cutoff)
-	}
-	if q.UnreadOnly {
-		terms = append(terms, "is:unread")
-	}
-	if q.FlaggedOnly {
-		terms = append(terms, "is:starred")
+		cutoff = q.Before.UTC().AddDate(0, 0, 1).Format("2006/01/02")
 	}
 	query := url.Values{}
 	query.Set("labelIds", folderID)
-	if len(terms) > 0 {
-		query.Set("q", strings.Join(terms, " "))
+	if terms := gmailOlderQueryTerms(q, cutoff); terms != "" {
+		query.Set("q", terms)
 	}
 	messages := make([]domain.MessageMeta, 0, limit)
 	seen := make(map[string]bool)
