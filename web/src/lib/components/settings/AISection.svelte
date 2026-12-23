@@ -159,7 +159,7 @@
   </Banner>
 {:else if config}
   <div class="flex flex-col gap-4">
-    <SettingsCard title={t('settings.ai.providerTitle')} help={t('settings.ai.providerHint')}>
+    <SettingsCard id="ai-provider" title={t('settings.ai.providerTitle')} help={t('settings.ai.providerHint')}>
       {#snippet icon()}<Sparkles class="size-4" aria-hidden="true" />{/snippet}
 
       <ErrorSummary errors={summaryErrors} />

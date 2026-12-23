@@ -396,8 +396,24 @@
   {:else if loading && !instance}
     <div class="flex flex-col gap-3"><Skeleton className="h-28 w-full" /><Skeleton className="h-28 w-full" /><Skeleton className="h-40 w-full" /></div>
   {:else if instance}
+    <!-- Public URL -->
+    <SettingsCard id="system-public-url" title={t('settings.server.publicUrlTitle')} help={t('settings.server.publicUrlHint')}>
+      {#snippet icon()}<Globe class="size-4" aria-hidden="true" />{/snippet}
+      {#if publicError}<Banner variant="destructive">{publicError}</Banner>{/if}
+      <label class="flex flex-col gap-1">
+        <span class="label-text">{t('settings.server.publicUrl')}</span>
+        <Input bind:value={publicUrl} placeholder="https://mail.example.com" invalid={Boolean(publicError)} aria-label={t('settings.server.publicUrl')} />
+      </label>
+      {#if publicSavedAt}
+        <p class="mt-2 flex items-center gap-1.5 text-xs text-warning-fg"><TriangleAlert class="size-3.5" aria-hidden="true" /> {t('settings.server.callbackChanged')}</p>
+      {/if}
+      {#snippet footer()}
+        <Button variant="primary" loading={publicSaving} onclick={savePublicUrl}>{t('settings.server.savePublicUrl')}</Button>
+      {/snippet}
+    </SettingsCard>
+
     <!-- Listener -->
-    <SettingsCard title={t('settings.server.listenerTitle')} help={`${t('settings.server.listenerUnchanged')} ${t('settings.server.fallbackNote')}`}>
+    <SettingsCard id="system-listener" title={t('settings.server.listenerTitle')} help={`${t('settings.server.listenerUnchanged')} ${t('settings.server.fallbackNote')}`}>
       {#snippet icon()}<Server class="size-4" aria-hidden="true" />{/snippet}
       {#snippet actions()}
         <Badge variant="outline" className="font-mono">{instance?.listener?.host}:{instance?.listener?.port}</Badge>
@@ -429,24 +445,8 @@
       {/snippet}
     </SettingsCard>
 
-    <!-- Public URL -->
-    <SettingsCard title={t('settings.server.publicUrlTitle')} help={t('settings.server.publicUrlHint')}>
-      {#snippet icon()}<Globe class="size-4" aria-hidden="true" />{/snippet}
-      {#if publicError}<Banner variant="destructive">{publicError}</Banner>{/if}
-      <label class="flex flex-col gap-1">
-        <span class="label-text">{t('settings.server.publicUrl')}</span>
-        <Input bind:value={publicUrl} placeholder="https://mail.example.com" invalid={Boolean(publicError)} aria-label={t('settings.server.publicUrl')} />
-      </label>
-      {#if publicSavedAt}
-        <p class="mt-2 flex items-center gap-1.5 text-xs text-warning-fg"><TriangleAlert class="size-3.5" aria-hidden="true" /> {t('settings.server.callbackChanged')}</p>
-      {/if}
-      {#snippet footer()}
-        <Button variant="primary" loading={publicSaving} onclick={savePublicUrl}>{t('settings.server.savePublicUrl')}</Button>
-      {/snippet}
-    </SettingsCard>
-
     <!-- Private allowlist -->
-    <SettingsCard title={t('settings.server.allowlistTitle')} help={t('settings.server.allowlistIntro')}>
+    <SettingsCard id="system-allowlist" title={t('settings.server.allowlistTitle')} help={t('settings.server.allowlistIntro')}>
       {#snippet icon()}<Network class="size-4" aria-hidden="true" />{/snippet}
       {#if allowError}<Banner variant="destructive">{allowError}</Banner>{/if}
       {#if allowlist.length === 0}
@@ -488,7 +488,7 @@
     </SettingsCard>
 
     <!-- Data dir -->
-    <SettingsCard title={t('settings.server.dataDirTitle')} help={t('settings.server.dataDirHint')}>
+    <SettingsCard id="system-data-dir" title={t('settings.server.dataDirTitle')} help={t('settings.server.dataDirHint')}>
       {#snippet icon()}<FolderInput class="size-4" aria-hidden="true" />{/snippet}
       {#if !workersPaused}
         <Banner variant="warning">

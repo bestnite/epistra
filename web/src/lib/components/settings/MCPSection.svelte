@@ -147,7 +147,7 @@
 </script>
 
 <div class="flex flex-col gap-4">
-  <SettingsCard title={t('settings.mcp.endpointTitle')} help={t('settings.mcp.endpointIntro')}>
+  <SettingsCard id="mcp-endpoint" title={t('settings.mcp.endpointTitle')} help={t('settings.mcp.endpointIntro')}>
     {#snippet icon()}<Plug class="size-4" aria-hidden="true" />{/snippet}
     <p class="text-xs text-muted-foreground">{t('settings.mcp.endpointIntro')}</p>
     <div class="mt-3 flex flex-wrap items-center gap-2 rounded-md border border-border bg-muted/20 px-3 py-2">
@@ -159,7 +159,7 @@
     <p class="mt-2 text-xs text-muted-foreground">{t('settings.mcp.reachableHint')}</p>
   </SettingsCard>
 
-  <SettingsCard title={t('settings.mcp.tokensTitle')} help={t('settings.mcp.tokensIntro')}>
+  <SettingsCard id="mcp-tokens" title={t('settings.mcp.tokensTitle')} help={t('settings.mcp.tokensIntro')}>
     {#snippet icon()}<KeyRound class="size-4" aria-hidden="true" />{/snippet}
     {#snippet actions()}
       <Button variant="ghost" size="sm" loading={loading} onclick={loadTokens}>

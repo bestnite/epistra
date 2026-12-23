@@ -306,6 +306,7 @@
   <Banner variant="warning" role="note">{t('settings.privacy.warningBanner')}</Banner>
 
   <RegistryFields
+    id="privacy-remote"
     title={t('settings.privacy.remoteCardTitle')}
     keys={['privacy.remoteDefault', 'privacy.warnSuspiciousLinks', 'privacy.askBeforeExternalLinks', 'privacy.receiptPolicy']}
     {response}
@@ -316,6 +317,7 @@
   />
 
   <SettingsCard
+    id="privacy-exceptions"
     title={t('settings.privacy.exceptionsManagerTitle')}
     help={`${t('settings.privacy.exceptionsIntro')} ${t('settings.privacy.publicSuffixNote')} ${t('settings.privacy.exceptionsOverrideNote')} ${t('settings.privacy.exceptionsOneTimeNote')}`}
   >

@@ -198,7 +198,7 @@
   {/if}
 
   <!-- Status summary -->
-  <SettingsCard title={t('settings.maintenance.statusTitle')} description={lastRefresh ? `${t('settings.maintenance.autoRefresh')} ${fmt(lastRefresh)}` : ''}>
+  <SettingsCard id="maintenance-status" title={t('settings.maintenance.statusTitle')} description={lastRefresh ? `${t('settings.maintenance.autoRefresh')} ${fmt(lastRefresh)}` : ''}>
     {#snippet icon()}<Server class="size-4" aria-hidden="true" />{/snippet}
     {#snippet actions()}
       <label class="flex items-center gap-1.5 text-xs text-muted-foreground"><Checkbox checked={autoRefresh} onCheckedChange={(v) => { autoRefresh = v; }} ariaLabel={t('settings.maintenance.autoRefresh')} /><span>{t('settings.maintenance.autoRefresh')}</span></label>
@@ -246,7 +246,7 @@
   </SettingsCard>
 
   <!-- Sync table -->
-  <SettingsCard title={t('settings.maintenance.syncTitle')} help={t('sidebar.recentListNote')}>
+  <SettingsCard id="maintenance-sync" title={t('settings.maintenance.syncTitle')} help={t('sidebar.recentListNote')}>
     {#snippet icon()}<ListChecks class="size-4" aria-hidden="true" />{/snippet}
     {#if !status || mailboxList().length === 0}
       <p class="rounded-md border border-dashed border-border p-4 text-center text-xs text-muted-foreground">{t('settings.maintenance.noMailboxes')}</p>
@@ -284,7 +284,7 @@
   </SettingsCard>
 
   <!-- Failed jobs -->
-  <SettingsCard title={t('settings.maintenance.failedJobsTitle')} help={`${t('settings.maintenance.jobsTitle')} · ${t('settings.maintenance.replayNote')}`}>
+  <SettingsCard id="maintenance-jobs" title={t('settings.maintenance.failedJobsTitle')} help={`${t('settings.maintenance.jobsTitle')} · ${t('settings.maintenance.replayNote')}`}>
     {#snippet icon()}<BellRing class="size-4" aria-hidden="true" />{/snippet}
     {#snippet actions()}
       <Button variant="ghost" size="sm" loading={jobsLoading} onclick={() => loadJobs()}><RefreshCw class="size-3.5" aria-hidden="true" /> {t('common.refresh')}</Button>

@@ -237,13 +237,13 @@
 </script>
 
 {#if !mailboxId}
-  <SettingsCard title={t('settings.identity.profileTitle')}>
+  <SettingsCard id="identity-profile" title={t('settings.identity.profileTitle')}>
     <p class="text-xs text-muted-foreground">
       {mailboxes.length ? t('settings.identity.profileSelectHint') : t('settings.identity.noMailboxes')}
     </p>
   </SettingsCard>
 {:else if !mailbox}
-  <SettingsCard title={t('settings.identity.profileTitle')}>
+  <SettingsCard id="identity-profile" title={t('settings.identity.profileTitle')}>
     <Banner variant="warning">
       {#snippet icon()}<CircleAlert class="size-4" aria-hidden="true" />{/snippet}
       <span>{t('settings.identity.noMailboxes')}</span>
@@ -331,7 +331,7 @@
     </div>
 
     {#if isImap}
-      <div class="mt-6 border-t border-border pt-5">
+      <div id="identity-sent" class="mt-6 border-t border-border pt-5">
         <h3 class="text-sm font-semibold">{t('settings.identity.sentTitle')}</h3>
         <div class="mt-3 grid gap-3 sm:grid-cols-2">
           <div class="flex flex-col gap-1">

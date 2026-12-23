@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, onMount } from 'svelte';
+  import { onDestroy, onMount, type Snippet } from 'svelte';
   import {
     ApiError, api,
     type ConnectionsResponse, type ConnectionProvider, type Folder, type MailboxTestResult, type MailboxView, type StatusMailbox
@@ -38,9 +38,10 @@
   interface Props {
     mailboxes?: MailboxView[];
     onChanged?: () => void | Promise<void>;
+    children?: Snippet;
   }
 
-  let { mailboxes: propMailboxes = [], onChanged }: Props = $props();
+  let { mailboxes: propMailboxes = [], onChanged, children }: Props = $props();
 
   let providers = $state<ConnectionsResponse['providers'] | null>(null);
   let loading = $state(true);
@@ -841,6 +842,7 @@
   }
 
   const hasProviders = $derived(Boolean(providers));
+  const connectionsLoading = $derived(loading && !providers && mailboxes.length === 0);
 </script>
 
 <div class="flex flex-col gap-4">
@@ -849,30 +851,13 @@
       {#snippet children()}<span>{loadError}</span>{/snippet}
       {#snippet actions()}<Button variant="outline" size="sm" onclick={loadAll}>{t('common.retry')}</Button>{/snippet}
     </Banner>
-  {:else if loading && !providers && mailboxes.length === 0}
+  {:else if connectionsLoading}
     <div class="flex flex-col gap-3"><Skeleton className="h-36 w-full" /><Skeleton className="h-36 w-full" /><Skeleton className="h-28 w-full" /></div>
-  {:else}
-    <!-- OAuth providers -->
-    <SettingsCard title={t('settings.connections.oauthTitle')} bodyClass="p-0">
-      {#snippet icon()}<KeyRound class="size-4" aria-hidden="true" />{/snippet}
-      <ul class="divide-y divide-border">
-        {#each providerMeta as p (p.id)}
-          <li class="flex flex-wrap items-center justify-between gap-2 px-5 py-3">
-            <div class="flex flex-wrap items-center gap-2">
-              <h3 class="text-sm font-semibold">{p.name}</h3>
-              {#if p.configured}<Badge variant="success">{t('settings.connections.connected')}</Badge>{:else}<Badge variant="outline">{t('settings.connections.providerNotConfigured')}</Badge>{/if}
-            </div>
-            <div class="flex flex-wrap items-center gap-1.5">
-              <Button variant="outline" size="sm" disabled={!p.configured} onclick={() => authorize(p.id)}><Link2 class="size-3.5" aria-hidden="true" /> {p.id === 'gmail' ? t('settings.connections.connectGmail') : t('settings.connections.connectGraph')}</Button>
-              <Button variant="ghost" size="sm" onclick={() => openProviderEdit(p.id)}><Pencil class="size-3.5" aria-hidden="true" /> {t('common.edit')}</Button>
-            </div>
-          </li>
-        {/each}
-      </ul>
-    </SettingsCard>
+  {/if}
 
+  {#if !loadError && !connectionsLoading}
     <!-- Mailboxes -->
-    <SettingsCard title={t('settings.connections.mailboxesTitle')} bodyClass="p-0">
+    <SettingsCard id="mailboxes-connected" title={t('settings.connections.mailboxesTitle')} bodyClass="p-0">
       {#snippet icon()}<Mail class="size-4" aria-hidden="true" />{/snippet}
       {#snippet actions()}
         <IconButton label={t('common.refresh')} size="sm" disabled={loading} onclick={loadAll}>
@@ -945,6 +930,30 @@
         </ul>
       {/if}
     </SettingsCard>
+  {/if}
+
+  {@render children?.()}
+
+  {#if !loadError && !connectionsLoading}
+    <!-- OAuth providers -->
+    <SettingsCard id="mailboxes-oauth" title={t('settings.connections.oauthTitle')} bodyClass="p-0">
+      {#snippet icon()}<KeyRound class="size-4" aria-hidden="true" />{/snippet}
+      <ul class="divide-y divide-border">
+        {#each providerMeta as p (p.id)}
+          <li class="flex flex-wrap items-center justify-between gap-2 px-5 py-3">
+            <div class="flex flex-wrap items-center gap-2">
+              <h3 class="text-sm font-semibold">{p.name}</h3>
+              {#if p.configured}<Badge variant="success">{t('settings.connections.connected')}</Badge>{:else}<Badge variant="outline">{t('settings.connections.providerNotConfigured')}</Badge>{/if}
+            </div>
+            <div class="flex flex-wrap items-center gap-1.5">
+              <Button variant="outline" size="sm" disabled={!p.configured} onclick={() => authorize(p.id)}><Link2 class="size-3.5" aria-hidden="true" /> {p.id === 'gmail' ? t('settings.connections.connectGmail') : t('settings.connections.connectGraph')}</Button>
+              <Button variant="ghost" size="sm" onclick={() => openProviderEdit(p.id)}><Pencil class="size-3.5" aria-hidden="true" /> {t('common.edit')}</Button>
+            </div>
+          </li>
+        {/each}
+      </ul>
+    </SettingsCard>
+
   {/if}
 </div>
 

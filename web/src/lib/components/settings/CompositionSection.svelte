@@ -269,7 +269,7 @@
 <div class="flex flex-col gap-4">
   <RegistryFields
     title={t('settings.composition.composeSectionTitle')}
-    keys={['compose.mode', 'compose.quoteReplies', 'compose.autosaveDelaySeconds', 'compose.defaultMailboxId']}
+    keys={['compose.mode', 'compose.defaultMailboxId', 'compose.quoteReplies', 'compose.autosaveDelaySeconds']}
     {response}
     {mailboxId}
     {mailboxes}
@@ -277,7 +277,7 @@
     {onSaved}
   />
 
-  <SettingsCard>
+  <SettingsCard id="compose-signature">
     {#snippet head()}
       <div class="card-head">
         <div class="min-w-0">

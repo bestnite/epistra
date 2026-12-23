@@ -253,7 +253,7 @@
   }
 </script>
 
-<SettingsCard title={t('settings.security.authMethodsTitle')} help={t('settings.security.authMethodsIntro')}>
+<SettingsCard id="security-auth-methods" title={t('settings.security.authMethodsTitle')} help={t('settings.security.authMethodsIntro')}>
   {#snippet icon()}<ShieldCheck class="size-4" aria-hidden="true" />{/snippet}
   {#snippet actions()}
     <Button variant="ghost" size="sm" loading={loading} onclick={loadStatus}>
