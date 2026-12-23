@@ -1148,6 +1148,7 @@ export const fr: Record<MessageKey, string> = {
   'settings.compose.senderTitle': 'Identité de l\'expéditeur',
   'settings.compose.senderSelect': 'Sélectionnez une boîte aux lettres en haut pour modifier son nom d\'expéditeur.',
   'settings.runtime.limitsTitle': 'Limites de ressources',
+  'settings.about.title': 'Informations système',
   'settings.about.tagline': 'Client de messagerie web personnel auto-hébergé',
   'settings.about.version': 'Version',
   'settings.about.repository': 'Dépôt',

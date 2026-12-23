@@ -193,7 +193,7 @@
           item('system-allowlist', t('settings.server.allowlistTitle')),
           item('system-data-dir', t('settings.server.dataDirTitle')),
           item('system-database', t('settings.database.title')),
-          item('system-about', t('common.appName'))
+          item('system-about', t('settings.about.title'))
         ];
       case 'security':
         return [

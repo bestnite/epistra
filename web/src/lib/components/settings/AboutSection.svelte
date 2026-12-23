@@ -46,7 +46,7 @@
     <Skeleton className="h-28 w-full" /><Skeleton className="h-20 w-full" />
   </div>
 {:else if status}
-  <SettingsCard id="system-about" title={t('common.appName')} description={t('settings.about.tagline')}>
+  <SettingsCard id="system-about" title={t('settings.about.title')} description={t('settings.about.tagline')}>
     {#snippet icon()}<Info class="size-4" aria-hidden="true" />{/snippet}
     <dl class="grid gap-x-4 gap-y-3 text-xs sm:grid-cols-2">
       <div>

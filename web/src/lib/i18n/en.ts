@@ -1195,6 +1195,7 @@ export const en: Record<MessageKey, string> = {
   'settings.compose.senderTitle': 'Sender identity',
   'settings.compose.senderSelect': 'Select a mailbox at the top to edit its sender name.',
   'settings.runtime.limitsTitle': 'Resource limits',
+  'settings.about.title': 'System information',
   'settings.about.tagline': 'Self-hosted personal webmail client',
   'settings.about.version': 'Version',
   'settings.about.repository': 'Repository',

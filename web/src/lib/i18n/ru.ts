@@ -1148,6 +1148,7 @@ export const ru: Record<MessageKey, string> = {
   'settings.compose.senderTitle': 'Имя отправителя',
   'settings.compose.senderSelect': 'Выберите ящик вверху, чтобы изменить имя отправителя.',
   'settings.runtime.limitsTitle': 'Ограничения ресурсов',
+  'settings.about.title': 'Информация о системе',
   'settings.about.tagline': 'Самостоятельно размещаемый личный веб-клиент почты',
   'settings.about.version': 'Версия',
   'settings.about.repository': 'Репозиторий',

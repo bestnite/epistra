@@ -1194,6 +1194,7 @@ export const zhCN = {
   'settings.compose.senderTitle': '发件人身份',
   'settings.compose.senderSelect': '在顶部选择一个邮箱，编辑它的发件人名称。',
   'settings.runtime.limitsTitle': '资源限制',
+  'settings.about.title': '系统信息',
   'settings.about.tagline': '个人自托管网页邮箱客户端',
   'settings.about.version': '版本',
   'settings.about.repository': '仓库',

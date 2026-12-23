@@ -1148,6 +1148,7 @@ export const ko: Record<MessageKey, string> = {
   'settings.compose.senderTitle': '보낸 사람 정보',
   'settings.compose.senderSelect': '상단에서 메일함을 선택하고 보낸 사람 이름을 편집하세요.',
   'settings.runtime.limitsTitle': '리소스 제한',
+  'settings.about.title': '시스템 정보',
   'settings.about.tagline': '자체 호스팅 개인 웹메일 클라이언트',
   'settings.about.version': '버전',
   'settings.about.repository': '저장소',
