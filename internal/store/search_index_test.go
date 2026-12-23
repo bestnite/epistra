@@ -595,6 +595,86 @@ func seedSearchBenchmark50k(tb testing.TB, s *Store, ctx context.Context) {
 	}))
 }
 
+func TestPostgresMessageSearchTrigramIndex(t *testing.T) {
+	ctx := testCtx(t)
+	s := openTestPostgres(t)
+	if !s.postgresSearchReady() {
+		t.Fatal("PostgreSQL pg_trgm search index was not prepared")
+	}
+	var exists bool
+	noErr(t, s.queryRow(ctx, `SELECT EXISTS(SELECT 1 FROM pg_indexes
+		WHERE schemaname = current_schema() AND indexname = ?)`, pgMessageSearchIndex).Scan(&exists))
+	if !exists {
+		t.Fatalf("index %s was not created", pgMessageSearchIndex)
+	}
+	msgs := []domain.MessageMeta{
+		{ID: "pg1", MailboxID: "mb1", ProviderID: "p1", ThreadKey: "t1",
+			Subject: "PostgresNeedle subject", ReceivedAt: at(10)},
+		{ID: "pg2", MailboxID: "mb1", ProviderID: "p2", ThreadKey: "t2",
+			Subject: "other", To: []domain.Address{{Name: "Recipient", Email: "postgresneedle@example.com"}}, ReceivedAt: at(9)},
+		{ID: "pg3", MailboxID: "mb1", ProviderID: "p3", ThreadKey: "t3",
+			Subject: "100% literal_under", ReceivedAt: at(8)},
+		{ID: "pg4", MailboxID: "mb1", ProviderID: "p4", ThreadKey: "t4",
+			Subject: "hidden", Cc: []domain.Address{{Name: "PostgresNeedle", Email: "cc@example.com"}}, ReceivedAt: at(7)},
+		{ID: "pg5", MailboxID: "mb1", ProviderID: "p5", ThreadKey: "t5",
+			Subject: "unrelated", Snippet: "nothing to see", ReceivedAt: at(6)},
+	}
+	noErr(t, s.Messages().UpsertMessages(ctx, msgs))
+
+	ids := func(rows []domain.MessageMeta) []string {
+		out := make([]string, len(rows))
+		for i := range rows {
+			out[i] = rows[i].ID
+		}
+		return out
+	}
+	got, err := s.Messages().ListMessages(ctx, domain.MessageQuery{MailboxID: "mb1", Search: "postgresneedle", Limit: 50})
+	noErr(t, err)
+	if want := []string{"pg1", "pg2", "pg4"}; !reflect.DeepEqual(ids(got), want) {
+		t.Fatalf("case-insensitive matches = %v, want %v", ids(got), want)
+	}
+	got, err = s.Messages().ListMessages(ctx, domain.MessageQuery{MailboxID: "mb1", Search: "100%", Limit: 50})
+	noErr(t, err)
+	if want := []string{"pg3"}; !reflect.DeepEqual(ids(got), want) {
+		t.Fatalf("percent-escaped matches = %v, want %v", ids(got), want)
+	}
+	got, err = s.Messages().ListMessages(ctx, domain.MessageQuery{MailboxID: "mb1", Search: "PostgresNeedle", Limit: 1})
+	noErr(t, err)
+	if want := []string{"pg1"}; !reflect.DeepEqual(ids(got), want) {
+		t.Fatalf("limited matches = %v, want %v", ids(got), want)
+	}
+	threads, err := s.Messages().ListThreads(ctx, domain.MessageQuery{MailboxID: "mb1", Search: "postgresneedle", Limit: 50})
+	noErr(t, err)
+	if len(threads) != 3 {
+		t.Fatalf("thread matches = %d, want 3", len(threads))
+	}
+
+	var plan []string
+	noErr(t, s.InTx(ctx, func(ds domain.Store) error {
+		ts := ds.(*Store)
+		if _, err := ts.exec(ctx, `SET LOCAL enable_seqscan = off`); err != nil {
+			return err
+		}
+		rows, err := ts.query(ctx, `EXPLAIN (COSTS OFF) SELECT id FROM messages WHERE `+
+			messageSearchPostgresExpr("")+` LIKE ?`, postgresLikeContains("PostgresNeedle"))
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var line string
+			if err := rows.Scan(&line); err != nil {
+				return err
+			}
+			plan = append(plan, line)
+		}
+		return rows.Err()
+	}))
+	if joined := strings.Join(plan, "\n"); !strings.Contains(joined, pgMessageSearchIndex) {
+		t.Fatalf("EXPLAIN did not use %s:\n%s", pgMessageSearchIndex, joined)
+	}
+}
+
 func BenchmarkListMessagesSearchSQLite50k(b *testing.B) {
 	ctx := testCtx(b)
 	s := openTestSQLite(b)
