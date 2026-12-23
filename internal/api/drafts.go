@@ -16,6 +16,7 @@ import (
 type wrDraftListInput struct {
 	Session   string `cookie:"mail_session"`
 	MailboxID string `query:"mailboxId"`
+	Summary   bool   `query:"summary"`
 }
 
 type wrDraftListOutput struct {
@@ -32,7 +33,12 @@ func (s *Server) handleDraftList(ctx context.Context, in *wrDraftListInput) (*wr
 	if err := wrRequireCompose(core); err != nil {
 		return nil, err
 	}
-	drafts, err := core.Compose.ListDrafts(ctx, in.MailboxID)
+	var drafts []domain.Draft
+	if in.Summary {
+		drafts, err = core.Compose.ListDraftSummaries(ctx, in.MailboxID)
+	} else {
+		drafts, err = core.Compose.ListDrafts(ctx, in.MailboxID)
+	}
 	if err != nil {
 		return nil, MapError(err)
 	}

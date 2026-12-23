@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/mail"
 	"regexp"
-	"sort"
 	"strings"
 	"time"
 
@@ -777,11 +776,16 @@ func (s *Service) ListDrafts(ctx context.Context, mailboxID string) ([]domain.Dr
 		return nil, err
 	}
 	mailboxID = strings.TrimSpace(mailboxID)
-	var all []domain.Draft
 	if mailboxID != "" {
 		if _, err := s.lookupMailbox(ctx, mailboxID); err != nil {
 			return nil, err
 		}
+	}
+	if repo, ok := s.store.Drafts().(editableDraftLister); ok {
+		return repo.ListEditableDrafts(ctx, mailboxID)
+	}
+	var all []domain.Draft
+	if mailboxID != "" {
 		ds, err := s.allDraftsForMailbox(ctx, mailboxID)
 		if err != nil {
 			return nil, err
@@ -806,12 +810,7 @@ func (s *Service) ListDrafts(ctx context.Context, mailboxID string) ([]domain.Dr
 			out = append(out, d)
 		}
 	}
-	sort.SliceStable(out, func(i, j int) bool {
-		if !out[i].UpdatedAt.Equal(out[j].UpdatedAt) {
-			return out[i].UpdatedAt.After(out[j].UpdatedAt)
-		}
-		return out[i].ID < out[j].ID
-	})
+	sortDraftsByUpdated(out)
 	return out, nil
 }
 

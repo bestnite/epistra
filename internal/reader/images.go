@@ -113,6 +113,20 @@ func (s *Service) prefetchAllowedImages(ctx context.Context, lm *loadedMessage, 
 	return saved, nil
 }
 
+// rawRemoteImageByID uses the sanitizer's sequential IDs as an O(1) lookup and
+// falls back to a scan only if a caller supplies a non-sequential list.
+func rawRemoteImageByID(images []rawRemoteImage, imageID int) (rawRemoteImage, bool) {
+	if imageID > 0 && imageID <= len(images) && images[imageID-1].ID == imageID {
+		return images[imageID-1], true
+	}
+	for _, img := range images {
+		if img.ID == imageID {
+			return img, true
+		}
+	}
+	return rawRemoteImage{}, false
+}
+
 // CachedRemoteImage serves a previously prefetched privacy-permitted image
 // only after re-evaluating the current remote-content policy.
 func (s *Service) CachedRemoteImage(ctx context.Context, sessionID, messageID string, imageID int) ([]byte, string, error) {
@@ -127,22 +141,19 @@ func (s *Service) CachedRemoteImage(ctx context.Context, sessionID, messageID st
 	if san == nil {
 		san = sanitizeHTML(lm.parsed, lm.raw, s.inlineLimits)
 	}
+	target, found := rawRemoteImageByID(san.Images, imageID)
+	if !found {
+		return nil, "", domain.Errorf(domain.ErrNotFound, "image not found")
+	}
 	remoteDefault, rerr := s.cfg.Settings.String(ctx, lm.mailboxID, "privacy.remoteDefault")
 	if rerr != nil {
 		return nil, "", unavailable("settings read failed")
 	}
-	rv, disabled := s.evaluateRemote(ctx, lm, san.Images, sessionID, remoteDefault)
+	rv, disabled := s.evaluateRemotePolicy(ctx, lm, []rawRemoteImage{target}, sessionID, remoteDefault)
 	if disabled != "" {
 		return nil, "", domain.Errorf(domain.ErrNotFound, "image not found")
 	}
-	allowed := false
-	for _, img := range rv.Images {
-		if img.ID == imageID && !img.Blocked {
-			allowed = true
-			break
-		}
-	}
-	if !allowed {
+	if len(rv.Images) != 1 || rv.Images[0].ID != imageID || rv.Images[0].Blocked {
 		return nil, "", domain.Errorf(domain.ErrNotFound, "image not found")
 	}
 	data, err := s.loadCachedImage(lm, imageID)

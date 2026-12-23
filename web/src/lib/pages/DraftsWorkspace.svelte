@@ -58,6 +58,11 @@
   let loaded = $state(false);
   let loadError = $state('');
   let refreshing = $state(false);
+  let listMode = $state<'summary' | 'full'>('summary');
+  let fullSearchAttempt = $state('');
+  let detail = $state<Draft | null>(null);
+  let detailError = $state('');
+  let detailToken = 0;
   let query = $state(router.route.query.get('draftQ') || '');
   let mailboxFilter = $state(router.route.query.get('draftMailbox') || '');
   let committedQuery = router.route.query.get('draftQ') || '';
@@ -90,12 +95,17 @@
     { value: '', label: t('drafts.allMailboxes') },
     ...mailboxes.map((m) => ({ value: m.id, label: m.name || m.email || m.id }))
   ]);
+  const needsFullList = $derived(Boolean(query.trim()) && listMode !== 'full' && loaded);
+  const searchLoading = $derived(needsFullList && (loading || refreshing || fullSearchAttempt !== query.trim()));
+  const searchFailed = $derived(needsFullList && !searchLoading && Boolean(loadError));
   const visibleDrafts = $derived.by(() => {
     const needle = query.trim().toLowerCase();
+    // A failed full-text request cannot be replaced by filtering short previews.
+    if (searchFailed) return [];
     return drafts
       .filter((d) => {
         if (mailboxFilter && d.mailboxId !== mailboxFilter) return false;
-        if (!needle) return true;
+        if (!needle || searchLoading) return true;
         const mailbox = mailboxById.get(d.mailboxId);
         const haystack = [
           d.subject || '',
@@ -115,10 +125,14 @@
         return diff !== 0 ? diff : b.id.localeCompare(a.id);
       });
   });
-  const selectedDraft = $derived(drafts.find((d) => d.id === selectedDraftId) || null);
+  const selectedRow = $derived(drafts.find((d) => d.id === selectedDraftId) || null);
+  const selectedFullDraft = $derived(listMode === 'full' ? selectedRow :
+    detail && selectedRow && detail.id === selectedRow.id && detail.version === selectedRow.version ? detail : null);
+  const selectedDraft = $derived(selectedFullDraft ?? selectedRow);
   const hasFilters = $derived(Boolean(query.trim() || mailboxFilter));
   const selectedDrafts = $derived(visibleDrafts.filter((d) => selectedIds.has(d.id)));
   const allVisibleSelected = $derived(visibleDrafts.length > 0 && selectedDrafts.length === visibleDrafts.length);
+  const listBusy = $derived(loading || refreshing || searchLoading);
   const batchProgressText = $derived.by(() => {
     if (!batchBusy) return '';
     const params = { done: batchProgress.done, total: batchProgress.total };
@@ -156,7 +170,7 @@
 
   // Drop a preview selection that is no longer part of the loaded or filtered list.
   $effect(() => {
-    if (!loaded || loading || !selectedDraftId) return;
+    if (!loaded || loading || searchFailed || !selectedDraftId) return;
     if (!visibleDrafts.some((d) => d.id === selectedDraftId)) goToDrafts({ draft: null }, true);
   });
 
@@ -165,10 +179,34 @@
     if (id && previewViewport) previewViewport.scrollTop = 0;
   });
 
+  // The summary list carries only a bounded preview. Load the full draft when
+  // one row is selected so the preview pane always shows complete content.
+  $effect(() => {
+    const row = selectedRow;
+    if (row && !selectedFullDraft && !searchLoading && !destroyed) void loadDraftDetail(row);
+    return () => { detailToken += 1; };
+  });
+
+  // Local full-text filtering needs complete bodies. Load the full list
+  // lazily on the first search term and keep using it while search is active.
+  $effect(() => {
+    const needle = query.trim();
+    if (!needle) {
+      if (fullSearchAttempt) {
+        fullSearchAttempt = '';
+        if (loaded && listMode === 'summary') loadError = '';
+      }
+      return;
+    }
+    if (!loaded || destroyed || batchBusy || busyId || deleteBusy || loading || refreshing || listMode === 'full') return;
+    if (fullSearchAttempt === needle) return;
+    void load(false);
+  });
+
   onMount(() => {
     void load(true);
     const release = resources.subscribe((event) => {
-      if (document.hidden || loading || refreshing || batchBusy || busyId || deleteBusy) return;
+      if (document.hidden || loading || refreshing || searchLoading || batchBusy || busyId || deleteBusy) return;
       if (event.kind === 'drafts' && event.op !== 'sent') {
         void load(false);
         return;
@@ -180,6 +218,7 @@
     return () => {
       destroyed = true;
       loadSeq += 1;
+      detailToken += 1;
       release();
     };
   });
@@ -198,6 +237,8 @@
 
   async function load(initial: boolean) {
     if (!initial && (loading || refreshing)) return;
+    const summary = !query.trim();
+    fullSearchAttempt = query.trim();
     const token = ++loadSeq;
     const epoch = resources.epoch;
     const countRevision = resources.draftRevision;
@@ -208,13 +249,14 @@
       refreshing = true;
     }
     try {
-      const res = await api.drafts.list();
+      const res = summary ? await api.drafts.list(undefined, true) : await api.drafts.list();
       if (token !== loadSeq || destroyed || epoch !== resources.epoch) return;
       if (!Array.isArray(res.drafts)) throw new Error('invalid draft list');
       const editable = res.drafts.map(normalizeDraft).filter((d) => !d.status || d.status === 'draft');
       loadedRevision = countRevision;
       lastLoaded = Date.now();
       drafts = editable;
+      listMode = summary ? 'summary' : 'full';
       loaded = true;
       loadError = '';
       // Only a complete global editable list from the current session may
@@ -222,13 +264,34 @@
       if (countRevision === resources.draftRevision) resources.setDraftCount(editable.length);
     } catch (err) {
       if (token !== loadSeq || destroyed || epoch !== resources.epoch) return;
-      if (initial || !loaded) loadError = localizeError(err);
+      if (initial || !loaded || needsFullList) loadError = localizeError(err);
       else app.toast({ title: t('drafts.loadError', { reason: localizeError(err) }), variant: 'destructive' });
     } finally {
       if (token === loadSeq && !destroyed) {
         loading = false;
         refreshing = false;
       }
+    }
+  }
+
+  async function loadDraftDetail(row: Draft) {
+    const token = ++detailToken;
+    const epoch = resources.epoch;
+    detailError = '';
+    try {
+      const res = await api.drafts.get(row.id);
+      if (token !== detailToken || destroyed || epoch !== resources.epoch) return;
+      if (selectedRow?.id !== row.id || selectedRow.version !== row.version || listMode === 'full') return;
+      if (!res?.draft || res.draft.id !== row.id) throw new Error('invalid draft detail');
+      if (res.draft.version < row.version || (res.draft.status && res.draft.status !== 'draft')) {
+        detailError = t('compose.conflictTitle');
+        return;
+      }
+      const latest = normalizeDraft(res.draft);
+      detail = latest;
+      if (latest.version > row.version) drafts = drafts.map((d) => d.id === row.id ? latest : d);
+    } catch (err) {
+      if (token === detailToken && !destroyed && epoch === resources.epoch) detailError = localizeError(err);
     }
   }
 
@@ -297,35 +360,39 @@
     const rawText = (d.bodyText || '').trim();
     if (rawText) return rawText.replace(/\s+/g, ' ').trim();
     const rawHtml = (d.bodyHtml || '').trim();
-    if (!rawHtml) return '';
-    try {
-      const doc = new DOMParser().parseFromString(rawHtml, 'text/html');
-      doc.querySelectorAll('script, style, noscript').forEach((el) => el.remove());
-      return (doc.body.textContent || '').replace(/\s+/g, ' ').trim();
-    } catch {
-      return rawHtml.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+    if (rawHtml) {
+      try {
+        const doc = new DOMParser().parseFromString(rawHtml, 'text/html');
+        doc.querySelectorAll('script, style, noscript').forEach((el) => el.remove());
+        return (doc.body.textContent || '').replace(/\s+/g, ' ').trim();
+      } catch {
+        return rawHtml.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+      }
     }
+    return (d.preview || '').trim();
   }
 
   function draftBody(d: Draft): string {
     const rawText = (d.bodyText || '').trim();
     if (rawText) return rawText;
     const rawHtml = (d.bodyHtml || '').trim();
-    if (!rawHtml) return '';
-    try {
-      const doc = new DOMParser().parseFromString(rawHtml, 'text/html');
-      doc.querySelectorAll('script, style, noscript').forEach((el) => el.remove());
-      doc.querySelectorAll('br').forEach((el) => el.replaceWith('\n'));
-      doc.querySelectorAll('p, div, li, tr, h1, h2, h3, h4, h5, h6').forEach((el) => el.append('\n'));
-      return (doc.body.textContent || '').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
-    } catch {
-      return rawHtml
-        .replace(/<br\s*\/?>/gi, '\n')
-        .replace(/<\/(?:p|div|li|tr|h[1-6])>/gi, '\n')
-        .replace(/<[^>]+>/g, ' ')
-        .replace(/\n{3,}/g, '\n\n')
-        .trim();
+    if (rawHtml) {
+      try {
+        const doc = new DOMParser().parseFromString(rawHtml, 'text/html');
+        doc.querySelectorAll('script, style, noscript').forEach((el) => el.remove());
+        doc.querySelectorAll('br').forEach((el) => el.replaceWith('\n'));
+        doc.querySelectorAll('p, div, li, tr, h1, h2, h3, h4, h5, h6').forEach((el) => el.append('\n'));
+        return (doc.body.textContent || '').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+      } catch {
+        return rawHtml
+          .replace(/<br\s*\/?>/gi, '\n')
+          .replace(/<\/(?:p|div|li|tr|h[1-6])>/gi, '\n')
+          .replace(/<[^>]+>/g, ' ')
+          .replace(/\n{3,}/g, '\n\n')
+          .trim();
+      }
     }
+    return (d.preview || '').trim();
   }
 
   function draftRecipients(d: Draft): Address[] {
@@ -416,7 +483,7 @@
   }
 
   function toggleSelectMode() {
-    if (batchBusy) return;
+    if (batchBusy || searchLoading) return;
     selectMode = !selectMode;
     if (!selectMode) selectedIds = new Set();
   }
@@ -428,7 +495,7 @@
   }
 
   function toggleSelect(id: string, checked: boolean) {
-    if (batchBusy) return;
+    if (batchBusy || searchLoading) return;
     const next = new Set(selectedIds);
     if (checked) next.add(id);
     else next.delete(id);
@@ -436,23 +503,26 @@
   }
 
   function toggleAllVisible(checked: boolean) {
-    if (batchBusy) return;
+    if (batchBusy || searchLoading) return;
     selectedIds = checked ? new Set(visibleDrafts.map((d) => d.id)) : new Set();
   }
 
   function handleDraftClick(d: Draft) {
     if (batchBusy) return;
-    if (selectMode) toggleSelect(d.id, !selectedIds.has(d.id));
+    if (selectMode) {
+      if (searchLoading) return;
+      toggleSelect(d.id, !selectedIds.has(d.id));
+    }
     else selectDraft(d.id);
   }
 
   function askBatchSend() {
-    if (batchBusy || selectedDrafts.length === 0) return;
+    if (batchBusy || searchLoading || selectedDrafts.length === 0) return;
     batchSendOpen = true;
   }
 
   function askBatchDiscard() {
-    if (batchBusy || selectedDrafts.length === 0) return;
+    if (batchBusy || searchLoading || selectedDrafts.length === 0) return;
     batchDiscardOpen = true;
   }
 
@@ -477,7 +547,7 @@
   }
 
   async function confirmBatchSend() {
-    if (batchBusy) return;
+    if (batchBusy || searchLoading) return;
     const targets = selectedDrafts.map((d) => ({ id: d.id, version: d.version, label: subjectLabel(d) }));
     batchSendOpen = false;
     if (!targets.length) return;
@@ -534,7 +604,7 @@
   }
 
   async function confirmBatchDiscard() {
-    if (batchBusy) return;
+    if (batchBusy || searchLoading) return;
     const targets = selectedDrafts.map((d) => ({ id: d.id, label: subjectLabel(d) }));
     batchDiscardOpen = false;
     if (!targets.length) return;
@@ -593,13 +663,18 @@
   function rowItems(d: Draft): MenuItem[] {
     return [
       { label: t('drafts.open'), icon: Pencil, onSelect: () => openDraft(d) },
-      { label: t('drafts.duplicate'), icon: Copy, onSelect: () => void duplicateDraft(d) },
+      {
+        label: t('drafts.duplicate'),
+        icon: Copy,
+        disabled: Boolean(busyId) || searchLoading,
+        onSelect: () => void duplicateDraft(d)
+      },
       {
         label: t('drafts.discard'),
         icon: Trash2,
         destructive: true,
         separatorBefore: true,
-        disabled: Boolean(busyId),
+        disabled: Boolean(busyId) || searchLoading,
         onSelect: () => askDiscard(d)
       }
     ];
@@ -620,7 +695,7 @@
         <IconButton
           label={selectMode ? t('drafts.exitSelectMode') : t('drafts.selectMode')}
           active={selectMode}
-          disabled={batchBusy || (!selectMode && visibleDrafts.length === 0)}
+          disabled={batchBusy || searchLoading || (!selectMode && visibleDrafts.length === 0)}
           onclick={toggleSelectMode}
         >
           <CheckCheck class="size-4" aria-hidden="true" />
@@ -630,17 +705,17 @@
         {/if}
       </div>
       <IconButton
-        label={refreshing ? t('sidebar.refreshing') : t('drafts.refresh')}
-        disabled={loading || refreshing || batchBusy}
+        label={refreshing || searchLoading ? t('sidebar.refreshing') : t('drafts.refresh')}
+        disabled={listBusy || batchBusy}
         onclick={() => void load(false)}
       >
-        {#if refreshing}
+        {#if refreshing || searchLoading}
           <LoaderCircle class="size-4 animate-spin" aria-hidden="true" />
         {:else}
           <RefreshCw class="size-4" aria-hidden="true" />
         {/if}
       </IconButton>
-      <IconButton label={t('drafts.compose')} disabled={batchBusy} onclick={composeNew}>
+      <IconButton label={t('drafts.compose')} disabled={batchBusy || searchLoading} onclick={composeNew}>
         <Pencil class="size-4" aria-hidden="true" />
       </IconButton>
     </header>
@@ -697,7 +772,7 @@
               label={t('drafts.selectAllVisible')}
               size="sm"
               active={allVisibleSelected}
-              disabled={visibleDrafts.length === 0}
+              disabled={visibleDrafts.length === 0 || searchLoading}
               onclick={() => toggleAllVisible(!allVisibleSelected)}
             >
               <ListChecks class="size-3.5" aria-hidden="true" />
@@ -705,7 +780,7 @@
             <IconButton
               label={t('drafts.batchSend')}
               size="sm"
-              disabled={selectedDrafts.length === 0}
+              disabled={selectedDrafts.length === 0 || searchLoading}
               onclick={askBatchSend}
             >
               <Send class="size-3.5" aria-hidden="true" />
@@ -713,7 +788,7 @@
             <IconButton
               label={t('drafts.batchDiscard')}
               size="sm"
-              disabled={selectedDrafts.length === 0}
+              disabled={selectedDrafts.length === 0 || searchLoading}
               onclick={askBatchDiscard}
             >
               <Trash2 class="size-3.5" aria-hidden="true" />
@@ -726,7 +801,7 @@
       </div>
     {/if}
 
-    {#if loadError && drafts.length > 0}
+    {#if loadError && drafts.length > 0 && !needsFullList}
       <Banner variant="destructive" className="mx-3 mb-2">
         {#snippet actions()}
           <Button variant="outline" size="sm" onclick={() => void load(true)}>{t('common.retry')}</Button>
@@ -756,7 +831,7 @@
               </div>
             {/each}
           </div>
-        {:else if loadError && !loaded}
+        {:else if loadError && (!loaded || searchFailed)}
           <div class="panel flex flex-col items-start gap-3">
             <p class="flex items-start gap-2 text-sm text-destructive" role="alert">
               <CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
@@ -799,7 +874,7 @@
                   <div class="draft-card-check">
                     <Checkbox
                       checked={selectedIds.has(d.id)}
-                      disabled={batchBusy}
+                      disabled={batchBusy || searchLoading}
                       ariaLabel={t('drafts.selectDraft', { subject })}
                       onCheckedChange={(value) => toggleSelect(d.id, Boolean(value))}
                     />
@@ -876,7 +951,7 @@
       <Button
         variant="primary"
         size="sm"
-        disabled={batchBusy || busyId === selectedDraft.id || deleteBusy}
+        disabled={batchBusy || searchLoading || busyId === selectedDraft.id || deleteBusy}
         onclick={() => openDraft(selectedDraft)}
       >
         <Pencil class="size-3.5" aria-hidden="true" />
@@ -884,14 +959,14 @@
       </Button>
       <IconButton
         label={t('drafts.duplicate')}
-        disabled={batchBusy || Boolean(busyId)}
+        disabled={batchBusy || searchLoading || Boolean(busyId)}
         onclick={() => void duplicateDraft(selectedDraft)}
       >
         <Copy class="size-4" aria-hidden="true" />
       </IconButton>
       <IconButton
         label={t('drafts.discard')}
-        disabled={batchBusy || deleteBusy}
+        disabled={batchBusy || searchLoading || deleteBusy}
         onclick={() => askDiscard(selectedDraft)}
       >
         <Trash2 class="size-4" aria-hidden="true" />
@@ -949,9 +1024,19 @@
         </dl>
         <div class="mt-6 border-t border-border pt-4">
           <h3 class="text-xs font-medium uppercase tracking-wide text-muted-foreground">{t('drafts.bodyLabel')}</h3>
+          {#if !selectedFullDraft && detailError}
+            <Banner variant="destructive">
+              {#snippet actions()}
+                <Button variant="outline" size="sm" onclick={() => void loadDraftDetail(selectedDraft)}>{t('common.retry')}</Button>
+              {/snippet}
+              <span>{t('drafts.loadError', { reason: detailError })}</span>
+            </Banner>
+          {:else if !selectedFullDraft}
+            <p role="status" class="mt-2 text-sm text-muted-foreground">{t('drafts.loading')}</p>
+          {/if}
           {#if bodyText}
             <div class="draft-preview-body mt-2">{bodyText}</div>
-          {:else}
+          {:else if selectedFullDraft}
             <p class="mt-2 text-sm text-muted-foreground">{t('drafts.noBody')}</p>
           {/if}
         </div>

@@ -35,6 +35,34 @@ type messageContent struct {
 	extraAttachments []persistedAttachment
 	attachmentRefs   map[string]string
 	size             int64
+	// forwardSafe is derived once from the immutable content for forwarding.
+	forwardSafe bool
+	// senderAuth caches positive aligned-DKIM evidence for this content only.
+	senderAuth senderAuthCache
+}
+
+const senderAuthCacheTTL = time.Minute
+
+type senderAuthOutcome uint8
+
+const (
+	senderAuthUnknown senderAuthOutcome = iota
+	senderAuthRejected
+	senderAuthVerified
+)
+
+type senderAuthFlight struct {
+	done    chan struct{}
+	outcome senderAuthOutcome
+}
+
+// senderAuthCache is per messageContent. Mutexes and in-flight state never
+// leave the content, so two message versions can never share evidence.
+type senderAuthCache struct {
+	mu        sync.Mutex
+	verified  bool
+	expiresAt time.Time
+	flight    *senderAuthFlight
 }
 
 func contentMemorySize(c *messageContent) int64 {

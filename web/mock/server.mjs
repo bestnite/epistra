@@ -939,13 +939,19 @@ async function handleApi(req, res, url) {
   if (remoteGrantMatch) {
     const id = decodeURIComponent(remoteGrantMatch[1]);
     if (method === 'DELETE') return send(res, 200, { ok: true });
-    const target = jsonBody.target || {};
+    const origins = new Set(jsonBody.origins ?? [jsonBody.target?.origin]);
     const detail = buildDetail(id);
-    if (detail && target.origin) {
-      for (const site of detail.viewer.remote.sites) if (site.origin === target.origin) site.oneTimeGranted = true;
-      for (const img of detail.viewer.remote.images) if (img.origin === target.origin) img.blocked = false;
+    if (detail) {
+      const { sites, images } = detail.viewer.remote;
+      for (const site of sites) {
+        if (!site.eligible || !origins.has(site.origin)) continue;
+        site.oneTimeGranted = true;
+        site.decision = 'allow';
+        for (const img of images) if (img.origin === site.origin) img.blocked = false;
+      }
+      detail.viewer.remote.blocked = images.some((img) => img.blocked);
     }
-    return send(res, 200, { viewer: detail ? detail.viewer : undefined });
+    return send(res, 200, detail);
   }
 
   // Drafts
@@ -954,7 +960,13 @@ async function handleApi(req, res, url) {
   }
   if (p === '/api/drafts' && method === 'GET') {
     const mailboxId = q.get('mailboxId') || '';
-    const drafts = editableDrafts(mailboxId).map(publicDraft);
+    const summary = q.get('summary') === 'true';
+    const drafts = editableDrafts(mailboxId).map((d) => {
+      if (!summary) return publicDraft(d);
+      const { bodyText, bodyHtml, quoteHtml, quoteText, ...row } = d;
+      const preview = (bodyText?.trim() || stripHtml(bodyHtml || '')).replace(/\s+/g, ' ').trim();
+      return { ...row, preview: Array.from(preview).slice(0, 400).join('') };
+    });
     return send(res, 200, { drafts });
   }
   if (p === '/api/drafts' && method === 'POST') {

@@ -147,6 +147,7 @@ func TestRemoteExceptionPrecedenceAndBlocks(t *testing.T) {
 	// Unaligned signature -> no evidence -> blocked.
 	e.clearExceptions()
 	e.settings.addException("", domain.PrivacyException{Type: "sender_domain", Value: "example.com", Decision: "allow"})
+	e.advance(senderAuthCacheTTL)
 	e.setDKIM(DKIMSignature{Domain: "other.net", HeaderKeys: []string{"from", "subject"}})
 	d = e.detail("html")
 	if d.Viewer.Remote.Images[0].URL != "" || !strings.Contains(d.Viewer.Remote.Images[0].Reason, "sender_allow_unverified") {

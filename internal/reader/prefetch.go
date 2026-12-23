@@ -16,7 +16,7 @@ func (s *Service) Prefetch(ctx context.Context, mailboxID, messageID, providerID
 	}
 	_ = mailboxID
 	_ = providerID
-	lm, err := s.loadMessageWithOptions(ctx, messageID, true)
+	lm, err := s.loadMessage(ctx, messageID)
 	if err != nil {
 		return 0, err
 	}

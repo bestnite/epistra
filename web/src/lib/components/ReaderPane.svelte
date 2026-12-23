@@ -738,12 +738,31 @@
     await refreshActiveDetail(true);
   }
 
-  function applyGrantResponse(res: unknown) {
-    if (!detail) return;
+  interface GrantFailureView {
+    origin: string;
+    reason: string;
+  }
+
+  function parseGrantFailures(raw: unknown): GrantFailureView[] {
+    if (!Array.isArray(raw)) return [];
+    const out: GrantFailureView[] = [];
+    for (const item of raw) {
+      if (!item || typeof item !== 'object') continue;
+      const rec = item as Record<string, unknown>;
+      const origin = typeof rec.origin === 'string' ? rec.origin : '';
+      if (!origin) continue;
+      out.push({ origin, reason: typeof rec.reason === 'string' ? rec.reason : '' });
+    }
+    return out;
+  }
+
+  function applyGrantResponse(res: unknown): GrantFailureView[] {
+    if (!detail) return [];
     const id = detail.message.id;
     getGrantState(id).maybe = true;
     invalidateCachedMessage(id);
     const raw = (res && typeof res === 'object' ? res : {}) as Record<string, unknown>;
+    const failures = parseGrantFailures(raw.failedOrigins);
     const maybeViewer = (raw?.viewer ?? (raw && ('html' in raw || 'remote' in raw) ? raw : null)) as MessageViewer | null;
     if (maybeViewer) {
       detail = {
@@ -754,6 +773,7 @@
     } else {
       void refreshViewer();
     }
+    return failures;
   }
 
   $effect(() => {
@@ -1125,6 +1145,16 @@
     return site.decision || '';
   }
 
+  function grantFailureText(reason: string): string {
+    const r = (reason || '').toLowerCase();
+    if (r === 'blocked_by_exception') return t('remote.reasonExceptionBlock');
+    if (r === 'target_not_relevant' || r === 'invalid_target') return t('remote.reasonIneligible');
+    if (r === 'junk') return t('remote.reasonJunk');
+    if (r === 'phishing') return t('remote.reasonPhishing');
+    if (r === 'auth_evidence_missing') return t('remote.reasonSenderAuth');
+    return reasonText(r);
+  }
+
   async function loadOnce(origin: string) {
     if (!detail) return;
     if (contentMode !== 'html' || junkBlocked) {
@@ -1175,55 +1205,49 @@
       app.toast({ title: t('remote.junkDisabled'), variant: 'warning' });
       return;
     }
+    if (actionBusy) return;
     const origins = [...new Set(detail.viewer.remote.sites.filter((s) => s.eligible && !s.oneTimeGranted).map((s) => s.origin))];
     if (!origins.length) return;
     const id = detail.message.id;
     const grantSession = resources.epoch;
     actionBusy = 'all-sites';
-    let failures = 0;
-    let lastErr = '';
+    beginGrantAttempt(id);
+    let res: unknown = null;
+    let failure: unknown = null;
     try {
-      for (const origin of origins) {
-        if (!isCurrentGrantView(id, grantSession)) break;
-        beginGrantAttempt(id);
-        let res: unknown = null;
-        let failure: unknown = null;
-        try {
-          res = await api.messages.remoteGrant(id, { type: 'origin', origin });
-        } catch (err) {
-          failure = err;
-        } finally {
-          endGrantAttempt(id);
-        }
-        if (failure) {
-          failures += 1;
-          lastErr = localizeError(failure);
-          continue;
-        }
-        if (isCurrentGrantView(id, grantSession)) {
-          if (detail?.message.id === id) {
-            applyGrantResponse(res);
-          } else {
-            getGrantState(id).maybe = true;
-            invalidateCachedMessage(id);
-          }
-        } else if (grantSession === resources.epoch) {
-          requestRevoke(id);
-          break;
-        } else {
-          break;
-        }
-      }
-      if (!isCurrentGrantView(id, grantSession)) {
-        if (grantSession === resources.epoch) requestRevoke(id);
-        return;
-      }
-      if (detail?.message.id === id) await refreshViewer();
-      if (failures > 0) {
-        app.toast({ title: t('remote.loadSomeFailed'), description: lastErr, variant: 'warning' });
-      }
+      res = await api.messages.remoteGrantOrigins(id, origins);
+    } catch (err) {
+      failure = err;
     } finally {
+      endGrantAttempt(id);
       actionBusy = '';
+    }
+    if (failure) {
+      if (isCurrentGrantView(id, grantSession)) {
+        if (detail?.message.id === id) {
+          app.toast({ title: t('remote.loadFailed', { reason: localizeError(failure) }), variant: 'destructive' });
+        } else {
+          getGrantState(id).maybe = true;
+          invalidateCachedMessage(id);
+        }
+      } else if (grantSession === resources.epoch) {
+        requestRevoke(id);
+      }
+      return;
+    }
+    if (!isCurrentGrantView(id, grantSession)) {
+      if (grantSession === resources.epoch) requestRevoke(id);
+      return;
+    }
+    if (detail?.message.id !== id) {
+      getGrantState(id).maybe = true;
+      invalidateCachedMessage(id);
+      return;
+    }
+    const failed = applyGrantResponse(res);
+    if (failed.length > 0) {
+      const reason = [...new Set(failed.map((f) => grantFailureText(f.reason)).filter(Boolean))].join(' · ');
+      app.toast({ title: t('remote.loadSomeFailed'), description: reason || undefined, variant: 'warning' });
     }
   }
 

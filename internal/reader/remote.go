@@ -13,9 +13,22 @@ import (
 )
 
 type remoteGrant struct {
-	typ    string       // "origin", "sender", "sender_domain"
-	value  string       // normalized origin, email or domain
-	images map[int]bool // nil means every image in the message
+	typ   string // "origin", "sender", "sender_domain"
+	value string // normalized origin, email or domain
+}
+
+// Published maps are immutable. A nil image set grants the entire target.
+type remoteGrants map[remoteGrant]map[int]bool
+
+func (grants remoteGrants) allows(typ, value string, id int) bool {
+	images, ok := grants[remoteGrant{typ, value}]
+	return ok && (images == nil || images[id])
+}
+
+// RemoteGrantFailure describes one origin that a batch grant did not apply.
+type RemoteGrantFailure struct {
+	Origin string `json:"origin"`
+	Reason string `json:"reason"`
 }
 
 func grantKey(sessionID, messageID string) string {
@@ -36,41 +49,28 @@ func mergeGrantImages(a, b map[int]bool) map[int]bool {
 	return out
 }
 
-func (s *Service) snapshotGrants(sessionID, messageID string) []remoteGrant {
+func (s *Service) snapshotGrants(sessionID, messageID string) remoteGrants {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	list := s.grants[grantKey(sessionID, messageID)]
-	if len(list) == 0 {
-		return nil
-	}
-	out := make([]remoteGrant, len(list))
-	for i, g := range list {
-		out[i] = remoteGrant{typ: g.typ, value: g.value, images: g.images}
-	}
-	return out
+	return s.grants[grantKey(sessionID, messageID)]
 }
 
-func grantMatchesImage(g remoteGrant, img rawRemoteImage, senderEmail, senderDomain string) bool {
-	switch g.typ {
-	case "origin":
-		if g.value != img.Origin {
-			return false
-		}
-	case "sender":
-		if senderEmail == "" || g.value != senderEmail {
-			return false
-		}
-	case "sender_domain":
-		if senderDomain == "" || g.value != senderDomain {
-			return false
-		}
-	default:
-		return false
+func (s *Service) addGrants(sessionID, messageID string, additions remoteGrants) {
+	key := grantKey(sessionID, messageID)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	current := s.grants[key]
+	next := make(remoteGrants, len(current)+len(additions))
+	for target, images := range current {
+		next[target] = images
 	}
-	if g.images != nil && !g.images[img.ID] {
-		return false
+	for target, images := range additions {
+		if old, ok := current[target]; ok {
+			images = mergeGrantImages(old, images)
+		}
+		next[target] = images
 	}
-	return true
+	s.grants[key] = next
 }
 
 func normalizedSenderEmail(p *mimeparse.Parsed) string {
@@ -123,6 +123,14 @@ func (s *Service) senderExceptionDecision(ctx context.Context, lm *loadedMessage
 // DKIM evidence permits the image. Auth evidence is computed lazily only when
 // a sender allow actually needs it.
 func (s *Service) evaluateRemote(ctx context.Context, lm *loadedMessage, images []rawRemoteImage, sessionID, defaultPolicy string) (RemoteView, string) {
+	rv, disabled := s.evaluateRemotePolicy(ctx, lm, images, sessionID, defaultPolicy)
+	for i, img := range rv.Images {
+		rv.Images[i].Cached = !img.Blocked && s.hasCachedImage(lm, img.ID)
+	}
+	return rv, disabled
+}
+
+func (s *Service) evaluateRemotePolicy(ctx context.Context, lm *loadedMessage, images []rawRemoteImage, sessionID, defaultPolicy string) (RemoteView, string) {
 	rv := RemoteView{
 		DefaultPolicy: defaultPolicy,
 		Sites:         []RemoteSite{},
@@ -217,12 +225,8 @@ func (s *Service) evaluateRemote(ctx context.Context, lm *loadedMessage, images 
 
 		granted := false
 		if !hardBlocked {
-			for _, g := range grants {
-				if grantMatchesImage(g, img, senderEmail, senderDomain) {
-					granted = true
-					break
-				}
-			}
+			granted = grants.allows("origin", img.Origin, img.ID) ||
+				grants.allows("sender", senderEmail, img.ID) || grants.allows("sender_domain", senderDomain, img.ID)
 			switch {
 			case granted:
 				allowed = true
@@ -256,7 +260,6 @@ func (s *Service) evaluateRemote(ctx context.Context, lm *loadedMessage, images 
 			Blocked: !allowed,
 			Reason:  strings.Join(reasons, ","),
 			Alt:     img.Alt,
-			Cached:  allowed && s.hasCachedImage(lm, img.ID),
 		})
 		if !allowed {
 			rv.Blocked = true
@@ -395,7 +398,11 @@ func (s *Service) GrantRemote(ctx context.Context, sessionID, messageID string, 
 	if value == "" {
 		return nil, invalid("target_required", "grant target is required")
 	}
-	san := sanitizeHTML(lm.parsed, lm.raw, s.inlineLimits)
+	san := lm.san
+	if san == nil {
+		san = sanitizeHTML(lm.parsed, lm.raw, s.inlineLimits)
+		lm.san = san
+	}
 
 	var norm string
 	switch typ {
@@ -472,24 +479,116 @@ func (s *Service) GrantRemote(ctx context.Context, sessionID, messageID string, 
 		}
 	}
 
-	key := grantKey(sessionID, messageID)
-	s.mu.Lock()
-	list := s.grants[key]
-	merged := false
-	for i := range list {
-		if list[i].typ == typ && list[i].value == norm {
-			list[i].images = mergeGrantImages(list[i].images, idSet)
-			merged = true
-			break
-		}
-	}
-	if !merged {
-		list = append(list, remoteGrant{typ: typ, value: norm, images: idSet})
-	}
-	s.grants[key] = list
-	s.mu.Unlock()
+	s.addGrants(sessionID, messageID, remoteGrants{{typ, norm}: idSet})
 
 	return s.buildDetail(ctx, sessionID, lm, "")
+}
+
+// GrantRemoteOrigins records one-time grants for every unique origin in
+// origins in a single pass and builds the refreshed Detail once. Malformed
+// origins, missing session/message prerequisites and Junk/phishing messages
+// reject the whole request before any grant is recorded. An origin that is
+// not used by an unquoted image or is explicitly blocked is reported in the
+// returned failures and never granted, while the remaining origins still
+// apply. When no origin can be granted, the first failure is returned as an
+// error and no grant is recorded.
+func (s *Service) GrantRemoteOrigins(ctx context.Context, sessionID, messageID string, origins []string) (*Detail, []RemoteGrantFailure, error) {
+	if sessionID == "" {
+		return nil, nil, invalid("session_required", "session is required")
+	}
+	if s.cfg.Settings == nil {
+		return nil, nil, unavailable("settings unavailable")
+	}
+	if len(origins) == 0 {
+		return nil, nil, invalid("origins_required", "at least one origin is required")
+	}
+	maxOrigins := s.inlineLimits.MaxRemoteImages
+	if maxOrigins <= 0 {
+		maxOrigins = 1024
+	}
+	if len(origins) > maxOrigins {
+		return nil, nil, invalid("too_many_origins", "too many origins")
+	}
+	lm, err := s.loadMessage(ctx, messageID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if lm.phishing {
+		return nil, nil, unsupported("phishing", "remote content cannot be granted for phishing messages")
+	}
+	if lm.junk {
+		return nil, nil, unsupported("junk", "remote content cannot be granted for junk messages")
+	}
+
+	// Normalize and dedupe first so malformed input never records partial
+	// grants and duplicate origins are not scanned or resolved twice.
+	normalized := make([]string, 0, len(origins))
+	seen := make(map[string]bool, len(origins))
+	for _, raw := range origins {
+		n, ok := normalizeOriginTarget(raw)
+		if !ok {
+			return nil, nil, invalid("invalid_target", "invalid origin target")
+		}
+		if seen[n] {
+			continue
+		}
+		seen[n] = true
+		normalized = append(normalized, n)
+	}
+
+	san := lm.san
+	if san == nil {
+		san = sanitizeHTML(lm.parsed, lm.raw, s.inlineLimits)
+		lm.san = san
+	}
+	// One pass over the sanitized images answers relevance for every origin.
+	relevant := make(map[string]bool)
+	for _, img := range san.Images {
+		if img.Quoted || img.UserInfo || img.Origin == "" {
+			continue
+		}
+		relevant[img.Origin] = true
+	}
+
+	accepted := make(remoteGrants, len(normalized))
+	failed := make([]RemoteGrantFailure, 0)
+	var firstErr error
+	senderChecked, senderBlocked := false, false
+	for _, n := range normalized {
+		if !relevant[n] {
+			failed = append(failed, RemoteGrantFailure{Origin: n, Reason: "target_not_relevant"})
+			if firstErr == nil {
+				firstErr = invalid("target_not_relevant", "origin is not used by this message")
+			}
+			continue
+		}
+		if !senderChecked {
+			senderChecked = true
+			senderBlocked = s.senderExceptionDecision(ctx, lm) == "block"
+		}
+		if s.resolveExceptionDecision(ctx, lm.mailboxID, "resource_origin", n) == "block" || senderBlocked {
+			failed = append(failed, RemoteGrantFailure{Origin: n, Reason: "blocked_by_exception"})
+			if firstErr == nil {
+				firstErr = unsupported("blocked_by_exception", "a block exception applies to this site")
+			}
+			continue
+		}
+		accepted[remoteGrant{"origin", n}] = nil
+	}
+	if len(accepted) == 0 {
+		return nil, failed, firstErr
+	}
+
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+	s.addGrants(sessionID, messageID, accepted)
+
+	detail, err := s.buildDetail(ctx, sessionID, lm, "")
+	if err != nil {
+		return nil, nil, err
+	}
+	return detail, failed, nil
 }
 
 func normalizeBareEmail(raw string) (string, bool) {

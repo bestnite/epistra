@@ -80,17 +80,23 @@ func isGmailBodyPart(part *gmailPart) bool {
 	return true
 }
 
-func collectGmailParts(part *gmailPart, out *[]*gmailPart) {
-	if part == nil {
-		return
-	}
+// Collect all display leaves, but do not treat the contents of an attached
+// message or an unknown container as a substitute for the container itself.
+func collectGmailParts(part *gmailPart, out *[]*gmailPart) (bodyOnly bool) {
 	if len(part.Parts) == 0 {
 		*out = append(*out, part)
-		return
+		return isGmailBodyPart(part)
+	}
+	switch strings.ToLower(strings.TrimSpace(part.MimeType)) {
+	case "multipart/alternative", "multipart/mixed":
+		bodyOnly = part.Filename == "" && part.Body.AttachmentID == "" && gmailDisposition(part) == ""
 	}
 	for i := range part.Parts {
-		collectGmailParts(&part.Parts[i], out)
+		if !collectGmailParts(&part.Parts[i], out) {
+			bodyOnly = false
+		}
 	}
+	return bodyOnly
 }
 
 func referencedCIDs(html string) map[string]bool {
@@ -143,19 +149,9 @@ func (p *Provider) FetchBody(ctx context.Context, providerID string) (domain.Bod
 		return domain.BodyContent{}, fmt.Errorf("%w: gmail returned no message payload", domain.ErrUnavailable)
 	}
 	parts := make([]*gmailPart, 0, 8)
-	collectGmailParts(m.Payload, &parts)
-	htmlText := ""
-	for _, part := range parts {
-		if strings.EqualFold(part.MimeType, "text/html") {
-			if b, err := decodeBase64URL(part.Body.Data); err == nil {
-				htmlText = string(b)
-				break
-			}
-		}
-	}
-	cids := referencedCIDs(htmlText)
+	bodyOnly := collectGmailParts(m.Payload, &parts)
 
-	bodyParts := map[string]bool{}
+	bodyParts := map[*gmailPart]bool{}
 	var textPart, htmlPart *gmailPart
 	for _, part := range parts {
 		if !isGmailBodyPart(part) {
@@ -165,19 +161,36 @@ func (p *Provider) FetchBody(ctx context.Context, providerID string) (domain.Bod
 		case "text/plain":
 			if textPart == nil {
 				textPart = part
-				bodyParts[part.PartID] = true
+				bodyParts[part] = true
 			}
 		case "text/html":
 			if htmlPart == nil {
 				htmlPart = part
-				bodyParts[part.PartID] = true
+				bodyParts[part] = true
 			}
 		}
 	}
+	var textData, htmlData []byte
+	if textPart != nil {
+		data, err := decodeBase64URL(textPart.Body.Data)
+		if err != nil {
+			return domain.BodyContent{}, fmt.Errorf("%w: gmail body encoding is invalid", domain.ErrUnavailable)
+		}
+		textData = data
+	}
+	if htmlPart != nil {
+		data, err := decodeBase64URL(htmlPart.Body.Data)
+		if err != nil {
+			return domain.BodyContent{}, fmt.Errorf("%w: gmail body encoding is invalid", domain.ErrUnavailable)
+		}
+		htmlData = data
+	}
+	cids := referencedCIDs(string(htmlData))
+
 	inlineParts := map[*gmailPart]bool{}
 	var downloadable []domain.AttachmentInfo
 	for _, part := range parts {
-		if bodyParts[part.PartID] {
+		if bodyParts[part] {
 			continue
 		}
 		cid := strings.Trim(strings.TrimSpace(gmailHeaderValue(part.Headers, "Content-ID")), "<>")
@@ -196,6 +209,15 @@ func (p *Provider) FetchBody(ctx context.Context, providerID string) (domain.Bod
 			})
 		}
 	}
+	// Every leaf must be a selected body part. Even a leaf without attachment
+	// metadata could otherwise disappear from a forward (e.g. a calendar).
+	forwardSafe := bodyOnly && len(bodyParts) == len(parts) && len(cids) == 0
+	if textPart != nil && (textPart.Body.AttachmentID != "" || (textPart.Body.Size > 0 && int64(len(textData)) < textPart.Body.Size)) {
+		forwardSafe = false
+	}
+	if htmlPart != nil && (htmlPart.Body.AttachmentID != "" || (htmlPart.Body.Size > 0 && int64(len(htmlData)) < htmlPart.Body.Size)) {
+		forwardSafe = false
+	}
 	// With inline images only, fetching raw once is cheaper than fetching each
 	// inline part separately. Body-only messages reuse the full payload above
 	// and avoid a second format=raw request.
@@ -209,18 +231,10 @@ func (p *Provider) FetchBody(ctx context.Context, providerID string) (domain.Bod
 
 	var altParts []bodyfmt.Part
 	if textPart != nil {
-		data, err := decodeBase64URL(textPart.Body.Data)
-		if err != nil {
-			return domain.BodyContent{}, fmt.Errorf("%w: gmail body encoding is invalid", domain.ErrUnavailable)
-		}
-		altParts = append(altParts, bodyfmt.Part{ContentType: gmailContentType(textPart), Data: data, EncodeBase64: true})
+		altParts = append(altParts, bodyfmt.Part{ContentType: gmailContentType(textPart), Data: textData, EncodeBase64: true})
 	}
 	if htmlPart != nil {
-		data, err := decodeBase64URL(htmlPart.Body.Data)
-		if err != nil {
-			return domain.BodyContent{}, fmt.Errorf("%w: gmail body encoding is invalid", domain.ErrUnavailable)
-		}
-		altParts = append(altParts, bodyfmt.Part{ContentType: gmailContentType(htmlPart), Data: data, EncodeBase64: true})
+		altParts = append(altParts, bodyfmt.Part{ContentType: gmailContentType(htmlPart), Data: htmlData, EncodeBase64: true})
 	}
 	if len(altParts) == 0 {
 		altParts = append(altParts, bodyfmt.Part{ContentType: "text/plain; charset=utf-8", Data: nil, EncodeBase64: true})
@@ -258,6 +272,7 @@ func (p *Provider) FetchBody(ctx context.Context, providerID string) (domain.Bod
 		Raw:         bodyfmt.Message(headers, bodyEntity),
 		Attachments: downloadable,
 		Complete:    false,
+		ForwardSafe: forwardSafe,
 	}, nil
 }
 

@@ -47,6 +47,7 @@ type contentFileHeader struct {
 	RawSize      int64                 `json:"rawSize"`
 	SavedAt      int64                 `json:"savedAt"`
 	Partial      bool                  `json:"partial,omitempty"`
+	ForwardSafe  bool                  `json:"forwardSafe,omitempty"`
 	Attachments  []persistedAttachment `json:"attachments,omitempty"`
 }
 
@@ -55,6 +56,7 @@ type persistedContent struct {
 	capabilities domain.CapabilitySet
 	capsOK       bool
 	partial      bool
+	forwardSafe  bool
 	attachments  []persistedAttachment
 }
 
@@ -115,6 +117,7 @@ func (c *contentFileCache) persist(ctx context.Context, mailboxID, messageID, pr
 		RawSize:      int64(len(content.raw)),
 		SavedAt:      now.UnixMilli(),
 		Partial:      content.partial,
+		ForwardSafe:  content.forwardSafe,
 		Attachments:  content.extraAttachments,
 	})
 	if err != nil {
@@ -205,6 +208,7 @@ func (c *contentFileCache) load(ctx context.Context, key string, maxRawBytes int
 		capabilities: header.Capabilities,
 		capsOK:       header.CapsOK,
 		partial:      header.Partial,
+		forwardSafe:  header.ForwardSafe && len(header.Attachments) == 0,
 		attachments:  header.Attachments,
 	}, nil
 }

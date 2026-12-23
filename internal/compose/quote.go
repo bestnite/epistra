@@ -111,13 +111,33 @@ func (s *Service) CreateFromMessage(ctx context.Context, mailboxID, messageID, a
 	)
 
 	if action != ActionNew {
-		raw, rerr := s.incomingRaw(ctx, mb, messageID, providerID, action)
-		if rerr != nil {
-			return nil, rerr
+		includeQuote := true
+		if action == ActionReply || action == ActionReplyAll {
+			includeQuote, err = s.settingBool(ctx, mailboxID, settings.KeyQuoteReplies, defaultQuoteReplies)
+			if err != nil {
+				return nil, err
+			}
 		}
-		in, parseErr := parseIncomingMessage(raw)
-		if parseErr != nil {
-			return nil, fmt.Errorf("parse incoming message: %w", domain.ErrInvalid)
+
+		var in *incomingMessage
+		if !includeQuote {
+			// A quote-free reply only needs routing and threading headers.
+			// Use complete locally stored original headers and fall back to
+			// the regular fetch path when they are missing or insufficient.
+			if local, ok := s.localIncomingHeaders(ctx, messageID, action); ok {
+				in = local
+			}
+		}
+		if in == nil {
+			raw, rerr := s.incomingRaw(ctx, mb, messageID, providerID, action)
+			if rerr != nil {
+				return nil, rerr
+			}
+			parsed, parseErr := parseIncomingMessage(raw)
+			if parseErr != nil {
+				return nil, fmt.Errorf("parse incoming message: %w", domain.ErrInvalid)
+			}
+			in = parsed
 		}
 
 		ownEmails, err := s.ownAddressSet(ctx)
@@ -144,13 +164,6 @@ func (s *Service) CreateFromMessage(ctx context.Context, mailboxID, messageID, a
 			}
 		}
 
-		includeQuote := true
-		if action == ActionReply || action == ActionReplyAll {
-			includeQuote, err = s.settingBool(ctx, mailboxID, settings.KeyQuoteReplies, defaultQuoteReplies)
-			if err != nil {
-				return nil, err
-			}
-		}
 		if includeQuote {
 			q, qerr := s.buildQuote(ctx, mailboxID, draftID, action, mode, in, budgetBytes, now)
 			if qerr != nil {
@@ -204,15 +217,29 @@ func (s *Service) CreateFromMessage(ctx context.Context, mailboxID, messageID, a
 	return d, nil
 }
 
+// forwardContentCache is the optional reader cache capability that returns
+// bytes only when they are complete or explicitly safe to forward.
+type forwardContentCache interface {
+	CachedForward(ctx context.Context, messageID string) (raw []byte, ok bool, err error)
+}
+
 // incomingRaw resolves the MIME bytes used to prefill a draft. Reply and
 // reply-all only need display content, so they reuse the reader body cache or
 // a body-only provider fetch and never download ordinary attachments. Forward
-// needs the complete original and falls back to the provider when the cached
-// bytes omit attachments.
+// needs content that is complete or explicitly proven forward-safe; a legacy
+// cache without CachedForward is only trusted when it reports full bytes.
 func (s *Service) incomingRaw(ctx context.Context, mb *domain.Mailbox, messageID, providerID, action string) ([]byte, error) {
 	if s.content != nil {
-		raw, partial, ok, cerr := s.content.CachedRaw(ctx, messageID)
-		if cerr == nil && ok && len(raw) > 0 && (action != ActionForward || !partial) {
+		if action == ActionForward {
+			if fc, ok := s.content.(forwardContentCache); ok {
+				raw, hit, cerr := fc.CachedForward(ctx, messageID)
+				if cerr == nil && hit && len(raw) > 0 {
+					return raw, nil
+				}
+			} else if raw, partial, ok, cerr := s.content.CachedRaw(ctx, messageID); cerr == nil && ok && len(raw) > 0 && !partial {
+				return raw, nil
+			}
+		} else if raw, _, ok, cerr := s.content.CachedRaw(ctx, messageID); cerr == nil && ok && len(raw) > 0 {
 			return raw, nil
 		}
 	}
@@ -243,6 +270,33 @@ func (s *Service) incomingRaw(ctx context.Context, mb *domain.Mailbox, messageID
 		return nil, xerr("fetch message", ferr)
 	}
 	return raw, nil
+}
+
+// localIncomingHeaders parses only the stored original header block for a
+// quote-free reply. Truncated, missing, unparseable or insufficient headers
+// report false so the caller falls back to the provider.
+func (s *Service) localIncomingHeaders(ctx context.Context, messageID, action string) (*incomingMessage, bool) {
+	reader, ok := s.store.(domain.MessageHeaderReader)
+	if !ok {
+		return nil, false
+	}
+	raw, truncated, err := reader.GetMessageHeaders(ctx, messageID)
+	if err != nil || truncated || len(bytes.TrimSpace(raw)) == 0 {
+		return nil, false
+	}
+	msg, err := parseIncomingHeaders(raw)
+	if err != nil {
+		return nil, false
+	}
+	// Provider metadata can omit fields even when the stored block wasn't
+	// truncated. Never guess the thread or recipients from a sparse block.
+	if len(msg.From) == 0 || msg.Subject == "" || msg.MessageID == "" {
+		return nil, false
+	}
+	if action == ActionReplyAll && len(msg.To) == 0 && len(msg.Cc) == 0 {
+		return nil, false
+	}
+	return msg, true
 }
 
 func (s *Service) cleanupUploads(ctx context.Context, uploads []*domain.Upload) {
@@ -829,42 +883,7 @@ func parseIncomingMessage(raw []byte) (*incomingMessage, error) {
 	}
 	defer mr.Close()
 	msg := &incomingMessage{InlineParts: make(map[string]incomingAttachment)}
-
-	if subj, serr := mr.Header.Subject(); serr == nil {
-		msg.Subject = domain.StripControlChars(subj)
-	} else {
-		msg.Subject = domain.StripControlChars(mr.Header.Get("Subject"))
-	}
-	if d, derr := mr.Header.Date(); derr == nil {
-		msg.Date = d
-	}
-	if from, ferr := mr.Header.AddressList("From"); ferr == nil {
-		msg.From = convertAddressList(from)
-	}
-	if rt, rerr := mr.Header.AddressList("Reply-To"); rerr == nil {
-		msg.ReplyTo = convertAddressList(rt)
-	}
-	if to, terr := mr.Header.AddressList("To"); terr == nil {
-		msg.To = convertAddressList(to)
-	}
-	if cc, cerr := mr.Header.AddressList("Cc"); cerr == nil {
-		msg.Cc = convertAddressList(cc)
-	}
-	if id, ierr := mr.Header.MessageID(); ierr == nil && strings.TrimSpace(id) != "" {
-		msg.MessageID = "<" + domain.StripControlChars(strings.TrimSpace(strings.Trim(id, "<>"))) + ">"
-	}
-	if refs, rferr := mr.Header.MsgIDList("References"); rferr == nil && len(refs) > 0 {
-		parts := make([]string, 0, len(refs))
-		for _, id := range refs {
-			id = domain.StripControlChars(strings.TrimSpace(strings.Trim(id, "<>")))
-			if id != "" {
-				parts = append(parts, "<"+id+">")
-			}
-		}
-		msg.References = strings.Join(parts, " ")
-	} else if rawRefs := mr.Header.Get("References"); rawRefs != "" {
-		msg.References = domain.StripControlChars(rawRefs)
-	}
+	readIncomingHeaders(msg, &mr.Header)
 
 	for {
 		part, nerr := mr.NextPart()
@@ -917,6 +936,73 @@ func parseIncomingMessage(raw []byte) (*incomingMessage, error) {
 		}
 	}
 	return msg, nil
+}
+
+// parseIncomingHeaders parses only an RFC 5322 header block. It must never be
+// used for quoting, because no message body is read.
+func parseIncomingHeaders(raw []byte) (*incomingMessage, error) {
+	block := bytes.TrimRight(raw, "\r\n")
+	if len(block) == 0 || !bytes.Contains(block, []byte(":")) {
+		return nil, errors.New("invalid header block")
+	}
+	sep := "\n\n"
+	if bytes.Contains(block, []byte("\r\n")) {
+		sep = "\r\n\r\n"
+	}
+	data := make([]byte, 0, len(block)+len(sep))
+	data = append(data, block...)
+	data = append(data, sep...)
+	mr, err := gomsgmail.CreateReader(bytes.NewReader(data))
+	if err != nil && mr == nil {
+		return nil, err
+	}
+	defer mr.Close()
+	msg := &incomingMessage{}
+	readIncomingHeaders(msg, &mr.Header)
+	if (mr.Header.Get("Reply-To") != "" && len(msg.ReplyTo) == 0) ||
+		(mr.Header.Get("To") != "" && len(msg.To) == 0) ||
+		(mr.Header.Get("Cc") != "" && len(msg.Cc) == 0) {
+		return nil, errors.New("incomplete address headers")
+	}
+	return msg, nil
+}
+
+func readIncomingHeaders(msg *incomingMessage, h *gomsgmail.Header) {
+	if subj, serr := h.Subject(); serr == nil {
+		msg.Subject = domain.StripControlChars(subj)
+	} else {
+		msg.Subject = domain.StripControlChars(h.Get("Subject"))
+	}
+	if d, derr := h.Date(); derr == nil {
+		msg.Date = d
+	}
+	if from, ferr := h.AddressList("From"); ferr == nil {
+		msg.From = convertAddressList(from)
+	}
+	if rt, rerr := h.AddressList("Reply-To"); rerr == nil {
+		msg.ReplyTo = convertAddressList(rt)
+	}
+	if to, terr := h.AddressList("To"); terr == nil {
+		msg.To = convertAddressList(to)
+	}
+	if cc, cerr := h.AddressList("Cc"); cerr == nil {
+		msg.Cc = convertAddressList(cc)
+	}
+	if id, ierr := h.MessageID(); ierr == nil && strings.TrimSpace(id) != "" {
+		msg.MessageID = "<" + domain.StripControlChars(strings.TrimSpace(strings.Trim(id, "<>"))) + ">"
+	}
+	if refs, rferr := h.MsgIDList("References"); rferr == nil && len(refs) > 0 {
+		parts := make([]string, 0, len(refs))
+		for _, id := range refs {
+			id = domain.StripControlChars(strings.TrimSpace(strings.Trim(id, "<>")))
+			if id != "" {
+				parts = append(parts, "<"+id+">")
+			}
+		}
+		msg.References = strings.Join(parts, " ")
+	} else if rawRefs := h.Get("References"); rawRefs != "" {
+		msg.References = domain.StripControlChars(rawRefs)
+	}
 }
 
 func readLimited(r io.Reader, max int64) ([]byte, error) {

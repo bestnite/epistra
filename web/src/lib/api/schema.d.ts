@@ -2333,10 +2333,6 @@ export interface components {
             checks: components["schemas"]["ApiCheck"][] | null;
             ok: boolean;
         };
-        Detail: {
-            message: components["schemas"]["MessageInfo"];
-            viewer: components["schemas"]["Viewer"];
-        };
         Draft: {
             attachmentIds?: string[] | null;
             bcc: components["schemas"]["Address"][] | null;
@@ -2352,6 +2348,7 @@ export interface components {
             inlineUploadIds?: string[] | null;
             mailboxId: string;
             mode: string;
+            preview?: string;
             priority?: string;
             quoteHtml?: string;
             quoteText?: string;
@@ -3440,6 +3437,10 @@ export interface components {
             senderAddress?: string;
             senderDomain?: string;
         };
+        RemoteGrantFailure: {
+            origin: string;
+            reason: string;
+        };
         RemoteImage: {
             alt?: string;
             blocked: boolean;
@@ -3979,6 +3980,7 @@ export interface components {
             inlineUploadIds?: string[] | null;
             mailboxId: string;
             mode: string;
+            preview?: string;
             priority?: string;
             quoteHtml?: string;
             quoteText?: string;
@@ -4070,7 +4072,13 @@ export interface components {
         };
         WrRemoteGrantBody: {
             imageIds?: number[] | null;
+            origins?: string[] | null;
             target?: components["schemas"]["WrRemoteTarget"];
+        };
+        WrRemoteGrantResponse: {
+            failedOrigins?: components["schemas"]["RemoteGrantFailure"][] | null;
+            message: components["schemas"]["MessageInfo"];
+            viewer: components["schemas"]["Viewer"];
         };
         WrRemoteTarget: {
             domain?: string;
@@ -6459,6 +6467,7 @@ export interface operations {
         parameters: {
             query?: {
                 mailboxId?: string;
+                summary?: boolean;
             };
             header?: never;
             path?: never;
@@ -11125,7 +11134,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Detail"];
+                    "application/json": components["schemas"]["WrRemoteGrantResponse"];
                 };
             };
             /** @description Bad Request */

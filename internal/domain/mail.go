@@ -334,6 +334,20 @@ type Provider interface {
 	Close() error
 }
 
+// SessionProvider can reuse a connection across a short, sequential group of
+// provider calls. The owner must release the session before closing the provider.
+type SessionProvider interface {
+	BeginSession(ctx context.Context) (release func(), err error)
+}
+
+// BeginProviderSession is a no-op for stateless providers.
+func BeginProviderSession(ctx context.Context, prov Provider) (func(), error) {
+	if p, ok := prov.(SessionProvider); ok {
+		return p.BeginSession(ctx)
+	}
+	return func() {}, nil
+}
+
 // UpstreamHost returns the stable provider host key used by the app-wide
 // global and per-host concurrency limiter.
 func UpstreamHost(mb *Mailbox) string {
@@ -382,6 +396,10 @@ type BodyContent struct {
 	Raw         []byte
 	Attachments []AttachmentInfo
 	Complete    bool
+	// ForwardSafe permits forwarding a reconstructed body only when the
+	// provider verified that no attachment or other relevant part was lost.
+	// It never makes the bytes suitable for EML export or verification.
+	ForwardSafe bool
 }
 
 // BodyFetcher is an optional provider capability that fetches display content
