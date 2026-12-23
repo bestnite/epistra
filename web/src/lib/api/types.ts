@@ -1126,11 +1126,13 @@ export interface AIComposeWriteInput {
   instruction?: string;
   quote?: string;
   uiLocale: string;
+  format?: 'plain' | 'html';
 }
 
 export interface AIComposePolishInput {
   text: string;
   uiLocale: string;
+  format?: 'plain' | 'html';
 }
 
 export interface AIComposeTextResponse {

@@ -25,6 +25,7 @@
 
   let {
     disabled = false,
+    richMode = false,
     getWriteContext,
     getPolishTarget,
     applyPolish,
@@ -32,6 +33,7 @@
     replaceWrite
   }: {
     disabled?: boolean;
+    richMode?: boolean;
     getWriteContext: () => { subject: string; quote: string };
     getPolishTarget: () => PolishTargetResult;
     applyPolish: (key: string, text: string) => 'ok' | 'changed' | 'unsupported';
@@ -141,6 +143,8 @@
           return t('compose.ai.error.invalidResponse');
         case 'ai_unavailable':
           return t('compose.ai.error.unavailable');
+        case 'ai_truncated':
+          return t('compose.ai.error.truncated');
         case 'validation_failed':
           return t('compose.ai.error.validation');
         default:
@@ -196,7 +200,8 @@
         subject,
         instruction: requested,
         quote,
-        uiLocale: currentLocale()
+        uiLocale: currentLocale(),
+        format: richMode ? 'html' : 'plain'
       }, ctrl.signal);
       if (destroyed || seq !== requestSeq || ctrl.signal.aborted) return;
       controller = null;
@@ -252,7 +257,8 @@
     try {
       const res = await api.ai.composePolish({
         text: snapshot.text,
-        uiLocale: currentLocale()
+        uiLocale: currentLocale(),
+        format: richMode ? 'html' : 'plain'
       }, ctrl.signal);
       if (destroyed || seq !== requestSeq || ctrl.signal.aborted) return;
       controller = null;
@@ -312,6 +318,28 @@
       stage = 'error';
     }
   }
+
+  function stripPreviewUploadSources(html: string): string {
+    return html.replace(/<img\b[^>]*>/gi, (tag) => {
+      if (!/\bdata-upload-id\s*=/i.test(tag)) return tag;
+      return tag.replace(/\s(?:src|srcset)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '');
+    });
+  }
+
+  function previewSrcDoc(html: string): string {
+    const content = stripPreviewUploadSources(html || '');
+    if (/<!doctype\s+html|<html(?:\s|>|\/)/i.test(content)) return content;
+    return `<!DOCTYPE html><html><head><meta charset="utf-8"><style>
+      body { margin: 0; padding: 10px 12px; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; font-size: 14px; line-height: 1.55; color: #111827; background: #ffffff; }
+      p { margin: 0 0 0.6em; }
+      a { color: #1d4ed8; text-decoration: underline; }
+      blockquote { margin: 0.5em 0; padding-left: 0.75rem; border-left: 2px solid #d1d5db; color: #4b5563; }
+      ul { list-style: disc; padding-left: 1.4rem; }
+      ol { list-style: decimal; padding-left: 1.4rem; }
+      table { border-collapse: collapse; width: 100%; margin: 0.5em 0; }
+      th, td { border: 1px solid #d1d5db; padding: 0.375rem; vertical-align: top; }
+    </style></head><body>${content}</body></html>`;
+  }
 </script>
 
 <DropdownMenu
@@ -358,7 +386,16 @@
     </div>
   {:else if stage === 'writePreview'}
     <div class="flex flex-col gap-3">
-      <Textarea value={preview} rows={12} readonly aria-label={t('compose.ai.writePreviewTitle')} />
+      {#if richMode}
+        <iframe
+          class="h-72 w-full rounded-md border border-border bg-white"
+          sandbox=""
+          title={t('compose.ai.writePreviewTitle')}
+          srcdoc={previewSrcDoc(preview)}
+        ></iframe>
+      {:else}
+        <Textarea value={preview} rows={12} readonly aria-label={t('compose.ai.writePreviewTitle')} />
+      {/if}
       <p class="hint-text">{t('compose.ai.writeApplyHint')}</p>
       <div class="flex flex-wrap justify-end gap-2">
         <Button variant="ghost" onclick={closeDialog}>{t('common.cancel')}</Button>
@@ -371,16 +408,39 @@
       {#if target?.skipped}
         <Banner variant="warning"><span class="flex-1">{t('compose.ai.polishSkippedHint')}</span></Banner>
       {/if}
-      <div class="grid gap-3 md:grid-cols-2">
-        <div class="flex min-w-0 flex-col gap-1">
-          <p class="label-text">{t('compose.ai.original')}</p>
-          <Textarea value={target?.text || ''} rows={11} readonly aria-label={t('compose.ai.original')} className="font-mono text-xs" />
+      {#if richMode}
+        <div class="grid gap-3 md:grid-cols-2">
+          <div class="flex min-w-0 flex-col gap-1">
+            <p class="label-text">{t('compose.ai.original')}</p>
+            <iframe
+              class="h-72 w-full rounded-md border border-border bg-white"
+              sandbox=""
+              title={t('compose.ai.original')}
+              srcdoc={previewSrcDoc(target?.text || '')}
+            ></iframe>
+          </div>
+          <div class="flex min-w-0 flex-col gap-1">
+            <p class="label-text">{t('compose.ai.corrected')}</p>
+            <iframe
+              class="h-72 w-full rounded-md border border-border bg-white"
+              sandbox=""
+              title={t('compose.ai.corrected')}
+              srcdoc={previewSrcDoc(preview)}
+            ></iframe>
+          </div>
         </div>
-        <div class="flex min-w-0 flex-col gap-1">
-          <p class="label-text">{t('compose.ai.corrected')}</p>
-          <Textarea value={preview} rows={11} readonly aria-label={t('compose.ai.corrected')} className="font-mono text-xs" />
+      {:else}
+        <div class="grid gap-3 md:grid-cols-2">
+          <div class="flex min-w-0 flex-col gap-1">
+            <p class="label-text">{t('compose.ai.original')}</p>
+            <Textarea value={target?.text || ''} rows={11} readonly aria-label={t('compose.ai.original')} className="font-mono text-xs" />
+          </div>
+          <div class="flex min-w-0 flex-col gap-1">
+            <p class="label-text">{t('compose.ai.corrected')}</p>
+            <Textarea value={preview} rows={11} readonly aria-label={t('compose.ai.corrected')} className="font-mono text-xs" />
+          </div>
         </div>
-      </div>
+      {/if}
       <div class="flex flex-wrap justify-end gap-2">
         <Button variant="ghost" onclick={closeDialog}>{t('common.cancel')}</Button>
         <Button variant="primary" onclick={applyPolished}>{t('compose.ai.applyChanges')}</Button>

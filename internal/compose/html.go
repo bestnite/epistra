@@ -26,6 +26,13 @@ var (
 	htmlPolicy     *bluemonday.Policy
 )
 
+var (
+	// fullHTMLDocumentRe matches markup that identifies a complete HTML
+	// document (doctype or an <html> root element) rather than a body fragment.
+	fullHTMLDocumentRe = regexp.MustCompile(`(?is)<!doctype\s+html|<html(?:\s|>|/)`)
+	doctypeTagRe       = regexp.MustCompile(`(?is)<!doctype[^>]*>`)
+)
+
 // allowedElements is the outgoing/quote HTML allowlist. Anything else is
 // stripped (with active/remote containers removed together with their content).
 var allowedElements = []string{
@@ -74,6 +81,64 @@ func sanitizeRichHTML(raw string) string {
 	}
 	out := outgoingPolicy().Sanitize(raw)
 	return strings.TrimSpace(out)
+}
+
+// isFullHTMLDocument reports whether raw is a complete HTML document (a
+// doctype or an <html> element) instead of a body fragment. The check is
+// case-insensitive and does not parse the input.
+func isFullHTMLDocument(raw string) bool {
+	if strings.TrimSpace(raw) == "" {
+		return false
+	}
+	return fullHTMLDocumentRe.MatchString(raw)
+}
+
+// parseHTMLDocument parses a complete HTML document, preserving the doctype,
+// <html> attributes, <head>, <style> and <body> structure.
+func parseHTMLDocument(raw string) (*html.Node, error) {
+	return html.Parse(strings.NewReader(raw))
+}
+
+// parseHTMLForText parses raw as a document when it is a full HTML document
+// and as a body fragment otherwise.
+func parseHTMLForText(raw string) (*html.Node, error) {
+	if isFullHTMLDocument(raw) {
+		return parseHTMLDocument(raw)
+	}
+	return parseHTMLFragment(raw)
+}
+
+// renderHTMLDocument renders a parsed document. The original doctype spelling
+// is restored so lower/upper-case input survives the round trip.
+func renderHTMLDocument(original string, doc *html.Node) (string, error) {
+	var buf bytes.Buffer
+	if err := html.Render(&buf, doc); err != nil {
+		return "", err
+	}
+	out := buf.String()
+	if orig := doctypeTagRe.FindString(original); orig != "" {
+		if loc := doctypeTagRe.FindStringIndex(out); loc != nil {
+			out = out[:loc[0]] + orig + out[loc[1]:]
+		}
+	}
+	return out, nil
+}
+
+// walkHTMLVisible walks n, skipping non-rendered subtrees (head, style,
+// script, title, template, noscript, iframe, object, embed, form, button,
+// select, textarea, svg, math).
+func walkHTMLVisible(n *html.Node, fn func(*html.Node)) {
+	if n.Type == html.ElementNode {
+		switch n.Data {
+		case "head", "style", "script", "title", "template", "noscript", "iframe",
+			"object", "embed", "form", "button", "select", "textarea", "svg", "math":
+			return
+		}
+	}
+	fn(n)
+	for c := n.FirstChild; c != nil; c = c.NextSibling {
+		walkHTMLVisible(c, fn)
+	}
 }
 
 // parseHTMLFragment parses an HTML fragment under a div context.
@@ -150,7 +215,7 @@ func htmlUploadIDs(raw string) []string {
 	if strings.TrimSpace(raw) == "" {
 		return nil
 	}
-	root, err := parseHTMLFragment(raw)
+	root, err := parseHTMLForText(raw)
 	if err != nil {
 		return nil
 	}

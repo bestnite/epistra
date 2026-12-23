@@ -1333,8 +1333,15 @@ async function handleApi(req, res, url) {
     }
     const subject = String(jsonBody.subject || '').trim();
     const instruction = String(jsonBody.instruction || '').trim();
+    const format = String(jsonBody.format || 'plain');
+    if (!['plain', 'html'].includes(format)) {
+      return sendError(res, 422, 'validation_failed', 'Invalid compose request', { errors: [{ field: 'format', message: 'Select a supported body format' }] });
+    }
     if (!subject && !instruction) {
       return sendError(res, 422, 'validation_failed', 'Invalid compose request', { errors: [{ field: 'instruction', message: 'Enter a writing request or a subject' }] });
+    }
+    if (format === 'html') {
+      return send(res, 200, { text: `<p>这是模拟生成的<strong>邮件正文</strong>。</p><p>主题：${escapeHtml(subject || '（未填写）')}</p><p>要求：${escapeHtml(instruction || '根据主题撰写')}</p>` });
     }
     return send(res, 200, { text: `这是模拟生成的邮件正文。\n\n主题：${subject || '（未填写）'}\n要求：${instruction || '根据主题撰写'}` });
   }
@@ -1345,6 +1352,10 @@ async function handleApi(req, res, url) {
       return sendError(res, 422, 'validation_failed', 'Invalid compose request', { errors: [{ field: 'uiLocale', message: 'Select a supported interface language' }] });
     }
     const text = String(jsonBody.text || '');
+    const format = String(jsonBody.format || 'plain');
+    if (!['plain', 'html'].includes(format)) {
+      return sendError(res, 422, 'validation_failed', 'Invalid compose request', { errors: [{ field: 'format', message: 'Select a supported body format' }] });
+    }
     if (!text.trim()) {
       return sendError(res, 422, 'validation_failed', 'Invalid compose request', { errors: [{ field: 'text', message: 'Enter text to correct' }] });
     }

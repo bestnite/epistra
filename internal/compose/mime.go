@@ -296,44 +296,90 @@ func (s *Service) buildOutgoingMessage(ctx context.Context, mb *domain.Mailbox, 
 		if strings.TrimSpace(rawHTML) == "" && strings.TrimSpace(draft.BodyText) != "" {
 			rawHTML = textToHTML(draft.BodyText)
 		}
-		sanitized := sanitizeRichHTML(rawHTML)
-		root, perr := parseHTMLFragment(sanitized)
-		if perr != nil {
-			return nil, &domain.ValidationError{Fields: []domain.FieldError{{Field: "bodyHtml", Message: "HTML body could not be parsed"}}}
-		}
 		cidDomain := cidDomainFor(mb)
 		cidByUpload := make(map[string]string)
 		orderedInline := make([]string, 0)
-		var imgs []*html.Node
-		walkHTML(root, func(n *html.Node) {
-			if n.Type == html.ElementNode && n.Data == "img" {
-				imgs = append(imgs, n)
-			}
-		})
-		for _, img := range imgs {
-			uid := strings.TrimSpace(getAttr(img, "data-upload-id"))
-			alt := strings.TrimSpace(getAttr(img, "alt"))
-			u := uploads[uid]
-			if uid == "" || u == nil || !u.Inline || !isSafeInlineType(u.ContentType) {
-				replaceNodeWithText(img, defaultAlt(alt, "[image]"))
-				continue
-			}
+		nextCID := func(uid string) string {
 			cid, ok := cidByUpload[uid]
 			if !ok {
 				cid = "up-" + domain.RandomToken(12) + "@" + cidDomain
 				cidByUpload[uid] = cid
 				orderedInline = append(orderedInline, uid)
 			}
-			img.Attr = []html.Attribute{
-				{Key: "src", Val: "cid:" + cid},
-				{Key: "alt", Val: defaultAlt(alt, u.Filename)},
+			return cid
+		}
+		var htmlOut string
+		var rerr error
+		if isFullHTMLDocument(rawHTML) {
+			// Complete HTML documents keep their doctype, head/style and authored
+			// markup; only images carrying a valid upload reference become cid:
+			// parts. No fragment sanitizer runs on this branch.
+			doc, perr := parseHTMLDocument(rawHTML)
+			if perr != nil {
+				return nil, &domain.ValidationError{Fields: []domain.FieldError{{Field: "bodyHtml", Message: "HTML body could not be parsed"}}}
 			}
+			var imgs []*html.Node
+			walkHTML(doc, func(n *html.Node) {
+				if n.Type == html.ElementNode && n.Data == "img" {
+					imgs = append(imgs, n)
+				}
+			})
+			for _, img := range imgs {
+				uid := strings.TrimSpace(getAttr(img, "data-upload-id"))
+				if uid == "" {
+					// Ordinary images in a complete document are left untouched.
+					continue
+				}
+				alt := strings.TrimSpace(getAttr(img, "alt"))
+				u := uploads[uid]
+				if u == nil || !u.Inline || !isSafeInlineType(u.ContentType) {
+					replaceNodeWithText(img, defaultAlt(alt, "[image]"))
+					continue
+				}
+				cid := nextCID(uid)
+				removeAttr(img, "data-upload-id")
+				setAttr(img, "src", "cid:"+cid)
+				if alt == "" {
+					setAttr(img, "alt", defaultAlt(alt, u.Filename))
+				}
+			}
+			htmlOut, rerr = renderHTMLDocument(rawHTML, doc)
+			if rerr != nil {
+				return nil, rerr
+			}
+			htmlOut = strings.TrimSpace(htmlOut)
+		} else {
+			sanitized := sanitizeRichHTML(rawHTML)
+			root, perr := parseHTMLFragment(sanitized)
+			if perr != nil {
+				return nil, &domain.ValidationError{Fields: []domain.FieldError{{Field: "bodyHtml", Message: "HTML body could not be parsed"}}}
+			}
+			var imgs []*html.Node
+			walkHTML(root, func(n *html.Node) {
+				if n.Type == html.ElementNode && n.Data == "img" {
+					imgs = append(imgs, n)
+				}
+			})
+			for _, img := range imgs {
+				uid := strings.TrimSpace(getAttr(img, "data-upload-id"))
+				alt := strings.TrimSpace(getAttr(img, "alt"))
+				u := uploads[uid]
+				if uid == "" || u == nil || !u.Inline || !isSafeInlineType(u.ContentType) {
+					replaceNodeWithText(img, defaultAlt(alt, "[image]"))
+					continue
+				}
+				cid := nextCID(uid)
+				img.Attr = []html.Attribute{
+					{Key: "src", Val: "cid:" + cid},
+					{Key: "alt", Val: defaultAlt(alt, u.Filename)},
+				}
+			}
+			htmlOut, rerr = renderNodeChildren(root)
+			if rerr != nil {
+				return nil, rerr
+			}
+			htmlOut = strings.TrimSpace(htmlOut)
 		}
-		htmlOut, rerr := renderNodeChildren(root)
-		if rerr != nil {
-			return nil, rerr
-		}
-		htmlOut = strings.TrimSpace(htmlOut)
 		textOut := htmlToText(htmlOut)
 		textPart := textMimePart("text/plain", textOut)
 		htmlPart := textMimePart("text/html", htmlOut)

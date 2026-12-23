@@ -1569,21 +1569,18 @@
 .mail-prose h3 { font-size: 1.05rem; }
 .mail-prose hr { border: 0; border-top: 1px solid var(--border); margin: 1rem 0; }
 
-.rich-editor .ProseMirror { min-height: 16rem; padding: 0.875rem 1rem; outline: none; font-size: 1rem; line-height: 1.6; }
-.rich-editor .ProseMirror p { margin: 0 0 0.6em; }
-.rich-editor .ProseMirror p.is-editor-empty:first-child::before { content: attr(data-placeholder); color: var(--muted-foreground); float: left; height: 0; pointer-events: none; }
-.rich-editor .ProseMirror blockquote { border-left: 2px solid var(--border); padding-left: 0.75rem; margin: 0.5em 0; color: var(--muted-foreground); }
-.rich-editor .ProseMirror ul { list-style: disc; padding-left: 1.4rem; }
-.rich-editor .ProseMirror ol { list-style: decimal; padding-left: 1.4rem; }
-.rich-editor .ProseMirror a { text-decoration: underline; text-underline-offset: 2px; }
-.rich-editor .ProseMirror table { border-collapse: collapse; width: 100%; margin: 0.5em 0; table-layout: fixed; }
-.rich-editor .ProseMirror th, .rich-editor .ProseMirror td { border: 1px solid var(--border); padding: 0.375rem; vertical-align: top; min-width: 2rem; }
-.rich-editor .ProseMirror th { background: var(--muted); font-weight: 600; }
-.rich-editor .ProseMirror img { max-width: 100%; height: auto; border-radius: 6px; }
-.rich-editor .ProseMirror img.ProseMirror-selectednode { outline: 2px solid var(--ring); }
-.rich-editor .ProseMirror .selectedCell::after { content: ""; position: absolute; inset: 0; background: color-mix(in oklab, var(--primary) 12%, transparent); pointer-events: none; }
-.rich-editor .ProseMirror .selectedCell { position: relative; }
-.rich-signature .ProseMirror { min-height: 7.5rem; }
+.rich-editor .rich-iframe { min-height: 16rem; display: block; }
+.rich-signature .rich-iframe { min-height: 7.5rem; }
+.rich-editor .rich-body { background: transparent; }
+.rich-editor .rich-canvas { position: relative; min-width: 0; }
+.dark .rich-editor .rich-canvas { padding: 12px; background: var(--muted); }
+.dark .rich-editor .rich-canvas .rich-iframe {
+  border-radius: 8px;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.35), 0 0 0 1px color-mix(in oklab, var(--border) 80%, transparent);
+}
+.dark .rich-signature .rich-canvas { padding: 8px; }
+.html-source-editor .cm-editor { min-height: 20rem; max-height: 70vh; }
+.html-source-editor .cm-scroller { overflow: auto; }
 
 .reader-frame { width: 100%; border: 0; display: block; background: transparent; }
 

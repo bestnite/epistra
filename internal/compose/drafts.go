@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/mail"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -671,9 +672,17 @@ func remapUploadIDs(ids []string, mapping map[string]string) []string {
 	return out
 }
 
+var (
+	htmlImgTagRe       = regexp.MustCompile(`(?is)<img\b[^>]*>`)
+	htmlUploadIDAttrRe = regexp.MustCompile(`(?is)(\sdata-upload-id\s*=\s*)("[^"]*"|'[^']*'|[^\s"'=<>` + "`" + `]+)`)
+)
+
 func remapUploadIDsInHTML(raw string, mapping map[string]string) (string, error) {
 	if raw == "" || len(mapping) == 0 {
 		return raw, nil
+	}
+	if isFullHTMLDocument(raw) {
+		return remapUploadIDsInFullDocument(raw, mapping), nil
 	}
 	root, err := parseHTMLFragment(raw)
 	if err != nil {
@@ -694,6 +703,43 @@ func remapUploadIDsInHTML(raw string, mapping map[string]string) (string, error)
 		return raw, nil
 	}
 	return renderNodeChildren(root)
+}
+
+// remapUploadIDsInFullDocument rewrites data-upload-id values on img tags with
+// targeted text replacement so the doctype, <html> attributes and <head> /
+// <style> blocks of a complete document are preserved byte-for-byte.
+func remapUploadIDsInFullDocument(raw string, mapping map[string]string) string {
+	changed := false
+	out := htmlImgTagRe.ReplaceAllStringFunc(raw, func(tag string) string {
+		return htmlUploadIDAttrRe.ReplaceAllStringFunc(tag, func(attr string) string {
+			m := htmlUploadIDAttrRe.FindStringSubmatch(attr)
+			if len(m) != 3 {
+				return attr
+			}
+			prefix, token := m[1], m[2]
+			var quote, val string
+			switch token[0] {
+			case '"', '\'':
+				quote = token[:1]
+				val = token[1 : len(token)-1]
+			default:
+				val = token
+			}
+			next := mapping[strings.TrimSpace(val)]
+			if next == "" {
+				return attr
+			}
+			changed = true
+			if quote == "" {
+				return prefix + next
+			}
+			return prefix + quote + next + quote
+		})
+	})
+	if !changed {
+		return raw
+	}
+	return out
 }
 
 // GetDraft returns the stored draft together with metadata for every upload it

@@ -229,3 +229,85 @@ func TestComposeValidationAndGenerationErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestComposeHTMLFormat(t *testing.T) {
+	ts := newTestService(t)
+	ctx := context.Background()
+	gotBody := make(chan map[string]any, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotBody <- decodeJSONMap(t, r)
+		writeOpenAIResponse(w, "<p>Hello <strong>team</strong></p>")
+	}))
+	defer srv.Close()
+	if _, err := ts.svc.UpdateConfig(ctx, ai.ConfigInput{
+		BaseURL: srv.URL + "/v1", Model: "model-a",
+	}); err != nil {
+		t.Fatalf("config: %v", err)
+	}
+	text, err := ts.svc.WriteCompose(ctx, ai.ComposeWriteInput{
+		Subject: "Weekly meeting", Instruction: "Keep it short", UILocale: "en", Format: ai.ComposeFormatHTML,
+	})
+	if err != nil {
+		t.Fatalf("html write compose: %v", err)
+	}
+	if text != "<p>Hello <strong>team</strong></p>" {
+		t.Fatalf("html generated text = %q", text)
+	}
+	body := <-gotBody
+	messages, _ := body["messages"].([]any)
+	system, _ := messages[0].(map[string]any)
+	if got, _ := system["content"].(string); !strings.Contains(got, "HTML") || !strings.Contains(got, "untrusted data") {
+		t.Fatalf("html system prompt = %q", got)
+	}
+	user, _ := messages[1].(map[string]any)
+	if got, _ := user["content"].(string); !strings.Contains(got, "HTML fragment") || !strings.Contains(got, `"subject":"Weekly meeting"`) {
+		t.Fatalf("html user prompt = %q", got)
+	}
+
+	longHTML := "<p>" + strings.Repeat("a", 30000) + "</p>"
+	if _, err := ts.svc.PolishCompose(ctx, ai.ComposePolishInput{
+		Text: longHTML, UILocale: "en", Format: ai.ComposeFormatHTML,
+	}); err != nil {
+		t.Fatalf("html polish should accept >24000 runes: %v", err)
+	}
+}
+
+func TestComposeFormatValidation(t *testing.T) {
+	ts := newTestService(t)
+	ctx := context.Background()
+	if _, err := ts.svc.WriteCompose(ctx, ai.ComposeWriteInput{Subject: "Hi", UILocale: "en", Format: "markdown"}); err == nil {
+		t.Fatal("expected invalid format error")
+	} else {
+		var ve *domain.ValidationError
+		if !errors.As(err, &ve) || len(ve.Fields) == 0 || ve.Fields[0].Field != "format" {
+			t.Fatalf("invalid format err = %v", err)
+		}
+	}
+	over := "<p>" + strings.Repeat("a", 120001) + "</p>"
+	if _, err := ts.svc.PolishCompose(ctx, ai.ComposePolishInput{Text: over, UILocale: "en", Format: ai.ComposeFormatHTML}); err == nil {
+		t.Fatal("expected overlong html polish error")
+	} else {
+		var ve *domain.ValidationError
+		if !errors.As(err, &ve) || len(ve.Fields) == 0 || ve.Fields[0].Field != "text" {
+			t.Fatalf("overlong html polish err = %v", err)
+		}
+	}
+}
+
+func TestComposeTruncatedResponse(t *testing.T) {
+	ts := newTestService(t)
+	ctx := context.Background()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"cmpl_1","object":"chat.completion","created":1,"model":"model-a","choices":[{"index":0,"message":{"role":"assistant","content":"<p>cut"},"finish_reason":"length"}]}`))
+	}))
+	defer srv.Close()
+	if _, err := ts.svc.UpdateConfig(ctx, ai.ConfigInput{BaseURL: srv.URL + "/v1", Model: "model-a"}); err != nil {
+		t.Fatalf("config: %v", err)
+	}
+	_, err := ts.svc.WriteCompose(ctx, ai.ComposeWriteInput{Subject: "Hi", UILocale: "en", Format: ai.ComposeFormatHTML})
+	var genErr *ai.GenerationError
+	if !errors.As(err, &genErr) || genErr.Code != "truncated" {
+		t.Fatalf("truncated write err = %v, want GenerationError truncated", err)
+	}
+}
