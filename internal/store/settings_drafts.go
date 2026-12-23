@@ -69,21 +69,33 @@ func (r *settingRepo) DeleteOwner(ctx context.Context, ownerID string) error {
 
 type draftRepo struct{ s *Store }
 
-const draftCols = `id, mailbox_id, version, mode, subject, to_json, cc_json, bcc_json,
+const draftHeaderCols = `id, mailbox_id, version, mode, subject, to_json, cc_json, bcc_json,
 	from_name, from_email, priority, request_receipt, reply_to, in_reply_to,
-	"references", body_html, body_text, quote_html, quote_text,
-	inline_upload_ids_json, attachment_ids_json, status, signature_auto,
+	"references", inline_upload_ids_json, attachment_ids_json, status, signature_auto,
 	unsubscribe_draft, created_at, updated_at`
 
+const draftCols = draftHeaderCols + `, body_html, body_text, quote_html, quote_text`
+const draftSummaryCols = draftHeaderCols + `,
+	COALESCE(NULLIF(trim(substr(body_text, 1, 400)), ''), substr(body_html, 1, 1200)) AS preview`
+
 func scanDraft(row rowScanner) (*domain.Draft, error) {
+	return scanDraftRow(row, false)
+}
+
+func scanDraftRow(row rowScanner, summary bool) (*domain.Draft, error) {
 	var d domain.Draft
 	var version, sigAuto, unsubDraft, requestReceipt, createdAt, updatedAt int64
 	var toJSON, ccJSON, bccJSON, inlineJSON, attachJSON string
-	err := row.Scan(&d.ID, &d.MailboxID, &version, &d.Mode, &d.Subject,
+	fields := []any{&d.ID, &d.MailboxID, &version, &d.Mode, &d.Subject,
 		&toJSON, &ccJSON, &bccJSON, &d.FromName, &d.FromEmail, &d.Priority,
-		&requestReceipt, &d.ReplyTo, &d.InReplyTo, &d.References,
-		&d.BodyHTML, &d.BodyText, &d.QuoteHTML, &d.QuoteText, &inlineJSON,
-		&attachJSON, &d.Status, &sigAuto, &unsubDraft, &createdAt, &updatedAt)
+		&requestReceipt, &d.ReplyTo, &d.InReplyTo, &d.References, &inlineJSON,
+		&attachJSON, &d.Status, &sigAuto, &unsubDraft, &createdAt, &updatedAt}
+	if summary {
+		fields = append(fields, &d.Preview)
+	} else {
+		fields = append(fields, &d.BodyHTML, &d.BodyText, &d.QuoteHTML, &d.QuoteText)
+	}
+	err := row.Scan(fields...)
 	if err != nil {
 		return nil, mapNotFound(err)
 	}
@@ -183,6 +195,56 @@ func (r *draftRepo) ListDrafts(ctx context.Context, mailboxID string, limit, off
 		return nil, err
 	}
 	return out, nil
+}
+
+// listEditableDrafts runs one SQL query over editable rows only. An empty
+// mailboxID keeps the compose list scope: only drafts belonging to existing
+// mailboxes are returned. Rows are ordered newest updated first, then by id
+// ascending to match compose.ListDrafts.
+func (r *draftRepo) listEditableDrafts(ctx context.Context, mailboxID string, summary bool) ([]domain.Draft, error) {
+	cols := draftCols
+	if summary {
+		cols = draftSummaryCols
+	}
+	query := `SELECT ` + cols + ` FROM drafts WHERE status = 'draft'`
+	var args []any
+	if mailboxID != "" {
+		query += ` AND mailbox_id = ?`
+		args = append(args, mailboxID)
+	} else {
+		query += ` AND mailbox_id IN (SELECT id FROM mailboxes)`
+	}
+	query += ` ORDER BY updated_at DESC, id ASC`
+	rows, err := r.s.query(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]domain.Draft, 0)
+	for rows.Next() {
+		d, err := scanDraftRow(rows, summary)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *d)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// ListEditableDrafts returns full editable drafts ordered newest updated first.
+// It filters draft status in SQL so sent and discarded rows are never loaded.
+func (r *draftRepo) ListEditableDrafts(ctx context.Context, mailboxID string) ([]domain.Draft, error) {
+	return r.listEditableDrafts(ctx, mailboxID, false)
+}
+
+// ListDraftSummaries returns editable drafts with header fields and a bounded
+// preview. Full body and quote columns are not selected; Preview contains the
+// bounded text or HTML prefix for the compose layer to normalize.
+func (r *draftRepo) ListDraftSummaries(ctx context.Context, mailboxID string) ([]domain.Draft, error) {
+	return r.listEditableDrafts(ctx, mailboxID, true)
 }
 
 func (r *draftRepo) UpdateDraft(ctx context.Context, d *domain.Draft, expectedVersion int64) error {

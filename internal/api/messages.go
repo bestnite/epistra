@@ -687,6 +687,12 @@ func mutationSupported(caps domain.CapabilitySet, op string) bool {
 	return false
 }
 
+// mailboxProviderFactory is the subset of the provider factory used by the
+// API mutation, search and download paths.
+type mailboxProviderFactory interface {
+	ForMailbox(ctx context.Context, mb *domain.Mailbox) (domain.Provider, error)
+}
+
 func (s *Server) handleMessagesMutate(ctx context.Context, in *messagesMutateInput) (*messagesMutateOutput, error) {
 	_, core, err := s.authWeb(ctx, in.Session, in.CSRF, true)
 	if err != nil {
@@ -698,6 +704,15 @@ func (s *Server) handleMessagesMutate(ctx context.Context, in *messagesMutateInp
 // mutateMessages is the shared batch mutation implementation used by the HTTP
 // handler and MCP. Provider failures are isolated per message.
 func (s *Server) mutateMessages(ctx context.Context, core *app.Core, body messagesMutateBody) (*messagesMutateOutput, error) {
+	var factory mailboxProviderFactory
+	if core != nil && core.Factory != nil {
+		factory = core.Factory
+	}
+	return s.mutateMessagesWithFactory(ctx, core, factory, body)
+}
+
+// mutateMessagesWithFactory is the injectable batch mutation implementation.
+func (s *Server) mutateMessagesWithFactory(ctx context.Context, core *app.Core, factory mailboxProviderFactory, body messagesMutateBody) (*messagesMutateOutput, error) {
 	op := strings.ToLower(strings.TrimSpace(body.Op))
 	folderID := strings.TrimSpace(body.FolderID)
 	var fields []domain.FieldError
@@ -755,14 +770,70 @@ func (s *Server) mutateMessages(ctx context.Context, core *app.Core, body messag
 	results := make([]mutationResult, len(ids))
 	sem := make(chan struct{}, 4)
 	var wg sync.WaitGroup
-	for i, id := range ids {
+
+	// IMAP mutations for one mailbox share a short-lived provider and
+	// connection, so all messages for that mailbox run sequentially in one
+	// group. Other providers keep per-message concurrency.
+	type mutationGroup struct {
+		mailbox *domain.Mailbox
+		items   []queuedMutation
+	}
+	imapGroupIndex := make(map[string]int)
+	var groups []mutationGroup
+	type mailboxLookup struct {
+		mailbox *domain.Mailbox
+		err     error
+	}
+	mailboxes := make(map[string]mailboxLookup)
+	lookupMailbox := func(mailboxID string) (*domain.Mailbox, error) {
+		if cached, ok := mailboxes[mailboxID]; ok {
+			return cached.mailbox, cached.err
+		}
+		mb, err := core.Store.Mailboxes().GetMailbox(ctx, mailboxID)
+		mailboxes[mailboxID] = mailboxLookup{mailbox: mb, err: err}
+		return mb, err
+	}
+	for idx, id := range ids {
+		res := mutationResult{ID: id}
+		mailboxID, providerID, perr := domain.ParseMessageID(id)
+		if perr != nil {
+			res.Error = "invalid_message_id"
+			results[idx] = res
+			continue
+		}
+		mb, err := lookupMailbox(mailboxID)
+		if err != nil || mb == nil {
+			if err != nil && !errors.Is(err, domain.ErrNotFound) {
+				res.Error = providerErrorCategory(err)
+			} else {
+				res.Error = "mailbox_not_found"
+			}
+			results[idx] = res
+			continue
+		}
+		if mb.State == domain.MailboxNeedsReauth {
+			res.Error = "reauthorization_required"
+			results[idx] = res
+			continue
+		}
+		item := queuedMutation{idx: idx, id: id, providerID: providerID}
+		if mb.Provider == domain.ProviderIMAP {
+			if gi, exists := imapGroupIndex[mb.ID]; exists {
+				groups[gi].items = append(groups[gi].items, item)
+				continue
+			}
+			imapGroupIndex[mb.ID] = len(groups)
+		}
+		groups = append(groups, mutationGroup{mailbox: mb, items: []queuedMutation{item}})
+	}
+	for _, group := range groups {
 		wg.Add(1)
-		go func(idx int, messageID string) {
+		go func(group mutationGroup) {
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			results[idx] = s.mutateOneMessage(ctx, core, messageID, op, folderID)
-		}(i, id)
+			s.mutateGroup(ctx, core, factory, group.mailbox, group.items, op, folderID, results)
+		}(group)
 	}
 	wg.Wait()
 	out := &messagesMutateOutput{}
@@ -770,78 +841,95 @@ func (s *Server) mutateMessages(ctx context.Context, core *app.Core, body messag
 	return out, nil
 }
 
-func (s *Server) mutateOneMessage(ctx context.Context, core *app.Core, id, op, folderID string) mutationResult {
-	res := mutationResult{ID: id}
-	mailboxID, providerID, err := domain.ParseMessageID(id)
-	if err != nil {
-		res.Error = "invalid_message_id"
-		return res
+type queuedMutation struct {
+	idx        int
+	id         string
+	providerID string
+}
+
+func (s *Server) mutateGroup(ctx context.Context, core *app.Core, factory mailboxProviderFactory, mb *domain.Mailbox, items []queuedMutation, op, folderID string, results []mutationResult) {
+	if len(items) == 0 {
+		return
 	}
-	mb, err := core.Store.Mailboxes().GetMailbox(ctx, mailboxID)
-	if err != nil || mb == nil {
-		if err != nil && !errors.Is(err, domain.ErrNotFound) {
-			res.Error = providerErrorCategory(err)
-		} else {
-			res.Error = "mailbox_not_found"
+	failGroup := func(code string, unsupported bool) {
+		for _, item := range items {
+			results[item.idx] = mutationResult{ID: item.id, Error: code, Unsupported: unsupported}
 		}
-		return res
 	}
-	if mb.State == domain.MailboxNeedsReauth {
-		res.Error = "reauthorization_required"
-		return res
-	}
-	if core.Factory == nil {
-		res.Error = "unavailable"
-		return res
+	if factory == nil {
+		failGroup("unavailable", false)
+		return
 	}
 	providerFolderID := ""
 	if mutationNeedsFolder(op) {
 		folders, ferr := core.Store.Folders().ListFolders(ctx, mb.ID)
 		if ferr != nil {
-			res.Error = providerErrorCategory(ferr)
-			return res
+			failGroup(providerErrorCategory(ferr), false)
+			return
 		}
 		providerFolderID = resolveProviderFolderID(folders, folderID)
 		if providerFolderID == "" {
-			res.Error = "invalid_folder"
-			return res
+			failGroup("invalid_folder", false)
+			return
 		}
 	}
-	opCtx, cancel := providerOpContext(ctx, core, mb.ID)
-	defer cancel()
-	prov, err := core.Factory.ForMailbox(opCtx, mb)
+	setupCtx, setupCancel := providerOpContext(ctx, core, mb.ID)
+	defer setupCancel()
+	prov, err := factory.ForMailbox(setupCtx, mb)
 	if err != nil {
-		res.Error = providerErrorCategory(err)
-		return res
+		failGroup(providerErrorCategory(err), false)
+		return
 	}
 	defer prov.Close()
-	caps, err := prov.Capabilities(opCtx)
+	// Keep the short-lived session tied to the request rather than one
+	// message's timeout; each item below gets its own operation deadline.
+	release, err := domain.BeginProviderSession(ctx, prov)
 	if err != nil {
-		res.Error = providerErrorCategory(err)
-		if res.Error == "provider_error" {
-			res.Error = "capabilities_unavailable"
+		failGroup(providerErrorCategory(err), false)
+		return
+	}
+	if release != nil {
+		defer release()
+	}
+	caps, err := prov.Capabilities(setupCtx)
+	if err != nil {
+		code := providerErrorCategory(err)
+		if code == "provider_error" {
+			code = "capabilities_unavailable"
 		}
-		return res
+		failGroup(code, false)
+		return
 	}
 	if !mutationSupported(caps, op) {
-		res.Error = "unsupported"
-		res.Unsupported = true
-		return res
+		failGroup("unsupported", true)
+		return
 	}
-	mutation := domain.Mutation{Op: op}
-	if mutationNeedsFolder(op) {
-		mutation.FolderID = providerFolderID
+	mutation := domain.Mutation{Op: op, FolderID: providerFolderID}
+	for _, item := range items {
+		res := mutationResult{ID: item.id}
+		opCtx, cancel := providerOpContext(ctx, core, mb.ID)
+		err := opCtx.Err()
+		if err == nil {
+			err = prov.Mutate(opCtx, item.providerID, mutation)
+		}
+		cancel()
+		if err != nil {
+			res.Error = providerErrorCategory(err)
+			res.Unsupported = errors.Is(err, domain.ErrUnsupported)
+		} else {
+			maintainMutationCache(ctx, core, item.id, mb.ID, op)
+			res.OK = true
+		}
+		results[item.idx] = res
 	}
-	if err := prov.Mutate(opCtx, providerID, mutation); err != nil {
-		res.Error = providerErrorCategory(err)
-		res.Unsupported = errors.Is(err, domain.ErrUnsupported)
-		return res
-	}
+}
+
+func maintainMutationCache(ctx context.Context, core *app.Core, id, mailboxID, op string) {
 	// Best-effort cache maintenance after the provider accepted the change.
 	switch op {
 	case "read", "unread", "flag", "unflag":
 		meta, gerr := core.Store.Messages().GetMessage(ctx, id)
-		if gerr == nil && meta != nil && meta.MailboxID == mb.ID {
+		if gerr == nil && meta != nil && meta.MailboxID == mailboxID {
 			unread, flagged := meta.Unread, meta.Flagged
 			switch op {
 			case "read":
@@ -860,8 +948,6 @@ func (s *Server) mutateOneMessage(ctx context.Context, core *app.Core, id, op, f
 	case "add_label":
 		// Retain the row; membership will refresh on the next sync.
 	}
-	res.OK = true
-	return res
 }
 
 func (s *Server) rawAuthWeb(w http.ResponseWriter, r *http.Request) (*domain.Session, *app.Core, bool) {
@@ -877,61 +963,82 @@ func (s *Server) rawAuthWeb(w http.ResponseWriter, r *http.Request) (*domain.Ses
 	return sess, core, true
 }
 
-func (s *Server) lookupMessageProvider(ctx context.Context, core *app.Core, messageID string) (*domain.Mailbox, string, domain.Provider, context.Context, context.CancelFunc, error) {
-	mailboxID, providerID, err := domain.ParseMessageID(messageID)
-	if err != nil {
-		return nil, "", nil, nil, nil, APIError(http.StatusNotFound, "not_found", "message not found")
-	}
-	mb, err := core.Store.Mailboxes().GetMailbox(ctx, mailboxID)
-	if err != nil || mb == nil {
-		if err != nil && !errors.Is(err, domain.ErrNotFound) {
-			return nil, "", nil, nil, nil, MapError(err)
-		}
-		return nil, "", nil, nil, nil, APIError(http.StatusNotFound, "not_found", "message not found")
-	}
-	if mb.State == domain.MailboxNeedsReauth {
-		return nil, "", nil, nil, nil, APIError(http.StatusConflict, "reauthorization_required", "mailbox requires reauthorization")
-	}
-	if core.Factory == nil {
-		return nil, "", nil, nil, nil, APIError(http.StatusServiceUnavailable, "unavailable", "provider is unavailable")
-	}
-	opCtx, cancel := providerOpContext(ctx, core, mb.ID)
-	prov, err := core.Factory.ForMailbox(opCtx, mb)
-	if err != nil {
-		cancel()
-		return nil, "", nil, nil, nil, mapMailProviderError(err)
-	}
-	return mb, providerID, prov, opCtx, cancel, nil
-}
-
 func (s *Server) handleMessageEML(w http.ResponseWriter, r *http.Request) {
 	_, core, ok := s.rawAuthWeb(w, r)
 	if !ok {
 		return
 	}
-	messageID := chi.URLParam(r, "id")
-	mb, providerID, prov, opCtx, cancel, err := s.lookupMessageProvider(r.Context(), core, messageID)
+	var factory mailboxProviderFactory
+	if core.Factory != nil {
+		factory = core.Factory
+	}
+	raw, err := s.resolveMessageEML(r.Context(), core, factory, chi.URLParam(r, "id"))
 	if err != nil {
 		WriteAPIError(w, err)
 		return
 	}
+	writeMessageEML(w, raw)
+}
+
+// resolveMessageEML authorizes the cached copy, falling back to the provider
+// when the body cache has a partial entry or miss.
+func (s *Server) resolveMessageEML(ctx context.Context, core *app.Core, factory mailboxProviderFactory, messageID string) ([]byte, error) {
+	mailboxID, providerID, err := domain.ParseMessageID(messageID)
+	if err != nil {
+		return nil, APIError(http.StatusNotFound, "not_found", "message not found")
+	}
+	mb, err := core.Store.Mailboxes().GetMailbox(ctx, mailboxID)
+	if err != nil || mb == nil {
+		if err != nil && !errors.Is(err, domain.ErrNotFound) {
+			return nil, MapError(err)
+		}
+		return nil, APIError(http.StatusNotFound, "not_found", "message not found")
+	}
+	if mb.State == domain.MailboxNeedsReauth {
+		return nil, APIError(http.StatusConflict, "reauthorization_required", "mailbox requires reauthorization")
+	}
+	if core.Reader != nil {
+		raw, hit, cerr := core.Reader.CachedEML(ctx, messageID)
+		if cerr == nil && hit {
+			return raw, nil
+		}
+	}
+	return s.fetchMessageEML(ctx, core, factory, mb, providerID)
+}
+
+func (s *Server) fetchMessageEML(ctx context.Context, core *app.Core, factory mailboxProviderFactory, mb *domain.Mailbox, providerID string) ([]byte, error) {
+	if factory == nil {
+		return nil, APIError(http.StatusServiceUnavailable, "unavailable", "provider is unavailable")
+	}
+	opCtx, cancel := providerOpContext(ctx, core, mb.ID)
 	defer cancel()
+	prov, err := factory.ForMailbox(opCtx, mb)
+	if err != nil {
+		return nil, mapMailProviderError(err)
+	}
 	defer prov.Close()
-	_ = mb
+	release, err := domain.BeginProviderSession(opCtx, prov)
+	if err != nil {
+		return nil, mapMailProviderError(err)
+	}
+	if release != nil {
+		defer release()
+	}
 	caps, err := prov.Capabilities(opCtx)
 	if err != nil {
-		WriteAPIError(w, mapMailProviderError(err))
-		return
+		return nil, mapMailProviderError(err)
 	}
 	if !caps.RawDownload {
-		WriteAPIError(w, APIError(http.StatusUnprocessableEntity, "unsupported", "raw download is not supported"))
-		return
+		return nil, APIError(http.StatusUnprocessableEntity, "unsupported", "raw download is not supported")
 	}
 	raw, err := prov.FetchRaw(opCtx, providerID)
 	if err != nil {
-		WriteAPIError(w, mapMailProviderError(err))
-		return
+		return nil, mapMailProviderError(err)
 	}
+	return raw, nil
+}
+
+func writeMessageEML(w http.ResponseWriter, raw []byte) {
 	if int64(len(raw)) > mailMaxRawBytes {
 		WriteAPIError(w, APIError(http.StatusRequestEntityTooLarge, "too_large", "message is too large"))
 		return

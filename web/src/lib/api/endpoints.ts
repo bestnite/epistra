@@ -92,6 +92,18 @@ export interface DraftCreateInput extends Omit<DraftUpdateInput, 'expectedVersio
   mailboxId: string;
 }
 
+export interface RemoteGrantFailure {
+  origin: string;
+  reason: string;
+}
+
+export interface RemoteGrantResult {
+  message?: MessageDetail['message'];
+  viewer?: MessageDetail['viewer'];
+  temporaryGrant?: boolean;
+  failedOrigins?: RemoteGrantFailure[];
+}
+
 const GET = <T>(path: string, query?: QueryParams) => apiRequest<T>('GET', path, { query });
 const POST = <T>(path: string, body?: unknown, query?: QueryParams) => apiRequest<T>('POST', path, { body, query });
 const PUT = <T>(path: string, body?: unknown) => apiRequest<T>('PUT', path, { body });
@@ -255,10 +267,12 @@ export const api = {
         | { type: 'sender_domain'; domain: string },
       imageIds?: Array<string | number>
     ) =>
-      POST<Record<string, unknown>>(`/api/messages/${enc(id)}/remote-grant`, {
+      POST<RemoteGrantResult>(`/api/messages/${enc(id)}/remote-grant`, {
         target,
         imageIds
       }),
+    remoteGrantOrigins: (id: string, origins: string[]) =>
+      POST<RemoteGrantResult>(`/api/messages/${enc(id)}/remote-grant`, { origins }),
     remoteRevoke: (id: string) => DELETE<{ ok: boolean }>(`/api/messages/${enc(id)}/remote-grant`),
     summary: (id: string) => GET<SummaryStateResponse>(`/api/messages/${enc(id)}/summary`),
     summarize: (id: string, input: SummarizeInput = {}) => POST<SummaryStateResponse>(`/api/messages/${enc(id)}/summary`, input)
@@ -336,7 +350,7 @@ export const api = {
       changed(POST<ReceiptResult>(`/api/messages/${enc(messageId)}/receipt`, { decision }), { kind: 'messages', ids: [messageId], op: 'receipt' })
   },
   drafts: {
-    list: (mailboxId?: string) => GET<{ drafts: Draft[] }>('/api/drafts', { mailboxId }),
+    list: (mailboxId?: string, summary?: boolean) => GET<{ drafts: Draft[] }>('/api/drafts', { mailboxId, summary }),
     count: (mailboxId?: string) => GET<{ count: number }>('/api/drafts/count', { mailboxId }),
     create: (input: DraftCreateInput) => changed(POST<DraftCreateResult>('/api/drafts', input), { kind: 'drafts', draftDelta: 1 }),
     createFromMessage: (messageId: string, action: 'reply' | 'reply_all' | 'forward' | 'new', mailboxId?: string, mode?: string) =>

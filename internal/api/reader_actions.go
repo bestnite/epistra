@@ -23,6 +23,7 @@ type wrRemoteTarget struct {
 type wrRemoteGrantBody struct {
 	Target   wrRemoteTarget `json:"target,omitempty"`
 	ImageIDs []int          `json:"imageIds,omitempty"`
+	Origins  []string       `json:"origins,omitempty"`
 }
 
 type wrRemoteGrantInput struct {
@@ -32,8 +33,13 @@ type wrRemoteGrantInput struct {
 	Body    wrRemoteGrantBody
 }
 
+type wrRemoteGrantResponse struct {
+	reader.Detail
+	FailedOrigins []reader.RemoteGrantFailure `json:"failedOrigins,omitempty"`
+}
+
 type wrRemoteGrantOutput struct {
-	Body reader.Detail
+	Body wrRemoteGrantResponse
 }
 
 func (s *Server) handleRemoteGrant(ctx context.Context, in *wrRemoteGrantInput) (*wrRemoteGrantOutput, error) {
@@ -43,6 +49,23 @@ func (s *Server) handleRemoteGrant(ctx context.Context, in *wrRemoteGrantInput) 
 	}
 	if err := wrRequireReader(core); err != nil {
 		return nil, err
+	}
+	if in.Body.Origins != nil {
+		target := in.Body.Target
+		if target.Type != "" || target.Value != "" || target.Origin != "" || target.Email != "" || target.Domain != "" || len(in.Body.ImageIDs) > 0 {
+			return nil, FieldError("origins", "origins cannot be combined with target or imageIds")
+		}
+		if len(in.Body.Origins) == 0 {
+			return nil, FieldError("origins", "at least one origin is required")
+		}
+		detail, failed, err := core.Reader.GrantRemoteOrigins(ctx, sess.ID, in.ID, in.Body.Origins)
+		if err != nil {
+			return nil, MapError(err)
+		}
+		if detail == nil {
+			return nil, APIError(http.StatusNotFound, "not_found", "not found")
+		}
+		return &wrRemoteGrantOutput{Body: wrRemoteGrantResponse{Detail: *detail, FailedOrigins: failed}}, nil
 	}
 	target := reader.RemoteGrantTarget{
 		Type:   in.Body.Target.Type,
@@ -58,7 +81,7 @@ func (s *Server) handleRemoteGrant(ctx context.Context, in *wrRemoteGrantInput) 
 	if detail == nil {
 		return nil, APIError(http.StatusNotFound, "not_found", "not found")
 	}
-	return &wrRemoteGrantOutput{Body: *detail}, nil
+	return &wrRemoteGrantOutput{Body: wrRemoteGrantResponse{Detail: *detail}}, nil
 }
 
 // --- DELETE /api/messages/{id}/remote-grant ---

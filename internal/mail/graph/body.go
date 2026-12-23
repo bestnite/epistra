@@ -35,7 +35,9 @@ type graphAttachmentList struct {
 
 type graphMessageBody struct {
 	graphMessage
-	Body graphBody `json:"body"`
+	// Distinguish an explicit false from a missing projection field.
+	HasAttachments *bool     `json:"hasAttachments"`
+	Body           graphBody `json:"body"`
 }
 
 func graphAddress(list []graphRecipient) string {
@@ -151,8 +153,8 @@ func graphBaseHeaders(m *graphMessageBody) []bodyfmt.Header {
 	return headers
 }
 
-// FetchBody returns the original MIME when there are no downloadable
-// attachments, otherwise a reduced MIME body with attachment metadata only.
+// FetchBody builds display MIME from the Graph projection, requesting the
+// original when needed to preserve embedded images.
 func (p *Provider) FetchBody(ctx context.Context, providerID string) (domain.BodyContent, error) {
 	id := strings.TrimSpace(providerID)
 	if id == "" {
@@ -163,7 +165,7 @@ func (p *Provider) FetchBody(ctx context.Context, providerID string) (domain.Bod
 		return domain.BodyContent{}, err
 	}
 	var attachments []graphAttachment
-	if m.HasAttachments {
+	if m.HasAttachments != nil && *m.HasAttachments {
 		attachments, err = p.listAttachments(ctx, id)
 		if err != nil {
 			return domain.BodyContent{}, err
@@ -224,10 +226,22 @@ func (p *Provider) FetchBody(ctx context.Context, providerID string) (domain.Bod
 			bodyEntity = []byte("Content-Type: " + ct + "\r\n\r\n" + string(body))
 		}
 	}
+	// Graph's hasAttachments excludes inline attachments. CID references
+	// and non-body MIME containers therefore still require the original.
+	mediaType, _, _ := strings.Cut(graphHeader(m.InternetMessageHeaders, "Content-Type"), ";")
+	plainBody := false
+	switch strings.ToLower(strings.TrimSpace(mediaType)) {
+	case "", "text/plain", "text/html", "multipart/alternative":
+		plainBody = true
+	}
+	knownBody := strings.EqualFold(m.Body.ContentType, "html") || strings.EqualFold(m.Body.ContentType, "text")
+	forwardSafe := m.HasAttachments != nil && !*m.HasAttachments && knownBody && plainBody &&
+		len(cids) == 0 && graphHeader(m.InternetMessageHeaders, "Content-Disposition") == ""
 	return domain.BodyContent{
 		Raw:         bodyfmt.Message(graphBaseHeaders(m), bodyEntity),
 		Attachments: downloadable,
 		Complete:    false,
+		ForwardSafe: forwardSafe,
 	}, nil
 }
 

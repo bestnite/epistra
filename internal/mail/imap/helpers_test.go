@@ -110,6 +110,9 @@ type testIMAPBackend struct {
 	moveCalls      int
 	failStatus     map[string]bool
 	eventLog       []string
+
+	blockFetchStarted chan struct{}
+	blockFetchRelease chan struct{}
 }
 
 type testMailbox struct {
@@ -804,6 +807,15 @@ func sectionBytes(msg *testIMAPMessage, section *imap.FetchItemBodySection) []by
 }
 
 func (s *testIMAPSession) Fetch(w *imapserver.FetchWriter, numSet imap.NumSet, options *imap.FetchOptions) error {
+	if s.backend.blockFetchStarted != nil {
+		select {
+		case s.backend.blockFetchStarted <- struct{}{}:
+		default:
+		}
+	}
+	if s.backend.blockFetchRelease != nil {
+		<-s.backend.blockFetchRelease
+	}
 	s.backend.mu.Lock()
 	defer s.backend.mu.Unlock()
 	box, ok := s.backend.boxes[s.selected]

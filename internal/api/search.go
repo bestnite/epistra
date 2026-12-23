@@ -676,6 +676,15 @@ func (s *Server) handleSearchProviders(ctx context.Context, in *searchProvidersI
 // searchProvidersCore is the shared provider search implementation used by
 // the HTTP handler and the MCP search_messages tool.
 func (s *Server) searchProvidersCore(ctx context.Context, core *app.Core, in *searchProvidersInput) (*searchProvidersOutput, error) {
+	var factory mailboxProviderFactory
+	if core != nil && core.Factory != nil {
+		factory = core.Factory
+	}
+	return s.searchProvidersWithFactory(ctx, core, factory, in)
+}
+
+// searchProvidersWithFactory is the injectable provider search implementation.
+func (s *Server) searchProvidersWithFactory(ctx context.Context, core *app.Core, factory mailboxProviderFactory, in *searchProvidersInput) (*searchProvidersOutput, error) {
 	body := in.Body
 	var fields []domain.FieldError
 	rawMailboxes := body.Mailboxes
@@ -799,7 +808,7 @@ func (s *Server) searchProvidersCore(ctx context.Context, core *app.Core, in *se
 					return providerSearchErrorGroup(req.MailboxID, "", context.Canceled, ctx)
 				}
 				defer func() { <-globalSem }()
-				if core.Factory == nil {
+				if factory == nil {
 					return providerSearchGroup{
 						MailboxID: req.MailboxID, Status: "error", Code: "unavailable",
 						Error: "provider is unavailable", Messages: []messageRow{},
@@ -829,11 +838,18 @@ func (s *Server) searchProvidersCore(ctx context.Context, core *app.Core, in *se
 				defer func() { <-hostSem }()
 				opCtx, cancel := context.WithTimeout(ctx, time.Duration(timeoutSeconds)*time.Second)
 				defer cancel()
-				prov, err := core.Factory.ForMailbox(opCtx, mb)
+				prov, err := factory.ForMailbox(opCtx, mb)
 				if err != nil {
 					return providerSearchErrorGroup(mb.ID, name, err, opCtx)
 				}
 				defer prov.Close()
+				release, err := domain.BeginProviderSession(opCtx, prov)
+				if err != nil {
+					return providerSearchErrorGroup(mb.ID, name, err, opCtx)
+				}
+				if release != nil {
+					defer release()
+				}
 				caps, err := prov.Capabilities(opCtx)
 				if err != nil {
 					return providerSearchErrorGroup(mb.ID, name, err, opCtx)

@@ -115,6 +115,7 @@ export interface Draft {
   version: number;
   mode: 'rich' | 'plain';
   subject: string;
+  preview?: string;
   to: Address[];
   cc: Address[];
   bcc: Address[];

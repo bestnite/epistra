@@ -246,20 +246,21 @@ func (p *Provider) Search(ctx context.Context, q domain.SearchQuery) (domain.Sea
 	if err := p.doGETJSON(ctx, "/users/me/messages", query, &list); err != nil {
 		return domain.SearchPage{}, err
 	}
-	messages := make([]domain.MessageMeta, 0, len(list.Messages))
+	ids := make([]string, 0, len(list.Messages))
 	for _, ref := range list.Messages {
 		if strings.TrimSpace(ref.ID) == "" {
 			continue
 		}
-		m, err := p.fetchMetadata(ctx, ref.ID)
-		if err != nil {
-			return domain.SearchPage{}, err
-		}
-		meta, ok := p.toMessageMeta(m)
-		if !ok {
-			continue
-		}
-		messages = append(messages, *meta)
+		ids = append(ids, ref.ID)
+	}
+	messages, err := p.fetchPageMetadata(ctx, ids, false)
+	if err != nil {
+		return domain.SearchPage{}, err
+	}
+	if messages == nil {
+		// Keep the empty result non-nil regardless of whether the listing
+		// contained any message references.
+		messages = make([]domain.MessageMeta, 0)
 	}
 	return domain.SearchPage{
 		Messages:      messages,

@@ -37,7 +37,7 @@ type Service struct {
 	mu               sync.Mutex
 	actions          map[string]*confirmAction
 	consumed         map[string]*consumedAction
-	grants           map[string][]remoteGrant
+	grants           map[string]remoteGrants
 	keyGates         map[string]chan struct{}
 	actionSeq        uint64
 	rejectedUntilSeq map[string]uint64
@@ -54,7 +54,7 @@ func NewService(cfg Config) *Service {
 		dispatchTimeout:  20 * time.Second,
 		actions:          map[string]*confirmAction{},
 		consumed:         map[string]*consumedAction{},
-		grants:           map[string][]remoteGrant{},
+		grants:           map[string]remoteGrants{},
 		keyGates:         map[string]chan struct{}{},
 		rejectedUntilSeq: map[string]uint64{},
 		contentCache:     newContentCache(),
@@ -144,27 +144,41 @@ type loadedMessage struct {
 	partial        bool
 	attachmentRefs map[string]string
 	prefetching    bool
+	senderAuth     *senderAuthCache
 }
 
 func unavailable(msg string) error {
 	return domain.Errorf(domain.ErrUnavailable, "%s", msg)
 }
 
-// loadMessage resolves the opaque message id, loads metadata if cached (never
-// writing on miss), fetches the raw original from the provider and parses it
-// offline. It never marks the message read or creates an arrival.
+type loadMode uint8
+
+const (
+	cachedDisplay loadMode = iota
+	freshDisplay
+	freshOriginal
+)
+
+// loadMessage resolves the opaque message id and loads its display content.
+// It never marks the message read or creates an arrival.
 func (s *Service) loadMessage(ctx context.Context, messageID string) (*loadedMessage, error) {
-	return s.loadMessageWithOptions(ctx, messageID, true)
+	return s.loadMessageWithOptions(ctx, messageID, cachedDisplay)
 }
 
 // loadMessageFresh is used before irreversible or externally visible actions
 // so the provider bytes and capabilities are re-read instead of served from
 // the short-lived display cache.
 func (s *Service) loadMessageFresh(ctx context.Context, messageID string) (*loadedMessage, error) {
-	return s.loadMessageWithOptions(ctx, messageID, false)
+	return s.loadMessageWithOptions(ctx, messageID, freshDisplay)
 }
 
-func (s *Service) loadMessageWithOptions(ctx context.Context, messageID string, useCache bool) (*loadedMessage, error) {
+// loadOriginalFresh binds verification and comparison to the same original
+// bytes. Never replace the display cache with a potentially large original.
+func (s *Service) loadOriginalFresh(ctx context.Context, messageID string) (*loadedMessage, error) {
+	return s.loadMessageWithOptions(ctx, messageID, freshOriginal)
+}
+
+func (s *Service) loadMessageWithOptions(ctx context.Context, messageID string, mode loadMode) (*loadedMessage, error) {
 	if s.cfg.Store == nil || s.cfg.Providers == nil {
 		return nil, unavailable("reader dependencies unavailable")
 	}
@@ -203,7 +217,7 @@ func (s *Service) loadMessageWithOptions(ctx context.Context, messageID string, 
 	if lm.cached {
 		fallback = lm.meta.ReceivedAt
 	}
-	content, err := s.loadMessageContent(ctx, lm, fallback, useCache)
+	content, err := s.loadMessageContent(ctx, lm, fallback, mode)
 	if err != nil {
 		return nil, err
 	}
@@ -216,6 +230,7 @@ func (s *Service) loadMessageWithOptions(ctx context.Context, messageID string, 
 	lm.attachments = content.attachments
 	lm.partial = content.partial
 	lm.attachmentRefs = content.attachmentRefs
+	lm.senderAuth = &content.senderAuth
 
 	if !lm.cached {
 		// Derived metadata for search-opened old results is never cached and
@@ -263,20 +278,9 @@ func (s *Service) loadMessageWithOptions(ctx context.Context, messageID string, 
 // from the bounded in-memory cache, or fetches and parses it once. Mutable
 // state such as flags, settings and privacy grants is deliberately not cached
 // here; callers still rebuild the per-request reader view.
-func (s *Service) loadMessageContent(ctx context.Context, lm *loadedMessage, fallback time.Time, useCache bool) (*messageContent, error) {
+func (s *Service) loadMessageContent(ctx context.Context, lm *loadedMessage, fallback time.Time, mode loadMode) (*messageContent, error) {
 	key := lm.messageID + "\x00" + lm.providerID
-	if !useCache {
-		content, err := s.fetchMessageContent(ctx, lm.mailbox, lm.providerID, fallback)
-		if err != nil {
-			return nil, err
-		}
-		s.contentCache.put(key, content, s.now())
-		if s.contentFiles != nil && content.capsOK {
-			_ = s.contentFiles.persist(ctx, lm.mailboxID, lm.messageID, lm.providerID, content, s.now())
-		}
-		return content, nil
-	}
-	for {
+	for mode == cachedDisplay {
 		if content, ok := s.contentCache.get(key, s.now()); ok {
 			return content, nil
 		}
@@ -307,27 +311,37 @@ func (s *Service) loadMessageContent(ctx context.Context, lm *loadedMessage, fal
 				s.contentFiles.drop(contentFileKey(lm.mailboxID, lm.messageID, lm.providerID))
 			}
 		}
-		content, err := s.fetchMessageContent(ctx, lm.mailbox, lm.providerID, fallback)
-		if err != nil {
-			return nil, err
-		}
-		s.contentCache.put(key, content, s.now())
-		if s.contentFiles != nil && content.capsOK {
-			_ = s.contentFiles.persist(ctx, lm.mailboxID, lm.messageID, lm.providerID, content, s.now())
-		}
-		return content, nil
+		break
 	}
+	content, err := s.fetchMessageContent(ctx, lm.mailbox, lm.providerID, fallback, mode)
+	if err != nil || mode == freshOriginal {
+		return content, err
+	}
+	s.contentCache.put(key, content, s.now())
+	if s.contentFiles != nil && content.capsOK {
+		_ = s.contentFiles.persist(ctx, lm.mailboxID, lm.messageID, lm.providerID, content, s.now())
+	}
+	return content, nil
 }
 
-func (s *Service) fetchMessageContent(ctx context.Context, mb *domain.Mailbox, providerID string, fallback time.Time) (*messageContent, error) {
+func (s *Service) fetchMessageContent(ctx context.Context, mb *domain.Mailbox, providerID string, fallback time.Time, mode loadMode) (*messageContent, error) {
 	prov, err := s.cfg.Providers.ForMailbox(ctx, mb)
 	if err != nil || prov == nil {
 		return nil, unavailable("mail provider unavailable")
 	}
+	defer prov.Close()
+	release, err := domain.BeginProviderSession(ctx, prov)
+	if err != nil {
+		if errors.Is(err, domain.ErrUnauthorized) {
+			return nil, domain.Errorf(domain.ErrUnauthorized, "provider authorization failed")
+		}
+		return nil, unavailable("mail provider unavailable")
+	}
+	defer release()
 	caps, cerr := prov.Capabilities(ctx)
 	var bc domain.BodyContent
 	var ferr error
-	if bf, ok := prov.(domain.BodyFetcher); ok {
+	if bf, ok := prov.(domain.BodyFetcher); ok && mode != freshOriginal {
 		bc, ferr = bf.FetchBody(ctx, providerID)
 		if ferr != nil && errors.Is(ferr, domain.ErrUnsupported) {
 			bc = domain.BodyContent{}
@@ -338,7 +352,6 @@ func (s *Service) fetchMessageContent(ctx context.Context, mb *domain.Mailbox, p
 		bc.Raw, ferr = prov.FetchRaw(ctx, providerID)
 		bc.Complete = true
 	}
-	_ = prov.Close()
 	if ferr != nil {
 		if errors.Is(ferr, domain.ErrNotFound) {
 			return nil, domain.Errorf(domain.ErrNotFound, "message not found")
@@ -371,8 +384,7 @@ func (s *Service) fetchMessageContent(ctx context.Context, mb *domain.Mailbox, p
 }
 
 // verificationRaw fetches the complete original message on demand for an
-// operation that cryptographically covers attachment bytes (DKIM). It is
-// never used by background body prefetch.
+// operation that cryptographically covers attachment bytes (DKIM).
 func (s *Service) verificationRaw(ctx context.Context, lm *loadedMessage) ([]byte, error) {
 	if lm == nil || s.cfg.Providers == nil {
 		return nil, unavailable("mail provider unavailable")
@@ -423,7 +435,11 @@ func (s *Service) buildBodyContent(mailboxID, providerID string, bc domain.BodyC
 	if bc.Complete {
 		return s.buildContentRaw(mailboxID, providerID, bc.Raw, nil, false, caps, capsOK, fallback)
 	}
-	return s.buildContentRaw(mailboxID, providerID, bc.Raw, bc.Attachments, true, caps, capsOK, fallback)
+	content, err := s.buildContentRaw(mailboxID, providerID, bc.Raw, bc.Attachments, true, caps, capsOK, fallback)
+	if err == nil {
+		content.forwardSafe = bc.ForwardSafe && len(bc.Attachments) == 0
+	}
+	return content, err
 }
 
 func (s *Service) buildStoredContent(mailboxID, providerID string, persisted *persistedContent, fallback time.Time) (*messageContent, error) {
@@ -436,7 +452,9 @@ func (s *Service) buildStoredContent(mailboxID, providerID string, persisted *pe
 	}
 	// Persisted PartIDs are preserved by mapping them through a synthetic
 	// index. buildContentRaw always assigns c1.. in the same order.
-	return s.buildContentRaw(mailboxID, providerID, persisted.raw, infos, persisted.partial, persisted.capabilities, persisted.capsOK, fallback)
+	return s.buildBodyContent(mailboxID, providerID, domain.BodyContent{
+		Raw: persisted.raw, Attachments: infos, Complete: !persisted.partial, ForwardSafe: persisted.forwardSafe,
+	}, persisted.capabilities, persisted.capsOK, fallback)
 }
 
 func (s *Service) buildContentRaw(mailboxID, providerID string, raw []byte, omitted []domain.AttachmentInfo, partial bool, caps domain.CapabilitySet, capsOK bool, fallback time.Time) (*messageContent, error) {
@@ -488,36 +506,54 @@ func (s *Service) ContentCacheStats(ctx context.Context) (ContentCacheStats, err
 	return s.contentFiles.stats(ctx)
 }
 
-// CachedRaw returns cached raw MIME bytes for messageID without contacting the
-// provider. partial is true when the cached bytes contain only display content
-// without ordinary attachment payloads. ok is false on a cache miss.
-func (s *Service) CachedRaw(ctx context.Context, messageID string) (raw []byte, partial bool, ok bool, err error) {
+// cachedMIME borrows immutable content. Only copy it once the consumer's
+// completeness requirements are met; never contact the provider on a miss.
+func (s *Service) cachedMIME(ctx context.Context, messageID string) (*persistedContent, error) {
 	if s == nil {
-		return nil, false, false, nil
+		return nil, nil
 	}
 	messageID = strings.TrimSpace(messageID)
-	if messageID == "" {
-		return nil, false, false, nil
-	}
 	mailboxID, providerID, perr := domain.ParseMessageID(messageID)
 	if perr != nil {
-		return nil, false, false, nil
+		return nil, nil
 	}
 	key := messageID + "\x00" + providerID
 	if content, hit := s.contentCache.get(key, s.now()); hit && len(content.raw) > 0 {
-		return append([]byte(nil), content.raw...), content.partial, true, nil
+		return &persistedContent{
+			raw: content.raw, partial: content.partial, forwardSafe: content.forwardSafe,
+			capabilities: content.capabilities, capsOK: content.capsOK,
+		}, nil
 	}
-	if s.contentFiles == nil {
-		return nil, false, false, nil
+	return s.contentFiles.load(ctx, contentFileKey(mailboxID, messageID, providerID), s.maxRawBytes)
+}
+
+// CachedRaw returns display MIME bytes. A partial hit is not an original.
+func (s *Service) CachedRaw(ctx context.Context, messageID string) (raw []byte, partial bool, ok bool, err error) {
+	c, err := s.cachedMIME(ctx, messageID)
+	if err != nil || c == nil || len(c.raw) == 0 {
+		return nil, false, false, err
 	}
-	persisted, perr := s.contentFiles.load(ctx, contentFileKey(mailboxID, messageID, providerID), s.maxRawBytes)
-	if perr != nil {
-		return nil, false, false, perr
+	return bytes.Clone(c.raw), c.partial, true, nil
+}
+
+// CachedForward allows a reconstructed body only with positive provider
+// evidence. Old partial cache entries lack that evidence and miss safely.
+func (s *Service) CachedForward(ctx context.Context, messageID string) (raw []byte, ok bool, err error) {
+	c, err := s.cachedMIME(ctx, messageID)
+	if err != nil || c == nil || len(c.raw) == 0 || (c.partial && !c.forwardSafe) {
+		return nil, false, err
 	}
-	if persisted == nil || len(persisted.raw) == 0 {
-		return nil, false, false, nil
+	return bytes.Clone(c.raw), true, nil
+}
+
+// CachedEML returns only an exact original from a raw-capable provider.
+// The caller must authorize the current mailbox before consulting this cache.
+func (s *Service) CachedEML(ctx context.Context, messageID string) (raw []byte, ok bool, err error) {
+	c, err := s.cachedMIME(ctx, messageID)
+	if err != nil || c == nil || len(c.raw) == 0 || c.partial || !c.capsOK || !c.capabilities.RawDownload {
+		return nil, false, err
 	}
-	return append([]byte(nil), persisted.raw...), persisted.partial, true, nil
+	return bytes.Clone(c.raw), true, nil
 }
 
 // ClearContentCache removes durable reader body cache entries for one mailbox

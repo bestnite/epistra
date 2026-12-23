@@ -12,7 +12,7 @@ func (s *Service) Excerpt(ctx context.Context, messageID string) (string, error)
 	if s == nil || s.cfg.Store == nil || s.cfg.Providers == nil {
 		return "", unavailable("reader dependencies unavailable")
 	}
-	lm, err := s.loadMessageWithOptions(ctx, messageID, true)
+	lm, err := s.loadMessage(ctx, messageID)
 	if err != nil {
 		return "", err
 	}

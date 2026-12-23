@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/emersion/go-imap/v2"
@@ -19,12 +20,16 @@ import (
 	"mail/internal/domain"
 )
 
+const sessionCloseTimeout = 2 * time.Second
+
 type imapSession struct {
-	client *imapclient.Client
-	ctx    context.Context
-	stop   func() bool
-	cancel context.CancelFunc
-	once   sync.Once
+	client  *imapclient.Client
+	raw     net.Conn
+	ctx     context.Context
+	stop    func() bool
+	cancel  context.CancelFunc
+	once    sync.Once
+	aborted atomic.Bool
 }
 
 func (s *imapSession) close() {
@@ -33,9 +38,13 @@ func (s *imapSession) close() {
 	}
 	s.once.Do(func() {
 		if s.client != nil {
-			// Best effort protocol goodbye; ignore errors on a broken link.
-			_ = s.client.Logout().Wait()
+			if !s.aborted.Load() {
+				// Best effort protocol goodbye; ignore errors on a broken link.
+				logoutIMAPClient(s.client)
+			}
 			_ = s.client.Close()
+		} else if s.raw != nil {
+			_ = s.raw.Close()
 		}
 		if s.stop != nil {
 			s.stop()
@@ -44,6 +53,33 @@ func (s *imapSession) close() {
 			s.cancel()
 		}
 	})
+}
+
+// logoutIMAPClient sends LOGOUT but closes the transport if the server does
+// not finish the exchange promptly.
+func logoutIMAPClient(client *imapclient.Client) {
+	if client == nil {
+		return
+	}
+	closeCtx, cancel := context.WithTimeout(context.Background(), sessionCloseTimeout)
+	stop := context.AfterFunc(closeCtx, func() { _ = client.Close() })
+	_ = client.Logout().Wait()
+	stop()
+	cancel()
+}
+
+// abort tears down the transport immediately without waiting for LOGOUT so a
+// canceled operation cannot leave a persistent session blocked on I/O.
+func (s *imapSession) abort() {
+	if s == nil {
+		return
+	}
+	s.aborted.Store(true)
+	if s.raw != nil {
+		_ = s.raw.Close()
+	} else if s.client != nil {
+		_ = s.client.Close()
+	}
 }
 
 func normalizeIMAPError(ctx context.Context, err error) error {
@@ -86,9 +122,20 @@ func normalizeIMAPError(ctx context.Context, err error) error {
 	return domain.Errorf(domain.ErrUnavailable, "imap connection failed")
 }
 
-// connectIMAP dials, enforces TLS, logs in and leaves the session ready for
-// commands. The session owns the operation context deadline.
+// connectIMAP dials, enforces TLS, logs in and leaves an operation-scoped
+// session ready for commands. The session owns the operation context.
 func (a *adapter) connectIMAP(parent context.Context) (*imapSession, error) {
+	return a.connectIMAPMode(parent, false)
+}
+
+// connectPersistentIMAP performs the same TLS login but detaches the
+// connection from the handshake context so an explicit BeginSession scope can
+// reuse it across operations.
+func (a *adapter) connectPersistentIMAP(parent context.Context) (*imapSession, error) {
+	return a.connectIMAPMode(parent, true)
+}
+
+func (a *adapter) connectIMAPMode(parent context.Context, persistent bool) (*imapSession, error) {
 	opCtx, cancel := a.opContext(parent)
 	raw, err := a.dialRaw(opCtx, "imap", a.imapCfg.Host, a.imapCfg.Port)
 	if err != nil {
@@ -173,7 +220,17 @@ func (a *adapter) connectIMAP(parent context.Context) (*imapSession, error) {
 		}
 		return nil, domain.Errorf(domain.ErrUnauthorized, "imap authentication failed")
 	}
-	return &imapSession{client: client, ctx: opCtx, stop: stop, cancel: cancel}, nil
+	if persistent {
+		if !stop() {
+			_ = client.Close()
+			cancel()
+			return nil, opCtx.Err()
+		}
+		cancel()
+		_ = raw.SetDeadline(time.Time{})
+		return &imapSession{client: client, raw: raw, ctx: context.Background()}, nil
+	}
+	return &imapSession{client: client, raw: raw, ctx: opCtx, stop: stop, cancel: cancel}, nil
 }
 
 func normalizeIMAPConnectError(err error) error {
@@ -189,7 +246,7 @@ func normalizeIMAPConnectError(err error) error {
 
 func cleanupIMAPClient(client *imapclient.Client, raw net.Conn, stop func() bool) {
 	if client != nil {
-		_ = client.Logout().Wait()
+		logoutIMAPClient(client)
 		_ = client.Close()
 	} else if raw != nil {
 		_ = raw.Close()
@@ -197,6 +254,165 @@ func cleanupIMAPClient(client *imapclient.Client, raw net.Conn, stop func() bool
 	if stop != nil {
 		stop()
 	}
+}
+
+// imapScope tracks one explicit BeginSession lifetime. Scopes are single
+// level because each caller gets a fresh provider instance.
+type imapScope struct {
+	ctx       context.Context
+	stopWatch func() bool
+	sess      *imapSession
+}
+
+// BeginSession starts an optional explicit IMAP session scope. While the
+// returned release function has not been called, the supported read and
+// mutation methods reuse one authenticated TLS connection. A concurrent
+// repeat BeginSession is rejected; release is idempotent.
+func (a *adapter) BeginSession(ctx context.Context) (func(), error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	a.sessionMu.Lock()
+	if a.scope != nil {
+		a.sessionMu.Unlock()
+		return nil, domain.Errorf(domain.ErrConflict, "imap session is already active")
+	}
+	sess, err := a.connectPersistentIMAP(ctx)
+	if err != nil {
+		a.sessionMu.Unlock()
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		a.sessionMu.Unlock()
+		sess.close()
+		return nil, err
+	}
+	sc := &imapScope{ctx: ctx, sess: sess}
+	a.scope = sc
+	sc.stopWatch = context.AfterFunc(ctx, func() { sess.abort() })
+	a.sessionMu.Unlock()
+
+	release := func() { a.closeScope(sc) }
+	if err := ctx.Err(); err != nil {
+		release()
+		return nil, err
+	}
+	return release, nil
+}
+
+func (a *adapter) closeScope(expect *imapScope) {
+	a.sessionMu.Lock()
+	sc := a.scope
+	if sc == nil || (expect != nil && sc != expect) {
+		a.sessionMu.Unlock()
+		return
+	}
+	a.scope = nil
+	if sc.stopWatch != nil {
+		sc.stopWatch()
+	}
+	a.sessionMu.Unlock()
+	sc.sess.close()
+}
+
+// withIMAPSession runs fn on the explicit session when one is active and
+// otherwise preserves the original per-operation connection behavior.
+func (a *adapter) withIMAPSession(ctx context.Context, fn func(*imapSession) error) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	a.sessionMu.Lock()
+	sc := a.scope
+	if sc == nil {
+		a.sessionMu.Unlock()
+		return a.withEphemeralIMAP(ctx, fn)
+	}
+	defer a.sessionMu.Unlock()
+	if err := sc.ctx.Err(); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	shared := sc.sess
+	if !imapSessionUsable(shared) {
+		// A timed-out item must not poison the rest of a batch. Reconnect
+		// only for a new operation, never replay a failed mutation.
+		sc.stopWatch()
+		shared.close()
+		next, err := a.connectPersistentIMAP(ctx)
+		if err != nil {
+			return err
+		}
+		sc.sess = next
+		sc.stopWatch = context.AfterFunc(sc.ctx, next.abort)
+		shared = next
+		if err := sc.ctx.Err(); err != nil {
+			return err
+		}
+	}
+
+	opCtx, cancel := a.opContext(ctx)
+	defer cancel()
+	stop := context.AfterFunc(opCtx, func() { shared.abort() })
+	if deadline, ok := opCtx.Deadline(); ok {
+		_ = shared.raw.SetDeadline(deadline)
+	}
+	opSess := &imapSession{client: shared.client, raw: shared.raw, ctx: opCtx}
+	opErr := fn(opSess)
+	stopped := stop()
+	_ = shared.raw.SetDeadline(time.Time{})
+	if !stopped || opCtx.Err() != nil || shouldResetIMAPSession(opErr, shared) {
+		shared.abort()
+		shared.close()
+	}
+	return opErr
+}
+
+func (a *adapter) withEphemeralIMAP(ctx context.Context, fn func(*imapSession) error) error {
+	sess, err := a.connectIMAP(ctx)
+	if err != nil {
+		return err
+	}
+	defer sess.close()
+	return fn(sess)
+}
+
+func imapSessionUsable(sess *imapSession) bool {
+	if sess == nil || sess.client == nil || sess.aborted.Load() {
+		return false
+	}
+	select {
+	case <-sess.client.Closed():
+		return false
+	default:
+		return true
+	}
+}
+
+func shouldResetIMAPSession(err error, sess *imapSession) bool {
+	if !imapSessionUsable(sess) {
+		return true
+	}
+	if err == nil {
+		return false
+	}
+	// Server and application rejections that leave the selected connection
+	// usable should not discard a healthy persistent login.
+	if errors.Is(err, domain.ErrNotFound) || errors.Is(err, domain.ErrUnsupported) ||
+		errors.Is(err, domain.ErrInvalid) || errors.Is(err, domain.ErrTooLarge) ||
+		errors.Is(err, domain.ErrConflict) {
+		return false
+	}
+	return true
 }
 
 func resolveFolder(folderID string) string {
@@ -230,61 +446,63 @@ func (a *adapter) listFoldersOnConn(sess *imapSession) ([]domain.Folder, error) 
 // when the server advertises it; archive/trash require a mapping or a
 // detected folder.
 func (a *adapter) Capabilities(ctx context.Context) (domain.CapabilitySet, error) {
-	base := domain.CapabilitySet{
-		Provider:            string(domain.ProviderIMAP),
-		Flags:               true,
-		Search:              true,
-		BodySearch:          true,
-		OneClickUnsubscribe: true,
-		ReadReceipts:        true,
-		RawDownload:         true,
-		MaxSendBytes:        maxSendBytes,
-		Labels:              false,
-	}
-	sess, err := a.connectIMAP(ctx)
-	if err != nil {
-		return domain.CapabilitySet{}, err
-	}
-	defer sess.close()
-
-	caps, capErr := sess.client.Capability().Wait()
-	if capErr != nil {
-		if sess.ctx.Err() != nil {
-			return domain.CapabilitySet{}, normalizeIMAPError(sess.ctx, capErr)
+	var result domain.CapabilitySet
+	err := a.withIMAPSession(ctx, func(sess *imapSession) error {
+		base := domain.CapabilitySet{
+			Provider:            string(domain.ProviderIMAP),
+			Flags:               true,
+			Search:              true,
+			BodySearch:          true,
+			OneClickUnsubscribe: true,
+			ReadReceipts:        true,
+			RawDownload:         true,
+			MaxSendBytes:        maxSendBytes,
+			Labels:              false,
 		}
-		caps = sess.client.Caps()
-	}
-	if caps != nil {
-		base.Move = caps.Has(imap.CapMove)
-	}
-
-	archive := a.mappedFolder(domain.FolderArchive) != ""
-	trash := a.mappedFolder(domain.FolderTrash) != ""
-	junk := a.mappedFolder(domain.FolderJunk) != ""
-	if !archive || !trash || !junk {
-		folders, lerr := a.listFoldersOnConn(sess)
-		if lerr != nil {
+		caps, capErr := sess.client.Capability().Wait()
+		if capErr != nil {
 			if sess.ctx.Err() != nil {
-				return domain.CapabilitySet{}, lerr
+				return normalizeIMAPError(sess.ctx, capErr)
 			}
-			// Conservative: leave unmapped roles disabled on a transient LIST error.
-		} else {
-			for _, f := range folders {
-				switch f.Role {
-				case domain.FolderArchive:
-					archive = true
-				case domain.FolderTrash:
-					trash = true
-				case domain.FolderJunk:
-					junk = true
+			caps = sess.client.Caps()
+		}
+		if caps != nil {
+			base.Move = caps.Has(imap.CapMove)
+		}
+
+		archive := a.mappedFolder(domain.FolderArchive) != ""
+		trash := a.mappedFolder(domain.FolderTrash) != ""
+		junk := a.mappedFolder(domain.FolderJunk) != ""
+		if !archive || !trash || !junk {
+			folders, lerr := a.listFoldersOnConn(sess)
+			if lerr != nil {
+				if sess.ctx.Err() != nil {
+					return lerr
+				}
+				// Conservative: leave unmapped roles disabled on a transient LIST error.
+			} else {
+				for _, f := range folders {
+					switch f.Role {
+					case domain.FolderArchive:
+						archive = true
+					case domain.FolderTrash:
+						trash = true
+					case domain.FolderJunk:
+						junk = true
+					}
 				}
 			}
 		}
+		base.Archive = archive
+		base.Trash = trash
+		base.Junk = junk
+		result = base
+		return nil
+	})
+	if err != nil {
+		return domain.CapabilitySet{}, err
 	}
-	base.Archive = archive
-	base.Trash = trash
-	base.Junk = junk
-	return base, nil
+	return result, nil
 }
 
 // ListFolders lists selectable mailboxes with deterministic IDs, role
@@ -1054,60 +1272,61 @@ func (a *adapter) Search(ctx context.Context, q domain.SearchQuery) (domain.Sear
 	if len(unsupported) > 0 {
 		partial = true
 	}
-	sess, err := a.connectIMAP(ctx)
+	var page domain.SearchPage
+	err := a.withIMAPSession(ctx, func(sess *imapSession) error {
+		results := make([]domain.MessageMeta, 0, limit)
+		need := limit
+		skip := offset
+		more := false
+		for _, folder := range folders {
+			selected, err := a.selectFolder(sess, folder, true)
+			if err != nil {
+				return err
+			}
+			uids, err := searchUIDs(sess, criteria)
+			if err != nil {
+				return err
+			}
+			descending := reverseUIDs(uids)
+			if skip >= len(descending) {
+				skip -= len(descending)
+				continue
+			}
+			if need == 0 {
+				more = true
+				continue
+			}
+			startIdx := skip
+			skip = 0
+			take := len(descending) - startIdx
+			if take > need {
+				take = need
+			}
+			if take > 0 {
+				pageUIDs := descending[startIdx : startIdx+take]
+				metas, err := a.fetchMetas(sess, folder, selected.UIDValidity, pageUIDs)
+				if err != nil {
+					return err
+				}
+				results = append(results, metas...)
+				need -= take
+			}
+			if len(descending) > startIdx+take {
+				more = true
+			}
+		}
+		page = domain.SearchPage{
+			Messages:    results,
+			Unsupported: unsupported,
+			Partial:     partial,
+		}
+		if more {
+			page.NextPageToken = encodePageToken(pageToken{Kind: "search", Offset: offset + len(results)})
+		}
+		return nil
+	})
 	if err != nil {
 		return domain.SearchPage{}, err
-	}
-	defer sess.close()
-
-	results := make([]domain.MessageMeta, 0, limit)
-	need := limit
-	skip := offset
-	more := false
-	for _, folder := range folders {
-		selected, err := a.selectFolder(sess, folder, true)
-		if err != nil {
-			return domain.SearchPage{}, err
-		}
-		uids, err := searchUIDs(sess, criteria)
-		if err != nil {
-			return domain.SearchPage{}, err
-		}
-		descending := reverseUIDs(uids)
-		if skip >= len(descending) {
-			skip -= len(descending)
-			continue
-		}
-		if need == 0 {
-			more = true
-			continue
-		}
-		startIdx := skip
-		skip = 0
-		take := len(descending) - startIdx
-		if take > need {
-			take = need
-		}
-		if take > 0 {
-			pageUIDs := descending[startIdx : startIdx+take]
-			metas, err := a.fetchMetas(sess, folder, selected.UIDValidity, pageUIDs)
-			if err != nil {
-				return domain.SearchPage{}, err
-			}
-			results = append(results, metas...)
-			need -= take
-		}
-		if len(descending) > startIdx+take {
-			more = true
-		}
-	}
-	page := domain.SearchPage{
-		Messages:    results,
-		Unsupported: unsupported,
-		Partial:     partial,
-	}
-	if more {
-		page.NextPageToken = encodePageToken(pageToken{Kind: "search", Offset: offset + len(results)})
 	}
 	return page, nil
 }
@@ -1119,47 +1338,50 @@ func (a *adapter) FetchRaw(ctx context.Context, providerID string) ([]byte, erro
 	if err != nil {
 		return nil, err
 	}
-	sess, err := a.connectIMAP(ctx)
+	var raw []byte
+	err = a.withIMAPSession(ctx, func(sess *imapSession) error {
+		selected, err := a.selectFolder(sess, ref.Folder, true)
+		if err != nil {
+			return err
+		}
+		if selected.UIDValidity != ref.UIDValidity {
+			return domain.Errorf(domain.ErrNotFound, "message reference is no longer valid")
+		}
+		var set imap.UIDSet
+		set.AddNum(imap.UID(ref.UID))
+		section := &imap.FetchItemBodySection{Peek: true}
+		options := &imap.FetchOptions{
+			UID:         true,
+			RFC822Size:  true,
+			BodySection: []*imap.FetchItemBodySection{section},
+		}
+		bufs, err := sess.client.Fetch(set, options).Collect()
+		if err != nil {
+			return normalizeIMAPError(sess.ctx, err)
+		}
+		for _, buf := range bufs {
+			if buf == nil || buf.UID != imap.UID(ref.UID) {
+				continue
+			}
+			if buf.RFC822Size > maxRawBytes {
+				return domain.Errorf(domain.ErrTooLarge, "message exceeds maximum raw size")
+			}
+			data := buf.FindBodySection(section)
+			if data == nil {
+				return domain.Errorf(domain.ErrNotFound, "message body not found")
+			}
+			if int64(len(data)) > maxRawBytes {
+				return domain.Errorf(domain.ErrTooLarge, "message exceeds maximum raw size")
+			}
+			raw = append([]byte(nil), data...)
+			return nil
+		}
+		return domain.Errorf(domain.ErrNotFound, "message not found")
+	})
 	if err != nil {
 		return nil, err
 	}
-	defer sess.close()
-	selected, err := a.selectFolder(sess, ref.Folder, true)
-	if err != nil {
-		return nil, err
-	}
-	if selected.UIDValidity != ref.UIDValidity {
-		return nil, domain.Errorf(domain.ErrNotFound, "message reference is no longer valid")
-	}
-	var set imap.UIDSet
-	set.AddNum(imap.UID(ref.UID))
-	section := &imap.FetchItemBodySection{Peek: true}
-	options := &imap.FetchOptions{
-		UID:         true,
-		RFC822Size:  true,
-		BodySection: []*imap.FetchItemBodySection{section},
-	}
-	bufs, err := sess.client.Fetch(set, options).Collect()
-	if err != nil {
-		return nil, normalizeIMAPError(sess.ctx, err)
-	}
-	for _, buf := range bufs {
-		if buf == nil || buf.UID != imap.UID(ref.UID) {
-			continue
-		}
-		if buf.RFC822Size > maxRawBytes {
-			return nil, domain.Errorf(domain.ErrTooLarge, "message exceeds maximum raw size")
-		}
-		raw := buf.FindBodySection(section)
-		if raw == nil {
-			return nil, domain.Errorf(domain.ErrNotFound, "message body not found")
-		}
-		if int64(len(raw)) > maxRawBytes {
-			return nil, domain.Errorf(domain.ErrTooLarge, "message exceeds maximum raw size")
-		}
-		return append([]byte(nil), raw...), nil
-	}
-	return nil, domain.Errorf(domain.ErrNotFound, "message not found")
+	return raw, nil
 }
 
 func (a *adapter) storeFlags(sess *imapSession, set imap.UIDSet, op imap.StoreFlagsOp, flags ...imap.Flag) error {
@@ -1186,90 +1408,86 @@ func (a *adapter) Mutate(ctx context.Context, providerID string, m domain.Mutati
 		return domain.Errorf(domain.ErrUnsupported, "mutation is not supported")
 	}
 
-	sess, err := a.connectIMAP(ctx)
-	if err != nil {
-		return err
-	}
-	defer sess.close()
-
-	dest := ""
-	switch m.Op {
-	case "move":
-		dest = strings.TrimSpace(m.FolderID)
-		if dest == "" {
-			return domain.Errorf(domain.ErrInvalid, "move destination folder is required")
-		}
-	case "archive":
-		dest = a.mappedFolder(domain.FolderArchive)
-	case "trash":
-		dest = a.mappedFolder(domain.FolderTrash)
-	case "junk":
-		dest = a.mappedFolder(domain.FolderJunk)
-	case "not_junk":
-		dest = a.mappedFolder(domain.FolderInbox)
-		if dest == "" {
-			dest = "INBOX"
-		}
-	}
-	if (m.Op == "archive" || m.Op == "trash" || m.Op == "junk") && dest == "" {
-		role := domain.FolderArchive
-		if m.Op == "trash" {
-			role = domain.FolderTrash
-		} else if m.Op == "junk" {
-			role = domain.FolderJunk
-		}
-		folders, lerr := a.listFoldersOnConn(sess)
-		if lerr != nil {
-			return lerr
-		}
-		for _, f := range folders {
-			if f.Role == role {
-				dest = f.ProviderID
-				break
+	return a.withIMAPSession(ctx, func(sess *imapSession) error {
+		dest := ""
+		switch m.Op {
+		case "move":
+			dest = strings.TrimSpace(m.FolderID)
+			if dest == "" {
+				return domain.Errorf(domain.ErrInvalid, "move destination folder is required")
+			}
+		case "archive":
+			dest = a.mappedFolder(domain.FolderArchive)
+		case "trash":
+			dest = a.mappedFolder(domain.FolderTrash)
+		case "junk":
+			dest = a.mappedFolder(domain.FolderJunk)
+		case "not_junk":
+			dest = a.mappedFolder(domain.FolderInbox)
+			if dest == "" {
+				dest = "INBOX"
 			}
 		}
-		if dest == "" {
-			return domain.Errorf(domain.ErrUnsupported, "no folder is configured or detected for %s", m.Op)
-		}
-	}
-
-	selected, err := a.selectFolder(sess, ref.Folder, false)
-	if err != nil {
-		return err
-	}
-	if selected.UIDValidity != ref.UIDValidity {
-		return domain.Errorf(domain.ErrNotFound, "message reference is no longer valid")
-	}
-	var set imap.UIDSet
-	set.AddNum(imap.UID(ref.UID))
-
-	switch m.Op {
-	case "read":
-		return a.storeFlags(sess, set, imap.StoreFlagsAdd, imap.FlagSeen)
-	case "unread":
-		return a.storeFlags(sess, set, imap.StoreFlagsDel, imap.FlagSeen)
-	case "flag":
-		return a.storeFlags(sess, set, imap.StoreFlagsAdd, imap.FlagFlagged)
-	case "unflag":
-		return a.storeFlags(sess, set, imap.StoreFlagsDel, imap.FlagFlagged)
-	case "move", "archive", "trash", "junk", "not_junk":
-		caps, cerr := sess.client.Capability().Wait()
-		if cerr != nil {
-			if sess.ctx.Err() != nil {
-				return normalizeIMAPError(sess.ctx, cerr)
+		if (m.Op == "archive" || m.Op == "trash" || m.Op == "junk") && dest == "" {
+			role := domain.FolderArchive
+			if m.Op == "trash" {
+				role = domain.FolderTrash
+			} else if m.Op == "junk" {
+				role = domain.FolderJunk
 			}
-			if strings.Contains(strings.ToLower(cerr.Error()), "not supported") || strings.Contains(strings.ToLower(cerr.Error()), "unknown command") {
+			folders, lerr := a.listFoldersOnConn(sess)
+			if lerr != nil {
+				return lerr
+			}
+			for _, f := range folders {
+				if f.Role == role {
+					dest = f.ProviderID
+					break
+				}
+			}
+			if dest == "" {
+				return domain.Errorf(domain.ErrUnsupported, "no folder is configured or detected for %s", m.Op)
+			}
+		}
+
+		selected, err := a.selectFolder(sess, ref.Folder, false)
+		if err != nil {
+			return err
+		}
+		if selected.UIDValidity != ref.UIDValidity {
+			return domain.Errorf(domain.ErrNotFound, "message reference is no longer valid")
+		}
+		var set imap.UIDSet
+		set.AddNum(imap.UID(ref.UID))
+
+		switch m.Op {
+		case "read":
+			return a.storeFlags(sess, set, imap.StoreFlagsAdd, imap.FlagSeen)
+		case "unread":
+			return a.storeFlags(sess, set, imap.StoreFlagsDel, imap.FlagSeen)
+		case "flag":
+			return a.storeFlags(sess, set, imap.StoreFlagsAdd, imap.FlagFlagged)
+		case "unflag":
+			return a.storeFlags(sess, set, imap.StoreFlagsDel, imap.FlagFlagged)
+		case "move", "archive", "trash", "junk", "not_junk":
+			caps, cerr := sess.client.Capability().Wait()
+			if cerr != nil {
+				if sess.ctx.Err() != nil {
+					return normalizeIMAPError(sess.ctx, cerr)
+				}
+				if strings.Contains(strings.ToLower(cerr.Error()), "not supported") || strings.Contains(strings.ToLower(cerr.Error()), "unknown command") {
+					return domain.Errorf(domain.ErrUnsupported, "imap server does not support MOVE")
+				}
+				return domain.Errorf(domain.ErrUnsupported, "imap MOVE support could not be verified")
+			}
+			if caps == nil || !caps.Has(imap.CapMove) {
 				return domain.Errorf(domain.ErrUnsupported, "imap server does not support MOVE")
 			}
-			return domain.Errorf(domain.ErrUnsupported, "imap MOVE support could not be verified")
+			if _, err := sess.client.Move(set, dest).Wait(); err != nil {
+				return normalizeIMAPError(sess.ctx, err)
+			}
+			return nil
 		}
-		if caps == nil || !caps.Has(imap.CapMove) {
-			return domain.Errorf(domain.ErrUnsupported, "imap server does not support MOVE")
-		}
-		if _, err := sess.client.Move(set, dest).Wait(); err != nil {
-			return normalizeIMAPError(sess.ctx, err)
-		}
-		return nil
-	}
-	return domain.Errorf(domain.ErrUnsupported, "mutation is not supported")
+		return domain.Errorf(domain.ErrUnsupported, "mutation is not supported")
+	})
 }

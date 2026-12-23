@@ -9,6 +9,7 @@ import (
 	"net"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -54,6 +55,9 @@ type adapter struct {
 	policy  *outbound.Policy
 	timeout time.Duration
 	baseTLS *tls.Config
+
+	sessionMu sync.Mutex
+	scope     *imapScope
 }
 
 // New validates cfg, stores a defensive copy and returns a domain.Provider
@@ -218,6 +222,10 @@ func (a *adapter) opContext(parent context.Context) (context.Context, context.Ca
 
 func (a *adapter) Kind() string { return string(domain.ProviderIMAP) }
 
-// Close releases adapter resources. Connections are never cached across
-// operations, so there is nothing persistent to close here.
-func (a *adapter) Close() error { return nil }
+// Close releases adapter resources. Ordinary operations keep their own
+// connections and clean them up; an explicit BeginSession scope is closed
+// here as a fallback when its release function is not called.
+func (a *adapter) Close() error {
+	a.closeScope(nil)
+	return nil
+}

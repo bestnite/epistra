@@ -77,26 +77,36 @@ func (s *Service) senderAuthEvidence(ctx context.Context, lm *loadedMessage) boo
 	if fromDomain == "" {
 		return false
 	}
-	vctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	raw := lm.raw
-	if lm.partial {
-		full, ferr := s.verificationRaw(vctx, lm)
-		if ferr != nil {
-			return false
+	verify := func(ctx context.Context) senderAuthOutcome {
+		vctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		raw := lm.raw
+		if lm.partial {
+			full, ferr := s.verificationRaw(vctx, lm)
+			if ferr != nil {
+				return senderAuthUnknown
+			}
+			raw = full
 		}
-		raw = full
-	}
-	sigs, err := s.cfg.DKIMVerify(vctx, raw)
-	if err != nil {
-		return false
-	}
-	for _, sig := range sigs {
-		if sig.Err == nil && sig.Domain != "" && domain.SenderDomainAligned(sig.Domain, fromDomain) {
-			return true
+		sigs, err := s.cfg.DKIMVerify(vctx, raw)
+		if err != nil || vctx.Err() != nil {
+			return senderAuthUnknown
 		}
+		for _, sig := range sigs {
+			if sig.Err == nil && sig.Domain != "" && domain.SenderDomainAligned(sig.Domain, fromDomain) {
+				return senderAuthVerified
+			}
+		}
+		return senderAuthRejected
 	}
-	return false
+	if lm.senderAuth != nil {
+		now := s.now
+		if now == nil {
+			now = time.Now
+		}
+		return lm.senderAuth.evidence(ctx, now, verify)
+	}
+	return verify(ctx) == senderAuthVerified
 }
 
 // verifyOneClickDKIM requires exactly one valid DKIM signature aligned with

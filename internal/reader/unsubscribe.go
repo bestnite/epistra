@@ -444,7 +444,14 @@ func (s *Service) PrepareUnsubscribe(ctx context.Context, sessionID, messageID, 
 	if s.cfg.Settings == nil {
 		return nil, unavailable("settings unavailable")
 	}
-	lm, err := s.loadMessageFresh(ctx, messageID)
+	method = strings.ToLower(strings.TrimSpace(method))
+	var lm *loadedMessage
+	var err error
+	if method == "one_click" {
+		lm, err = s.loadOriginalFresh(ctx, messageID)
+	} else {
+		lm, err = s.loadMessageFresh(ctx, messageID)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -461,7 +468,7 @@ func (s *Service) PrepareUnsubscribe(ctx context.Context, sessionID, messageID, 
 	if lm.junk {
 		return nil, unsupported("junk", "external actions are disabled for junk messages")
 	}
-	switch strings.ToLower(strings.TrimSpace(method)) {
+	switch method {
 	case "one_click":
 		return s.prepareOneClick(ctx, sessionID, lm)
 	case "https":
@@ -799,7 +806,7 @@ func (s *Service) doConfirm(ctx context.Context, a *confirmAction) (*ConfirmResu
 	if s.cfg.OneClickPoster == nil {
 		return nil, unavailable("one-click dispatcher unavailable")
 	}
-	lm, err := s.loadMessageFresh(ctx, a.MessageID)
+	lm, err := s.loadOriginalFresh(ctx, a.MessageID)
 	if err != nil {
 		return nil, err
 	}

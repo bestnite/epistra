@@ -220,6 +220,9 @@ type Draft struct {
 	UnsubscribeDraft bool      `json:"unsubscribeDraft,omitempty"`
 	CreatedAt        time.Time `json:"createdAt"`
 	UpdatedAt        time.Time `json:"updatedAt"`
+	// Preview is a bounded plain-text excerpt returned by summary listings.
+	// Full draft reads leave it empty.
+	Preview string `json:"preview,omitempty"`
 }
 
 // Upload is a private file belonging to the owner. StorageKey is internal and
