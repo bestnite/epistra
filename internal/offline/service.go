@@ -249,7 +249,7 @@ func (s *Service) driveArchive(ctx context.Context, mb *domain.Mailbox, st *doma
 			cur.NextAttemptAt = time.Time{}
 			cur.LastError = ""
 			if cq := s.queue(s.opts.Store); cq != nil {
-				if counts, cerr := cq.CountContentJobs(context.Background(), mb.ID, domain.ContentSourceArchive); cerr == nil && counts.Pending == 0 {
+				if pending, cerr := cq.HasPendingContentJobs(context.Background(), mb.ID, domain.ContentSourceArchive); cerr == nil && !pending {
 					cur.Status = domain.ArchiveDone
 					cur.FinishedAt = s.now().UTC()
 				}
@@ -546,6 +546,10 @@ func (s *Service) processJob(ctx context.Context, mb *domain.Mailbox, job *domai
 func (s *Service) maybeFinishArchive(ctx context.Context, mailboxID string, cq domain.ContentQueueRepo) {
 	st, _ := s.loadState(ctx, mailboxID)
 	if st == nil || st.Status != domain.ArchiveRunning || !st.EnumerationDone {
+		return
+	}
+	pending, err := cq.HasPendingContentJobs(ctx, mailboxID, domain.ContentSourceArchive)
+	if err != nil || pending {
 		return
 	}
 	counts, err := cq.CountContentJobs(ctx, mailboxID, domain.ContentSourceArchive)
