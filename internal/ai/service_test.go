@@ -128,7 +128,7 @@ func TestConfigValidationAndSecrecy(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get config: %v", err)
 	}
-	if view.Configured || view.APIKeyConfigured || view.Provider != ai.ProviderOpenAI || view.Thinking != "" {
+	if view.Configured || view.APIKeyConfigured || view.Provider != ai.ProviderOpenAI || view.Thinking != "default" {
 		t.Fatalf("unexpected default view: %+v", view)
 	}
 	if !strings.Contains(view.SystemPrompt, "untrusted data") || !strings.Contains(view.SystemPrompt, `Each bullet must start with "- "`) {
@@ -168,13 +168,13 @@ func TestConfigValidationAndSecrecy(t *testing.T) {
 		}
 	}
 	view, err = ts.svc.UpdateConfig(ctx, ai.ConfigInput{
-		BaseURL: "https://api.example.test/v1/", Model: "model-a", APIKey: "sk-secret", Thinking: strPtr("high"),
+		BaseURL: "https://api.example.test/v1/", Model: "model-a", APIKey: "sk-secret", Thinking: strPtr("xhigh"),
 	})
 	if err != nil {
 		t.Fatalf("update config: %v", err)
 	}
 	if view.Provider != ai.ProviderOpenAI || view.BaseURL != "https://api.example.test/v1" || !view.Configured ||
-		!view.APIKeyConfigured || view.Thinking != "high" {
+		!view.APIKeyConfigured || view.Thinking != "xhigh" {
 		t.Fatalf("unexpected view: %+v", view)
 	}
 	raw, err := ts.store.AIConfig().GetAIConfig(ctx)
@@ -184,7 +184,7 @@ func TestConfigValidationAndSecrecy(t *testing.T) {
 	if raw.APIKeyCipher == "" || strings.Contains(raw.APIKeyCipher, "sk-secret") {
 		t.Fatalf("api key must be stored encrypted, got %q", raw.APIKeyCipher)
 	}
-	if raw.Provider != ai.ProviderOpenAI || raw.Thinking != "high" {
+	if raw.Provider != ai.ProviderOpenAI || raw.Thinking != "xhigh" {
 		t.Fatalf("stored provider settings = %+v", raw)
 	}
 	// Leaving the key empty preserves the stored ciphertext and settings.
@@ -192,15 +192,15 @@ func TestConfigValidationAndSecrecy(t *testing.T) {
 		t.Fatalf("update without key: %v", err)
 	}
 	raw, _ = ts.store.AIConfig().GetAIConfig(ctx)
-	if raw.APIKeyCipher == "" || raw.Thinking != "high" || raw.Provider != ai.ProviderOpenAI {
+	if raw.APIKeyCipher == "" || raw.Thinking != "xhigh" || raw.Provider != ai.ProviderOpenAI {
 		t.Fatalf("settings were not preserved: %+v", raw)
 	}
 	view, err = ts.svc.UpdateConfig(ctx, ai.ConfigInput{BaseURL: "https://api.example.test/v1", Model: "model-b", ClearAPIKey: true, Thinking: strPtr("")})
 	if err != nil {
 		t.Fatalf("clear key: %v", err)
 	}
-	if view.APIKeyConfigured || view.Thinking != "" {
-		t.Fatalf("key or thinking was not cleared: %+v", view)
+	if view.APIKeyConfigured || view.Thinking != "default" {
+		t.Fatalf("key was not cleared or empty thinking was not normalized to default: %+v", view)
 	}
 
 	// The Anthropic base URL uses the SDK's own v1/messages path, so a pasted
@@ -454,6 +454,42 @@ func TestDefaultOpenAIRequestOmitsReasoningAndTemperature(t *testing.T) {
 	}
 	if _, ok := body["temperature"]; ok {
 		t.Fatalf("request must omit temperature: %v", body["temperature"])
+	}
+}
+
+func TestOpenAIThinkingLevelsMapping(t *testing.T) {
+	for _, level := range []string{"default", "none", "low", "medium", "high", "xhigh", "max"} {
+		t.Run(level, func(t *testing.T) {
+			ts := newTestService(t)
+			ctx := context.Background()
+			gotEffort := make(chan string, 1)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body := decodeJSONMap(t, r)
+				if effort, ok := body["reasoning_effort"].(string); ok {
+					gotEffort <- effort
+				} else {
+					gotEffort <- ""
+				}
+				writeOpenAIResponse(w, "- point")
+			}))
+			defer srv.Close()
+			if _, err := ts.svc.UpdateConfig(ctx, ai.ConfigInput{
+				BaseURL: srv.URL + "/v1", Model: "model-a", Thinking: strPtr(level),
+			}); err != nil {
+				t.Fatalf("config: %v", err)
+			}
+			if _, err := ts.svc.StartSummary(ctx, "m_one", "en", false); err != nil {
+				t.Fatalf("start: %v", err)
+			}
+			waitSummary(t, ts.svc, "m_one", func(v *ai.SummaryView) bool { return v.State == ai.SummaryStateReady })
+			want := level
+			if level == "default" {
+				want = ""
+			}
+			if effort := <-gotEffort; effort != want {
+				t.Fatalf("reasoning_effort = %q, want %q", effort, want)
+			}
+		})
 	}
 }
 
@@ -711,12 +747,12 @@ func TestAnthropicProviderRequestAndThinking(t *testing.T) {
 
 	view, err := ts.svc.UpdateConfig(ctx, ai.ConfigInput{
 		Provider: ai.ProviderAnthropic, BaseURL: srv.URL + "/v1", Model: "claude-test",
-		APIKey: "sk-ant-secret", Thinking: strPtr("high"),
+		APIKey: "sk-ant-secret", Thinking: strPtr("xhigh"),
 	})
 	if err != nil {
 		t.Fatalf("config anthropic: %v", err)
 	}
-	if view.Provider != ai.ProviderAnthropic || view.BaseURL != srv.URL || view.Thinking != "high" {
+	if view.Provider != ai.ProviderAnthropic || view.BaseURL != srv.URL || view.Thinking != "xhigh" {
 		t.Fatalf("unexpected anthropic view: %+v", view)
 	}
 	if _, err := ts.svc.StartSummary(ctx, "m_one", "en", false); err != nil {
@@ -744,8 +780,8 @@ func TestAnthropicProviderRequestAndThinking(t *testing.T) {
 		t.Fatalf("anthropic thinking = %#v, want adaptive", first["thinking"])
 	}
 	output, _ := first["output_config"].(map[string]any)
-	if output["effort"] != "high" {
-		t.Fatalf("anthropic output_config = %#v, want effort high", first["output_config"])
+	if output["effort"] != "xhigh" {
+		t.Fatalf("anthropic output_config = %#v, want effort xhigh", first["output_config"])
 	}
 	system, _ := first["system"].([]any)
 	if len(system) != 1 {
@@ -769,11 +805,11 @@ func TestAnthropicProviderRequestAndThinking(t *testing.T) {
 		t.Fatalf("anthropic user text = %q", text)
 	}
 
-	// Clearing the thinking level omits both thinking and output_config.
+	// Selecting none explicitly disables Anthropic thinking and omits output_config.
 	if _, err := ts.svc.UpdateConfig(ctx, ai.ConfigInput{
-		BaseURL: srv.URL + "/v1", Model: "claude-test", Thinking: strPtr(""),
+		BaseURL: srv.URL + "/v1", Model: "claude-test", Thinking: strPtr("none"),
 	}); err != nil {
-		t.Fatalf("clear thinking: %v", err)
+		t.Fatalf("set thinking none: %v", err)
 	}
 	if _, err := ts.svc.StartSummary(ctx, "m_one", "en", true); err != nil {
 		t.Fatalf("regenerate anthropic: %v", err)
@@ -782,11 +818,32 @@ func TestAnthropicProviderRequestAndThinking(t *testing.T) {
 	mu.Lock()
 	second := bodies[1]
 	mu.Unlock()
-	if _, ok := second["thinking"]; ok {
-		t.Fatalf("anthropic request with thinking cleared still sent thinking: %#v", second["thinking"])
+	secondThinking, _ := second["thinking"].(map[string]any)
+	if secondThinking["type"] != "disabled" {
+		t.Fatalf("anthropic thinking with none = %#v, want disabled", second["thinking"])
 	}
 	if _, ok := second["output_config"]; ok {
-		t.Fatalf("anthropic request with thinking cleared still sent output_config: %#v", second["output_config"])
+		t.Fatalf("anthropic request with thinking none still sent output_config: %#v", second["output_config"])
+	}
+
+	// Selecting default omits both thinking and output_config.
+	if _, err := ts.svc.UpdateConfig(ctx, ai.ConfigInput{
+		BaseURL: srv.URL + "/v1", Model: "claude-test", Thinking: strPtr("default"),
+	}); err != nil {
+		t.Fatalf("set thinking default: %v", err)
+	}
+	if _, err := ts.svc.StartSummary(ctx, "m_one", "en", true); err != nil {
+		t.Fatalf("regenerate anthropic with default: %v", err)
+	}
+	waitSummary(t, ts.svc, "m_one", func(v *ai.SummaryView) bool { return v.State == ai.SummaryStateReady })
+	mu.Lock()
+	third := bodies[2]
+	mu.Unlock()
+	if _, ok := third["thinking"]; ok {
+		t.Fatalf("anthropic request with thinking default sent thinking: %#v", third["thinking"])
+	}
+	if _, ok := third["output_config"]; ok {
+		t.Fatalf("anthropic request with thinking default sent output_config: %#v", third["output_config"])
 	}
 }
 

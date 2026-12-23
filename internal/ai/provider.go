@@ -109,7 +109,7 @@ func (s *Service) generateOpenAISummary(ctx context.Context, provider *providerC
 			openai.UserMessage(prompt.User),
 		},
 	}
-	if provider.Thinking != "" {
+	if provider.Thinking != "default" {
 		params.ReasoningEffort = shared.ReasoningEffort(provider.Thinking)
 	}
 	completion, err := client.Chat.Completions.New(ctx, params)
@@ -144,7 +144,13 @@ func (s *Service) generateAnthropicSummary(ctx context.Context, provider *provid
 			anthropic.NewUserMessage(anthropic.NewTextBlock(prompt.User)),
 		},
 	}
-	if provider.Thinking != "" {
+	switch provider.Thinking {
+	case "default":
+		// Leave the protocol parameter unset so the provider/model default applies.
+	case "none":
+		disabled := anthropic.NewThinkingConfigDisabledParam()
+		params.Thinking = anthropic.ThinkingConfigParamUnion{OfDisabled: &disabled}
+	default:
 		params.Thinking = anthropic.ThinkingConfigParamUnion{
 			OfAdaptive: &anthropic.ThinkingConfigAdaptiveParam{},
 		}

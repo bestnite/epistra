@@ -215,11 +215,15 @@ func configView(cfg *domain.AIConfig) *ConfigView {
 	if provider == "" {
 		provider = ProviderOpenAI
 	}
+	thinking, ok := normalizeThinking(cfg.Thinking)
+	if !ok {
+		thinking = "default"
+	}
 	view := &ConfigView{
 		Provider:         provider,
 		BaseURL:          cfg.BaseURL,
 		Model:            cfg.Model,
-		Thinking:         cfg.Thinking,
+		Thinking:         thinking,
 		SystemPrompt:     effectiveSummaryPrompt(cfg.SummaryPrompt),
 		APIKeyConfigured: cfg.APIKeyCipher != "",
 	}
@@ -300,13 +304,16 @@ func validProvider(provider string) bool {
 	return provider == ProviderOpenAI || provider == ProviderAnthropic
 }
 
-func validThinking(level string) bool {
-	switch level {
-	case "", "low", "medium", "high", "max":
-		return true
-	default:
-		return false
+func normalizeThinking(raw string) (string, bool) {
+	level := strings.ToLower(strings.TrimSpace(raw))
+	if level == "" {
+		level = "default"
 	}
+	switch level {
+	case "default", "none", "low", "medium", "high", "xhigh", "max":
+		return level, true
+	}
+	return "", false
 }
 
 // normalizeBaseURL adapts the stored base URL to the path convention of the
@@ -340,15 +347,16 @@ func (s *Service) UpdateConfig(ctx context.Context, in ConfigInput) (*ConfigView
 		}
 		provider = rawProvider
 	}
-	thinking := existing.Thinking
+	thinking, ok := normalizeThinking(existing.Thinking)
+	if !ok {
+		thinking = "default"
+	}
 	if in.Thinking != nil {
-		level := strings.ToLower(strings.TrimSpace(*in.Thinking))
-		if !validThinking(level) {
+		level, valid := normalizeThinking(*in.Thinking)
+		if !valid {
 			return nil, &domain.ValidationError{Fields: []domain.FieldError{{Field: "thinking", Message: "select a supported thinking level"}}}
 		}
 		thinking = level
-	} else if !validThinking(thinking) {
-		thinking = ""
 	}
 	baseURL, err := validateBaseURL(in.BaseURL)
 	if err != nil {
@@ -426,12 +434,16 @@ func (s *Service) providerConfig(ctx context.Context, uiLocale string) (*provide
 		}
 		apiKey = string(plain)
 	}
+	thinking, ok := normalizeThinking(cfg.Thinking)
+	if !ok {
+		thinking = "default"
+	}
 	return &providerConfig{
 		Provider:     view.Provider,
 		BaseURL:      cfg.BaseURL,
 		APIKey:       apiKey,
 		Model:        cfg.Model,
-		Thinking:     cfg.Thinking,
+		Thinking:     thinking,
 		SystemPrompt: finalPrompt,
 	}, nil
 }
@@ -594,7 +606,7 @@ func (s *Service) publish(messageID, state string) {
 
 func (s *Service) runSummary(messageID string, provider *providerConfig, content reader.PlainContent) {
 	timeout := s.cfg.Timeout
-	if provider.Thinking != "" && s.defaultTimeout && timeout < thinkingTimeout {
+	if provider.Thinking != "default" && provider.Thinking != "none" && s.defaultTimeout && timeout < thinkingTimeout {
 		timeout = thinkingTimeout
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)

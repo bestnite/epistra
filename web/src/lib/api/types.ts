@@ -1095,7 +1095,7 @@ export interface MCPToken {
 }
 
 export type AIProvider = 'openai' | 'anthropic';
-export type AIThinking = '' | 'low' | 'medium' | 'high' | 'max';
+export type AIThinking = 'default' | 'none' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 
 export interface AIConfig {
   provider: AIProvider;

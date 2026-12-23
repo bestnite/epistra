@@ -20,7 +20,7 @@ func TestAIConfigAndSummaryEndpoints(t *testing.T) {
 	if doc["configured"] != false || doc["apiKeyConfigured"] != false {
 		t.Fatalf("unexpected default config: %v", doc)
 	}
-	if doc["provider"] != "openai" || doc["thinking"] != "" {
+	if doc["provider"] != "openai" || doc["thinking"] != "default" {
 		t.Fatalf("unexpected default provider settings: %v", doc)
 	}
 	if _, ok := doc["summaryLanguage"]; ok {
@@ -54,7 +54,7 @@ func TestAIConfigAndSummaryEndpoints(t *testing.T) {
 
 	status, _, body = env.do(http.MethodPut, "/api/ai/config", map[string]any{
 		"baseUrl": "https://api.example.test/v1", "model": "test-model",
-		"apiKey": "sk-test-secret", "provider": "anthropic", "thinking": "high",
+		"apiKey": "sk-test-secret", "provider": "anthropic", "thinking": "xhigh",
 	}, true, true)
 	mailTestWantStatus(t, "config put", status, http.StatusOK, body)
 	if strings.Contains(string(body), "sk-test-secret") {
@@ -62,7 +62,7 @@ func TestAIConfigAndSummaryEndpoints(t *testing.T) {
 	}
 	doc = mailTestJSON(t, "config put", body)
 	if doc["configured"] != true || doc["apiKeyConfigured"] != true || doc["baseUrl"] != "https://api.example.test" ||
-		doc["provider"] != "anthropic" || doc["thinking"] != "high" {
+		doc["provider"] != "anthropic" || doc["thinking"] != "xhigh" {
 		t.Fatalf("unexpected saved config: %v", doc)
 	}
 
@@ -72,7 +72,7 @@ func TestAIConfigAndSummaryEndpoints(t *testing.T) {
 	}, true, true)
 	mailTestWantStatus(t, "config update without key", status, http.StatusOK, body)
 	doc = mailTestJSON(t, "config update without key", body)
-	if doc["apiKeyConfigured"] != true || doc["model"] != "test-model-2" || doc["provider"] != "anthropic" || doc["thinking"] != "high" {
+	if doc["apiKeyConfigured"] != true || doc["model"] != "test-model-2" || doc["provider"] != "anthropic" || doc["thinking"] != "xhigh" {
 		t.Fatalf("unexpected updated config: %v", doc)
 	}
 

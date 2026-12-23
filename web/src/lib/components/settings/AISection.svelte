@@ -26,11 +26,11 @@
   let provider = $state('openai');
   let baseUrl = $state('');
   let model = $state('');
-  let thinking = $state('');
+  let thinking = $state('default');
   let systemPrompt = $state('');
   let apiKey = $state('');
   let clearKey = $state(false);
-  let baseline = $state({ provider: 'openai', baseUrl: '', model: '', thinking: '', systemPrompt: '' });
+  let baseline = $state({ provider: 'openai', baseUrl: '', model: '', thinking: 'default', systemPrompt: '' });
 
   let saving = $state(false);
   let saveError = $state('');
@@ -46,13 +46,15 @@
     { value: 'openai', label: t('settings.ai.protocol.openai') },
     { value: 'anthropic', label: t('settings.ai.protocol.anthropic') }
   ]);
-  const thinkingOptions = $derived([
-    { value: '', label: t('settings.ai.thinking.default') },
-    { value: 'low', label: t('settings.ai.thinking.low') },
-    { value: 'medium', label: t('settings.ai.thinking.medium') },
-    { value: 'high', label: t('settings.ai.thinking.high') },
-    { value: 'max', label: t('settings.ai.thinking.max') }
-  ]);
+  const thinkingOptions = [
+    { value: 'default', label: 'default' },
+    { value: 'none', label: 'none' },
+    { value: 'low', label: 'low' },
+    { value: 'medium', label: 'medium' },
+    { value: 'high', label: 'high' },
+    { value: 'xhigh', label: 'xhigh' },
+    { value: 'max', label: 'max' }
+  ];
   const baseUrlHint = $derived(
     provider === 'anthropic' ? t('settings.ai.baseUrl.hintAnthropic') : t('settings.ai.baseUrl.hint')
   );
@@ -85,7 +87,7 @@
     provider = res.provider || 'openai';
     baseUrl = res.baseUrl || '';
     model = res.model || '';
-    thinking = res.thinking || '';
+    thinking = res.thinking || 'default';
     systemPrompt = res.systemPrompt || '';
     baseline = { provider, baseUrl, model, thinking, systemPrompt };
     apiKey = '';
@@ -150,7 +152,7 @@
       provider = res.provider || 'openai';
       baseUrl = res.baseUrl || '';
       model = res.model || '';
-      thinking = res.thinking || '';
+      thinking = res.thinking || 'default';
       systemPrompt = res.systemPrompt || '';
       baseline = { provider, baseUrl, model, thinking, systemPrompt };
       apiKey = '';
