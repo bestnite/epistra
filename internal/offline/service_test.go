@@ -150,6 +150,54 @@ func (p *selectivePrefetcher) Prefetch(ctx context.Context, mailboxID, messageID
 	return 42, nil
 }
 
+type countingContentQueue struct {
+	domain.ContentQueueRepo
+	mu          sync.Mutex
+	listCalls   int
+	countCalls  int
+	existsCalls int
+}
+
+func (c *countingContentQueue) ListDueContentJobs(ctx context.Context, mailboxID string, now time.Time, limit int) ([]domain.ContentJob, error) {
+	c.mu.Lock()
+	c.listCalls++
+	c.mu.Unlock()
+	return c.ContentQueueRepo.ListDueContentJobs(ctx, mailboxID, now, limit)
+}
+
+func (c *countingContentQueue) CountContentJobs(ctx context.Context, mailboxID, source string) (domain.ContentJobCounts, error) {
+	c.mu.Lock()
+	c.countCalls++
+	c.mu.Unlock()
+	return c.ContentQueueRepo.CountContentJobs(ctx, mailboxID, source)
+}
+
+func (c *countingContentQueue) HasPendingContentJobs(ctx context.Context, mailboxID, source string) (bool, error) {
+	c.mu.Lock()
+	c.existsCalls++
+	c.mu.Unlock()
+	return c.ContentQueueRepo.HasPendingContentJobs(ctx, mailboxID, source)
+}
+
+func (c *countingContentQueue) resetCounts() {
+	c.mu.Lock()
+	c.listCalls, c.countCalls, c.existsCalls = 0, 0, 0
+	c.mu.Unlock()
+}
+
+func (c *countingContentQueue) counts() (listCalls, countCalls, existsCalls int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.listCalls, c.countCalls, c.existsCalls
+}
+
+type queueCountingStore struct {
+	domain.Store
+	repo *countingContentQueue
+}
+
+func (s *queueCountingStore) ContentJobs() domain.ContentQueueRepo { return s.repo }
+
 func openOfflineStore(t *testing.T) domain.Store {
 	t.Helper()
 	st, err := store.OpenSQLite(context.Background(), filepath.Join(t.TempDir(), "mail.db"), 1)
@@ -883,5 +931,248 @@ func TestProgressSummaryOmitsArchiveDetails(t *testing.T) {
 	missing, err := svc.ProgressSummary(ctx, "missing")
 	if err != nil || missing != nil {
 		t.Fatalf("missing ProgressSummary = %+v, err=%v", missing, err)
+	}
+}
+
+func TestArchiveBacklogCountsOnlyOnFinalCompletion(t *testing.T) {
+	ctx := context.Background()
+	base := openOfflineStore(t)
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	mb := &domain.Mailbox{
+		ID: "mb1", Name: "Test", Email: "owner@example.com", Provider: domain.ProviderIMAP,
+		State: domain.MailboxActive, CreatedAt: now,
+	}
+	if err := base.Mailboxes().CreateMailbox(ctx, mb); err != nil {
+		t.Fatalf("CreateMailbox: %v", err)
+	}
+	baseRepo := base.(domain.ContentQueueStore).ContentJobs()
+	backlog := jobBatchSize*2 + 5
+	for i := 0; i < backlog; i++ {
+		id := "msg-" + time.Duration(i).String()
+		if _, err := baseRepo.EnqueueContentJob(ctx, &domain.ContentJob{
+			MailboxID: "mb1", MessageID: domain.MessageID("mb1", id), ProviderID: id,
+			FolderID: "INBOX", Source: domain.ContentSourceArchive, State: domain.ContentJobPending,
+			NextAttemptAt: now.Add(-time.Minute), CreatedAt: now.Add(-time.Minute),
+		}); err != nil {
+			t.Fatalf("EnqueueContentJob(%s): %v", id, err)
+		}
+	}
+	repo := &countingContentQueue{ContentQueueRepo: baseRepo}
+	wrapped := &queueCountingStore{Store: base, repo: repo}
+	prefetch := &archivePrefetcher{}
+	svc := New(Options{
+		Store: wrapped, Prefetcher: prefetch, Events: events.New(),
+		Now: func() time.Time { return now },
+	})
+	if err := svc.saveState(ctx, "mb1", &domain.ArchiveState{
+		Status: domain.ArchiveRunning, EnumerationDone: true,
+	}); err != nil {
+		t.Fatalf("saveState: %v", err)
+	}
+	repo.resetCounts()
+	stages := []struct {
+		done   int64
+		status string
+	}{
+		{jobBatchSize, domain.ArchiveRunning},
+		{jobBatchSize * 2, domain.ArchiveRunning},
+		{int64(backlog), domain.ArchiveDone},
+	}
+	for i, stage := range stages {
+		svc.tick(ctx)
+		state, err := svc.loadState(ctx, "mb1")
+		if err != nil {
+			t.Fatalf("loadState: %v", err)
+		}
+		if state == nil || state.Status != stage.status {
+			t.Fatalf("tick %d state = %+v, want status %s", i+1, state, stage.status)
+		}
+		counts, err := baseRepo.CountContentJobs(ctx, "mb1", domain.ContentSourceArchive)
+		if err != nil {
+			t.Fatalf("CountContentJobs: %v", err)
+		}
+		if counts.Done != stage.done || counts.Pending != int64(backlog)-stage.done {
+			t.Fatalf("tick %d counts = %+v, want done=%d pending=%d", i+1, counts, stage.done, int64(backlog)-stage.done)
+		}
+		_, countCalls, _ := repo.counts()
+		wantCountCalls := 0
+		if stage.status == domain.ArchiveDone {
+			wantCountCalls = 1
+		}
+		if countCalls != wantCountCalls {
+			t.Fatalf("tick %d CountContentJobs calls = %d, want %d", i+1, countCalls, wantCountCalls)
+		}
+	}
+	svc.tick(ctx)
+	if _, countCalls, existsCalls := repo.counts(); countCalls != 1 || existsCalls == 0 {
+		t.Fatalf("after completion counts = count %d exists %d, want count 1 and exists > 0", countCalls, existsCalls)
+	}
+	prefetch.mu.Lock()
+	calls := append([]string(nil), prefetch.calls...)
+	prefetch.mu.Unlock()
+	if len(calls) != backlog {
+		t.Fatalf("prefetch calls = %d, want %d", len(calls), backlog)
+	}
+	seen := map[string]bool{}
+	for _, id := range calls {
+		if seen[id] {
+			t.Fatalf("prefetch duplicated message %s", id)
+		}
+		seen[id] = true
+	}
+}
+
+func TestArchiveRetryPendingDoesNotFinishEarly(t *testing.T) {
+	ctx := context.Background()
+	base := openOfflineStore(t)
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	mb := &domain.Mailbox{
+		ID: "mb1", Name: "Test", Email: "owner@example.com", Provider: domain.ProviderIMAP,
+		State: domain.MailboxActive, CreatedAt: now,
+	}
+	if err := base.Mailboxes().CreateMailbox(ctx, mb); err != nil {
+		t.Fatalf("CreateMailbox: %v", err)
+	}
+	baseRepo := base.(domain.ContentQueueStore).ContentJobs()
+	job := &domain.ContentJob{
+		MailboxID: "mb1", MessageID: domain.MessageID("mb1", "m1"), ProviderID: "p1",
+		FolderID: "INBOX", Source: domain.ContentSourceArchive, State: domain.ContentJobPending,
+		NextAttemptAt: now, CreatedAt: now,
+	}
+	if _, err := baseRepo.EnqueueContentJob(ctx, job); err != nil {
+		t.Fatalf("EnqueueContentJob: %v", err)
+	}
+	repo := &countingContentQueue{ContentQueueRepo: baseRepo}
+	wrapped := &queueCountingStore{Store: base, repo: repo}
+	prefetch := &selectivePrefetcher{fail: map[string]error{
+		"p1": domain.Errorf(domain.ErrRateLimited, "slow down"),
+	}}
+	clock := now
+	svc := New(Options{
+		Store: wrapped, Prefetcher: prefetch, Events: events.New(),
+		Now: func() time.Time { return clock },
+	})
+	if err := svc.saveState(ctx, "mb1", &domain.ArchiveState{
+		Status: domain.ArchiveRunning, EnumerationDone: true,
+	}); err != nil {
+		t.Fatalf("saveState: %v", err)
+	}
+	repo.resetCounts()
+	svc.tick(ctx)
+	state, err := svc.loadState(ctx, "mb1")
+	if err != nil {
+		t.Fatalf("loadState: %v", err)
+	}
+	if state == nil || state.Status != domain.ArchiveRunning {
+		t.Fatalf("state after retryable failure = %+v, want running", state)
+	}
+	if _, countCalls, existsCalls := repo.counts(); countCalls != 0 || existsCalls == 0 {
+		t.Fatalf("after retryable failure counts = count %d exists %d, want count 0 and exists > 0", countCalls, existsCalls)
+	}
+	due, err := baseRepo.ListDueContentJobs(ctx, "mb1", clock.Add(10*time.Minute), 10)
+	if err != nil {
+		t.Fatalf("ListDueContentJobs: %v", err)
+	}
+	if len(due) != 1 || due[0].ID != job.ID || due[0].Attempts != 1 || !due[0].NextAttemptAt.Equal(now.Add(5*time.Minute)) {
+		t.Fatalf("retry job = %+v, want attempts=1 next=%v", due, now.Add(5*time.Minute))
+	}
+	clock = now.Add(6 * time.Minute)
+	prefetch.mu.Lock()
+	delete(prefetch.fail, "p1")
+	prefetch.mu.Unlock()
+	svc.tick(ctx)
+	state, err = svc.loadState(ctx, "mb1")
+	if err != nil {
+		t.Fatalf("loadState after retry: %v", err)
+	}
+	if state == nil || state.Status != domain.ArchiveDone {
+		t.Fatalf("state after retry success = %+v, want done", state)
+	}
+	if _, countCalls, _ := repo.counts(); countCalls != 1 {
+		t.Fatalf("CountContentJobs calls after completion = %d, want 1", countCalls)
+	}
+	counts, err := baseRepo.CountContentJobs(ctx, "mb1", domain.ContentSourceArchive)
+	if err != nil {
+		t.Fatalf("CountContentJobs: %v", err)
+	}
+	if counts.Total != 1 || counts.Done != 1 || counts.Pending != 0 || counts.Failed != 0 {
+		t.Fatalf("final counts = %+v", counts)
+	}
+}
+
+func TestArchiveBacklogFinishesFailedAfterAllBatches(t *testing.T) {
+	ctx := context.Background()
+	base := openOfflineStore(t)
+	now := time.Now().UTC()
+	mb := &domain.Mailbox{
+		ID: "mb1", Name: "Test", Email: "owner@example.com", Provider: domain.ProviderIMAP,
+		State: domain.MailboxActive, CreatedAt: now,
+	}
+	if err := base.Mailboxes().CreateMailbox(ctx, mb); err != nil {
+		t.Fatalf("CreateMailbox: %v", err)
+	}
+	baseRepo := base.(domain.ContentQueueStore).ContentJobs()
+	backlog := jobBatchSize + 4
+	failingID := "msg-" + time.Duration(backlog-1).String()
+	for i := 0; i < backlog; i++ {
+		id := "msg-" + time.Duration(i).String()
+		if _, err := baseRepo.EnqueueContentJob(ctx, &domain.ContentJob{
+			MailboxID: "mb1", MessageID: domain.MessageID("mb1", id), ProviderID: id,
+			FolderID: "INBOX", Source: domain.ContentSourceArchive, State: domain.ContentJobPending,
+			NextAttemptAt: now.Add(-time.Duration(backlog-i) * time.Second), CreatedAt: now,
+		}); err != nil {
+			t.Fatalf("EnqueueContentJob(%s): %v", id, err)
+		}
+	}
+	repo := &countingContentQueue{ContentQueueRepo: baseRepo}
+	wrapped := &queueCountingStore{Store: base, repo: repo}
+	prefetch := &selectivePrefetcher{fail: map[string]error{
+		failingID: domain.Errorf(domain.ErrInvalid, "bad message"),
+	}}
+	svc := New(Options{
+		Store: wrapped, Prefetcher: prefetch, Events: events.New(),
+		Now: func() time.Time { return now },
+	})
+	if err := svc.saveState(ctx, "mb1", &domain.ArchiveState{
+		Status: domain.ArchiveRunning, EnumerationDone: true,
+	}); err != nil {
+		t.Fatalf("saveState: %v", err)
+	}
+	repo.resetCounts()
+	svc.tick(ctx)
+	state, err := svc.loadState(ctx, "mb1")
+	if err != nil {
+		t.Fatalf("loadState: %v", err)
+	}
+	if state == nil || state.Status != domain.ArchiveRunning {
+		t.Fatalf("state after first batch = %+v, want running", state)
+	}
+	counts, err := baseRepo.CountContentJobs(ctx, "mb1", domain.ContentSourceArchive)
+	if err != nil {
+		t.Fatalf("CountContentJobs: %v", err)
+	}
+	if counts.Done != jobBatchSize || counts.Pending != 4 {
+		t.Fatalf("counts after first batch = %+v", counts)
+	}
+	if _, countCalls, _ := repo.counts(); countCalls != 0 {
+		t.Fatalf("CountContentJobs calls after first batch = %d, want 0", countCalls)
+	}
+	svc.tick(ctx)
+	state, err = svc.loadState(ctx, "mb1")
+	if err != nil {
+		t.Fatalf("loadState after second batch: %v", err)
+	}
+	if state == nil || state.Status != domain.ArchiveFailed || state.LastError != "partial_failure" {
+		t.Fatalf("state after second batch = %+v, want failed partial_failure", state)
+	}
+	if _, countCalls, _ := repo.counts(); countCalls != 1 {
+		t.Fatalf("CountContentJobs calls after failure = %d, want 1", countCalls)
+	}
+	counts, err = baseRepo.CountContentJobs(ctx, "mb1", domain.ContentSourceArchive)
+	if err != nil {
+		t.Fatalf("CountContentJobs: %v", err)
+	}
+	if counts.Done != int64(backlog-1) || counts.Failed != 1 || counts.Pending != 0 {
+		t.Fatalf("final counts = %+v", counts)
 	}
 }

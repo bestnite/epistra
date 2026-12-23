@@ -55,6 +55,7 @@ type ContentQueueRepo interface {
 	ListDueContentJobs(ctx context.Context, mailboxID string, now time.Time, limit int) ([]ContentJob, error)
 	FinishContentJob(ctx context.Context, id, state string, attempts int, bytes int64, lastError string, nextAttemptAt time.Time) error
 	CountContentJobs(ctx context.Context, mailboxID, source string) (ContentJobCounts, error)
+	HasPendingContentJobs(ctx context.Context, mailboxID, source string) (bool, error)
 	ArchiveFolderCounts(ctx context.Context, mailboxID, source string) ([]ArchiveFolderProgress, error)
 	ListFailedContentJobs(ctx context.Context, mailboxID, source string, limit int) ([]ContentJob, error)
 	RetryFailedContentJobs(ctx context.Context, mailboxID, source string) (int64, error)

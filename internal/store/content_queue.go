@@ -84,21 +84,57 @@ func (r *contentQueueRepo) ListDueContentJobs(ctx context.Context, mailboxID str
 	if limit <= 0 {
 		limit = 8
 	}
-	args := []any{now.UTC().UnixMilli(), domain.ContentJobPending}
+	nowMS := now.UTC().UnixMilli()
+
+	// Arrival jobs always outrank archive jobs. Query the source groups
+	// separately instead of sorting the whole due set by a CASE expression,
+	// and order by next_attempt_at, id so the due index supplies the order
+	// and each query can stop at LIMIT without a temporary sort. The arrival
+	// id subquery keeps a large archive backlog from being scanned when only
+	// a few arrival jobs are due.
+	arrivalFilter := `source = ? AND state = ?`
+	arrivalArgs := []any{domain.ContentSourceArrival, domain.ContentJobPending}
+	if mailboxID != "" {
+		arrivalFilter = `mailbox_id = ? AND ` + arrivalFilter
+		arrivalArgs = []any{mailboxID, domain.ContentSourceArrival, domain.ContentJobPending}
+	}
+	arrivalQuery := `SELECT ` + contentJobCols + ` FROM content_jobs
+		WHERE id IN (SELECT id FROM content_jobs WHERE ` + arrivalFilter + `)
+		AND next_attempt_at <= ?
+		ORDER BY next_attempt_at ASC, id ASC LIMIT ?`
+	arrivalArgs = append(arrivalArgs, nowMS, limit)
+	arrivals, err := r.queryContentJobs(ctx, arrivalQuery, arrivalArgs, limit)
+	if err != nil {
+		return nil, err
+	}
+	if len(arrivals) >= limit {
+		return arrivals[:limit], nil
+	}
+
+	remaining := limit - len(arrivals)
 	query := `SELECT ` + contentJobCols + ` FROM content_jobs
-		WHERE next_attempt_at <= ? AND state = ?`
+		WHERE next_attempt_at <= ? AND state = ? AND source <> ?`
+	args := []any{nowMS, domain.ContentJobPending, domain.ContentSourceArrival}
 	if mailboxID != "" {
 		query += ` AND mailbox_id = ?`
 		args = append(args, mailboxID)
 	}
-	query += ` ORDER BY CASE source WHEN 'arrival' THEN 0 ELSE 1 END, created_at ASC, id ASC LIMIT ?`
-	args = append(args, limit)
+	query += ` ORDER BY next_attempt_at ASC, id ASC LIMIT ?`
+	args = append(args, remaining)
+	rest, err := r.queryContentJobs(ctx, query, args, remaining)
+	if err != nil {
+		return nil, err
+	}
+	return append(arrivals, rest...), nil
+}
+
+func (r *contentQueueRepo) queryContentJobs(ctx context.Context, query string, args []any, capacity int) ([]domain.ContentJob, error) {
 	rows, err := r.s.query(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	out := make([]domain.ContentJob, 0, limit)
+	out := make([]domain.ContentJob, 0, capacity)
 	for rows.Next() {
 		job, serr := scanContentJob(rows)
 		if serr != nil {
@@ -107,6 +143,22 @@ func (r *contentQueueRepo) ListDueContentJobs(ctx context.Context, mailboxID str
 		out = append(out, *job)
 	}
 	return out, rows.Err()
+}
+
+func (r *contentQueueRepo) HasPendingContentJobs(ctx context.Context, mailboxID, source string) (bool, error) {
+	query := `SELECT EXISTS(SELECT 1 FROM content_jobs
+		WHERE mailbox_id = ? AND state IN (?, ?)`
+	args := []any{mailboxID, domain.ContentJobPending, domain.ContentJobRunning}
+	if source != "" {
+		query += ` AND source = ?`
+		args = append(args, source)
+	}
+	query += `)`
+	var exists bool
+	if err := r.s.queryRow(ctx, query, args...).Scan(&exists); err != nil {
+		return false, err
+	}
+	return exists, nil
 }
 
 func (r *contentQueueRepo) FinishContentJob(ctx context.Context, id, state string, attempts int, bytes int64, lastError string, nextAttemptAt time.Time) error {
