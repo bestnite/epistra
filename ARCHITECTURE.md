@@ -1184,37 +1184,40 @@ This is getting long; let's continue but avoid overanalyzing inside doc. Worker 
     scope, default, range, enum, unit, advanced expandable sections, field errors
     linked from focusable summary, reset control, unsaved-change warning, preview
     affected mailboxes for sync changes, per-mailbox override selector with
-    inheritance source shown). Sections: Appearance, Background checks, Recent
-    lists/cache, Reading, Privacy (remote default, exceptions manager with
-    scope/type/value/decision/effective scope, receipts, link warnings), Reader
-    shortcuts, Composition (mode, quoting, autosave, signature editor with Tiptap),
-    Identity & folders (per mailbox name/order/display name/folder mapping/SMTP
-    policy), Notifications (destination CRUD write-only secrets, test send,
-    disclosure level per destination, ntfy click link warning, webhook secret,
-    Web Push per-browser enable/disable),
-    Routing (ordered rules, add/edit/
-    enable, preview/dry-run before enable showing deciding rule, skipped targets,
-    redacted payload, higher-priority override, undo mute), Resource limits,
-    Security (password change, session lifetime, sessions list/revoke, fresh-auth
-    prompt, TOTP enrollment/disable, passkey add/remove, master key rotate/import, recovery credential renew, setup status
-    permanently disabled), MCP (built-in endpoint URL with copy, token creation
-    with read/triage/compose/send scope selection, one-time token reveal and
-    copy, token list with prefix/scopes/created/last-used, revoke confirmation),
-    Server & network (public URL with callback preview,
-    listener test/apply with reconnect confirmation modal + auto-revert notice,
-    allowlist entries, data directory move with paused workers), Database (engine
-    fixed label, SQLite path / Postgres connection form with TLS settings, CA,
-    password write-only, private-endpoint approval, test/apply with results,
-    maintenance notice), Connections (OAuth client ID/secret write-only, exact
-    callback URLs with copy, connect/reconnect flows, IMAP/SMTP form separated
-    incoming/outgoing with test, TLS modes, reuse-credentials switch, folder mapping,
-    initial sync progress, pause/resume/reconnect/clear cache/remove with blocking
-    dialog offering resolve/reassign/discard drafts/attempts). Export/import
-    preferences preview modal with unresolved references disabled, new automatic
-    image hosts listed. Notifications destination test, jobs list with status/
-    attempts/next retry, replay failed with confirm. Maintenance/status: sync
-    status per mailbox (last success, next check, error category, possible gap),
-    cache size, pause/resume workers, clear cache/rebuild, failed job count.
+    inheritance source shown). Sections: Interface (language, theme, density,
+    layout, page size, date/time display); Reading (reading view, mark-read
+    rules, reader actions, remote content, link warnings, receipts, exceptions
+    manager with scope/type/value/decision/effective scope);
+    Compose (mode, quoting, autosave, signature editor with Tiptap, default
+    sender mailbox, per-mailbox sender name); Mailboxes (OAuth client
+    ID/secret write-only, exact callback URLs with copy, connect/reconnect
+    flows, IMAP/SMTP form separated incoming/outgoing with test, TLS modes,
+    reuse-credentials switch, folder mapping, initial sync progress,
+    pause/resume/reconnect/clear cache/remove with blocking dialog offering
+    resolve/reassign/discard drafts/attempts, per-mailbox name/sort order and
+    SMTP sent-copy policy); Notifications (destination CRUD write-only secrets,
+    test send, disclosure level per destination, ntfy click link warning,
+    webhook secret, Web Push per-browser enable/disable, ordered routing rules
+    with add/edit/enable, preview/dry-run before enable showing deciding rule,
+    skipped targets, redacted payload, higher-priority override, undo mute);
+    AI (summary model service; MCP endpoint URL with copy, token creation with
+    read/triage/compose/send scope selection, one-time token reveal and copy,
+    token list with prefix/scopes/created/last-used, revoke confirmation);
+    Runtime & maintenance (background check/sync intervals, prefetch, header
+    index, history download, resource limits, per-mailbox sync status with last
+    success/next check/error category/possible gap, pause/resume workers, cache
+    stats, clear cache/rebuild, failed notification jobs with status/attempts/
+    next retry/replay); System (public URL with callback preview, listener
+    test/apply with reconnect confirmation modal + auto-revert notice, allowlist
+    entries, data directory move with paused workers, database engine label,
+    SQLite path / Postgres connection form with TLS settings, CA, password
+    write-only, private-endpoint approval, test/apply with results, maintenance
+    notice, version and project info); Security (password change, session
+    lifetime, sessions list/revoke, fresh-auth prompt, TOTP enrollment/disable,
+    passkey add/remove, master key rotate/import, recovery credential renew,
+    setup status permanently disabled, export/import preferences preview modal
+    with unresolved references disabled and new automatic image hosts listed).
+    Legacy section paths redirect to the matching tab and focus anchor.
   - Setup wizard: unlock with console code → set password → listener/public URL/
     storage location → choose SQLite or test PostgreSQL (approve private endpoint,
     TLS) → generate/import master key & enroll recovery credential (shown once,

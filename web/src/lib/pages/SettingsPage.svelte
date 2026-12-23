@@ -12,53 +12,79 @@
   import AlertDialog from '$lib/components/ui/AlertDialog.svelte';
   import Skeleton from '$lib/components/ui/Skeleton.svelte';
   import RegistryFields from '$lib/components/settings/RegistryFields.svelte';
-  import BackgroundSection from '$lib/components/settings/BackgroundSection.svelte';
-  import PrivacySection from '$lib/components/settings/PrivacySection.svelte';
-  import CompositionSection from '$lib/components/settings/CompositionSection.svelte';
-  import IdentitySection from '$lib/components/settings/IdentitySection.svelte';
-  import NotificationsSection from '$lib/components/settings/NotificationsSection.svelte';
-  import RoutingSection from '$lib/components/settings/RoutingSection.svelte';
+  import ReadingSettings from '$lib/components/settings/ReadingSettings.svelte';
+  import ComposeSettings from '$lib/components/settings/ComposeSettings.svelte';
+  import MailboxesSettings from '$lib/components/settings/MailboxesSettings.svelte';
+  import NotificationSettings from '$lib/components/settings/NotificationSettings.svelte';
+  import AISettings from '$lib/components/settings/AISettings.svelte';
+  import RuntimeSettings from '$lib/components/settings/RuntimeSettings.svelte';
+  import SystemSettings from '$lib/components/settings/SystemSettings.svelte';
   import SecuritySection from '$lib/components/settings/SecuritySection.svelte';
-  import ServerSection from '$lib/components/settings/ServerSection.svelte';
-  import DatabaseSection from '$lib/components/settings/DatabaseSection.svelte';
-  import ConnectionsSection from '$lib/components/settings/ConnectionsSection.svelte';
-  import MCPSection from '$lib/components/settings/MCPSection.svelte';
-  import MaintenanceSection from '$lib/components/settings/MaintenanceSection.svelte';
-  import AISection from '$lib/components/settings/AISection.svelte';
-  import AboutSection from '$lib/components/settings/AboutSection.svelte';
   import HintTip from '$lib/components/ui/HintTip.svelte';
   import Banner from '$lib/components/ui/Banner.svelte';
   import {
-    ArrowLeft, SlidersHorizontal, RefreshCw, BookOpen, Shield, PencilLine, AtSign, BellRing,
-    ListOrdered, Gauge, LockKeyhole, Server, Database, Plug, Activity, Info, KeyRound, Sparkles
+    ArrowLeft, RefreshCw, SlidersHorizontal, BookOpen, PencilLine, AtSign, BellRing,
+    Sparkles, Activity, Server, LockKeyhole
   } from '@lucide/svelte';
 
   type SectionKey =
-    | 'appearance' | 'background' | 'reading' | 'privacy' | 'composition' | 'identity'
-    | 'notifications' | 'routing' | 'limits' | 'security' | 'server' | 'database'
-    | 'connections' | 'mcp' | 'maintenance' | 'ai' | 'about';
+    | 'interface' | 'reading' | 'compose' | 'mailboxes' | 'notifications'
+    | 'ai' | 'runtime' | 'system' | 'security';
 
   const SECTIONS: { key: SectionKey; icon: any }[] = [
-    { key: 'appearance', icon: SlidersHorizontal },
-    { key: 'background', icon: RefreshCw },
+    { key: 'interface', icon: SlidersHorizontal },
     { key: 'reading', icon: BookOpen },
-    { key: 'privacy', icon: Shield },
-    { key: 'composition', icon: PencilLine },
-    { key: 'identity', icon: AtSign },
+    { key: 'compose', icon: PencilLine },
+    { key: 'mailboxes', icon: AtSign },
     { key: 'notifications', icon: BellRing },
-    { key: 'routing', icon: ListOrdered },
-    { key: 'limits', icon: Gauge },
-    { key: 'security', icon: LockKeyhole },
-    { key: 'server', icon: Server },
-    { key: 'database', icon: Database },
-    { key: 'connections', icon: Plug },
-    { key: 'mcp', icon: KeyRound },
-    { key: 'maintenance', icon: Activity },
     { key: 'ai', icon: Sparkles },
-    { key: 'about', icon: Info }
+    { key: 'runtime', icon: Activity },
+    { key: 'system', icon: Server },
+    { key: 'security', icon: LockKeyhole }
   ];
 
-  const NEEDS_SETTINGS: SectionKey[] = ['appearance', 'background', 'reading', 'privacy', 'composition', 'notifications', 'limits', 'security'];
+  const NEEDS_SETTINGS: SectionKey[] = ['interface', 'reading', 'compose', 'notifications', 'runtime', 'security'];
+
+  const LEGACY_SECTIONS: Record<string, { section: SectionKey; focus?: string }> = {
+    appearance: { section: 'interface' },
+    background: { section: 'runtime' },
+    cache: { section: 'runtime' },
+    privacy: { section: 'reading', focus: 'privacy' },
+    composition: { section: 'compose' },
+    identity: { section: 'mailboxes' },
+    routing: { section: 'notifications', focus: 'routing' },
+    limits: { section: 'runtime', focus: 'limits' },
+    server: { section: 'system', focus: 'server' },
+    database: { section: 'system', focus: 'database' },
+    connections: { section: 'mailboxes' },
+    mcp: { section: 'ai', focus: 'mcp' },
+    maintenance: { section: 'runtime', focus: 'maintenance' },
+    about: { section: 'system', focus: 'about' }
+  };
+
+  const FOCUS_TARGETS: Record<string, string> = {
+    privacy: 'privacy',
+    routing: 'routing',
+    mcp: 'mcp',
+    limits: 'limits',
+    server: 'server',
+    database: 'database',
+    about: 'about',
+    maintenance: 'maintenance',
+    identity: 'identity',
+    folders: 'identity-folders'
+  };
+
+  function legacyRoute(raw: string, focus: string): { section: SectionKey; focus: string } | null {
+    if (raw === 'identity') {
+      if (focus === 'identity') return { section: 'compose', focus: 'identity' };
+      if (focus === 'folders') return { section: 'mailboxes', focus: 'folders' };
+      return { section: 'mailboxes', focus: '' };
+    }
+    const hit = LEGACY_SECTIONS[raw];
+    if (!hit) return null;
+    return { section: hit.section, focus: hit.focus || '' };
+  }
 
   const mailboxes = $derived(resources.mailboxes || []);
   let response = $state<SettingsResponse | null>(null);
@@ -69,10 +95,16 @@
   let unsavedOpen = $state(false);
   let pendingAction = $state<{ kind: 'section'; value: string } | { kind: 'scope'; value: string } | { kind: 'back' } | null>(null);
   let seq = 0;
+  let focusedKey = '';
 
-  const rawSection = $derived(router.route.path.split('/')[2] || '');
-  const pathSection = $derived(router.route.path === '/settings' ? 'appearance' : rawSection);
-  const section = $derived<SectionKey>(SECTIONS.some((s) => s.key === pathSection) ? (pathSection as SectionKey) : 'appearance');
+  const section = $derived.by<SectionKey>(() => {
+    if (router.route.path === '/settings') return 'interface';
+    const raw = router.route.path.split('/')[2] || '';
+    const focus = router.route.query.get('focus') || '';
+    if (SECTIONS.some((s) => s.key === raw)) return raw as SectionKey;
+    return legacyRoute(raw, focus)?.section ?? 'interface';
+  });
+
   const selectedMailboxId = $derived.by(() => {
     const q = router.route.query.get('mailboxId') || '';
     // Start a directly linked mailbox request alongside the mailbox list.
@@ -89,9 +121,14 @@
     const path = router.route.path;
     if (path === '/settings') return;
     const raw = path.split('/')[2] || '';
-    if (!SECTIONS.some((s) => s.key === raw)) {
-      router.navigate('/settings/appearance', { replace: true });
-    }
+    if (SECTIONS.some((s) => s.key === raw)) return;
+    const focus = router.route.query.get('focus') || '';
+    const target = legacyRoute(raw, focus) ?? { section: 'interface' as SectionKey, focus: '' };
+    const q = new URLSearchParams(router.route.query);
+    if (target.focus) q.set('focus', target.focus);
+    else q.delete('focus');
+    const qs = q.toString();
+    router.navigate(`/settings/${target.section}${qs ? `?${qs}` : ''}`, { replace: true });
   });
 
   $effect(() => {
@@ -108,7 +145,10 @@
   });
 
   $effect(() => {
-    if (section !== 'connections') untrack(() => { void loadMailboxes(); });
+    const current = section;
+    untrack(() => {
+      if (current) void loadMailboxes();
+    });
   });
 
   $effect(() => {
@@ -122,6 +162,50 @@
     void current;
   });
 
+  $effect(() => {
+    const focus = router.route.query.get('focus') || '';
+    const targetId = FOCUS_TARGETS[focus];
+    if (!targetId) {
+      focusedKey = '';
+      return;
+    }
+    const current = section;
+    const ready = !needsSettings || (!loading && Boolean(response));
+    const key = `${current}:${selectedMailboxId}:${focus}`;
+    if (!ready || focusedKey === key) return;
+    focusedKey = key;
+    untrack(() => scrollToFocus(targetId));
+  });
+
+  // Merged pages mount several sections whose content loads asynchronously and
+  // changes height. Wait until the target's offset stabilizes, then scroll the
+  // settings pane so deep links land on the requested card.
+  function scrollToFocus(id: string) {
+    const started = performance.now();
+    let lastTop = Number.NaN;
+    let lastChange = started;
+    const step = () => {
+      const target = document.getElementById(id);
+      const container = document.querySelector<HTMLElement>('.settings-main');
+      if (!target || !container) {
+        if (performance.now() - started < 3000) requestAnimationFrame(step);
+        return;
+      }
+      const top = target.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop;
+      const now = performance.now();
+      if (Number.isNaN(lastTop) || Math.abs(top - lastTop) >= 1) {
+        lastTop = top;
+        lastChange = now;
+      }
+      if (now - lastChange >= 180 || now - started > 3000) {
+        container.scrollTo({ top: Math.max(0, top - 8) });
+        return;
+      }
+      requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
+  }
+
   onMount(() => {
     window.addEventListener('beforeunload', onBeforeUnload);
     return resources.subscribe((event) => {
@@ -131,7 +215,7 @@
         void loadSettings(selectedMailboxId);
       }
       if (event.kind === 'resume' || event.kind === 'mailboxes' || (event.kind === 'purge' && event.op === 'remove')) {
-        if (section !== 'connections') void loadMailboxes();
+        void loadMailboxes();
       }
     });
   });
@@ -185,7 +269,7 @@
 
   async function onSaved(resp: SettingsResponse) {
     response = resp;
-    if (section === 'appearance') {
+    if (section === 'interface') {
       const language = String(valueOf(resp, 'appearance.language') ?? 'zh-CN');
       const theme = String(valueOf(resp, 'appearance.theme') ?? 'system');
       const density = String(valueOf(resp, 'appearance.density') ?? 'comfortable');
@@ -257,15 +341,6 @@
   function refresh() {
     void loadMailboxes(true);
     if (needsSettings) void loadSettings(selectedMailboxId, true);
-  }
-
-  function openServerFromMaintenance(next: string) {
-    if (sectionDirty) {
-      pendingAction = { kind: 'section', value: next };
-      unsavedOpen = true;
-      return;
-    }
-    goSection(next);
   }
 </script>
 
@@ -345,7 +420,7 @@
                 <Skeleton className="h-28 w-full" /><Skeleton className="h-28 w-full" /><Skeleton className="h-20 w-full" />
               </div>
             {:else if response}
-              {#if section === 'appearance'}
+              {#if section === 'interface'}
                 <RegistryFields
                   keys={['appearance.language', 'appearance.theme', 'appearance.density', 'appearance.layout', 'appearance.pageSize', 'appearance.dateFormat', 'appearance.relativeDates', 'appearance.timeZone']}
                   {response}
@@ -354,54 +429,24 @@
                   bind:dirty={sectionDirty}
                   onSaved={onSaved}
                 />
-              {:else if section === 'background'}
-                <BackgroundSection {response} mailboxId={selectedMailboxId} {mailboxes} onSaved={onSaved} bind:dirty={sectionDirty} />
               {:else if section === 'reading'}
-                <RegistryFields
-                  keys={['reading.mode', 'reading.markReadDelaySeconds', 'reading.markReadPolicy', 'reader.showUnsubscribe', 'reader.showCodeCopy', 'reader.showSenderActions', 'reader.oneClickUnsubscribe', 'reader.codeDetection']}
-                  {response}
-                  mailboxId={selectedMailboxId}
-                  {mailboxes}
-                  bind:dirty={sectionDirty}
-                  onSaved={onSaved}
-                />
-              {:else if section === 'limits'}
-                <RegistryFields
-                  keys={['limits.maxConcurrentRequests', 'limits.maxPerHost', 'limits.requestTimeoutSeconds', 'limits.uploadBudgetMB', 'limits.retryBudget', 'limits.historyRetentionDays']}
-                  {response}
-                  mailboxId={selectedMailboxId}
-                  {mailboxes}
-                  bind:dirty={sectionDirty}
-                  onSaved={onSaved}
-                />
-              {:else if section === 'privacy'}
-                <PrivacySection {response} mailboxId={selectedMailboxId} {mailboxes} onSaved={onSaved} bind:dirty={sectionDirty} />
-              {:else if section === 'composition'}
-                <CompositionSection {response} mailboxId={selectedMailboxId} {mailboxes} onSaved={onSaved} bind:dirty={sectionDirty} />
+                <ReadingSettings {response} mailboxId={selectedMailboxId} {mailboxes} onSaved={onSaved} bind:dirty={sectionDirty} />
+              {:else if section === 'compose'}
+                <ComposeSettings {response} mailboxId={selectedMailboxId} {mailboxes} onSaved={onSaved} onMailboxChanged={onRootChanged} bind:dirty={sectionDirty} />
               {:else if section === 'notifications'}
-                <NotificationsSection {response} mailboxId={selectedMailboxId} onSaved={onSaved} bind:dirty={sectionDirty} />
+                <NotificationSettings {response} mailboxId={selectedMailboxId} {mailboxes} onSaved={onSaved} bind:dirty={sectionDirty} />
+              {:else if section === 'runtime'}
+                <RuntimeSettings {response} mailboxId={selectedMailboxId} {mailboxes} onSaved={onSaved} onNavigate={navigateSection} bind:dirty={sectionDirty} />
               {:else if section === 'security'}
                 <SecuritySection {response} mailboxId={selectedMailboxId} {mailboxes} onSaved={onSaved} onChanged={onRootChanged} bind:dirty={sectionDirty} />
               {/if}
             {/if}
-          {:else if section === 'identity'}
-            <IdentitySection {mailboxes} mailboxId={selectedMailboxId} onChanged={onRootChanged} bind:dirty={sectionDirty} />
-          {:else if section === 'routing'}
-            <RoutingSection {mailboxes} onOpenInbox={() => router.navigate(router.mainHref())} />
-          {:else if section === 'server'}
-            <ServerSection />
-          {:else if section === 'database'}
-            <DatabaseSection />
-          {:else if section === 'connections'}
-            <ConnectionsSection {mailboxes} onChanged={onRootChanged} />
-          {:else if section === 'mcp'}
-            <MCPSection />
-          {:else if section === 'maintenance'}
-            <MaintenanceSection {mailboxes} onNavigate={openServerFromMaintenance} />
+          {:else if section === 'mailboxes'}
+            <MailboxesSettings {mailboxes} mailboxId={selectedMailboxId} onChanged={onRootChanged} bind:dirty={sectionDirty} />
           {:else if section === 'ai'}
-            <AISection bind:dirty={sectionDirty} />
-          {:else if section === 'about'}
-            <AboutSection />
+            <AISettings bind:dirty={sectionDirty} />
+          {:else if section === 'system'}
+            <SystemSettings />
           {/if}
         </div>
       </div>

@@ -173,7 +173,7 @@
         duration: 0
       });
     }
-    if (oauth || q.get('connected') || q.get('error')) router.replaceQuery({}, '/settings/connections');
+    if (oauth || q.get('connected') || q.get('error')) router.replaceQuery({}, '/settings/mailboxes');
     void (async () => {
       await loadAll();
       if (!oauthSuccess) return;

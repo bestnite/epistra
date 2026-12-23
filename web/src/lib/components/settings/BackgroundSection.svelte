@@ -258,6 +258,8 @@
         <div class="rounded-md border border-border bg-muted/25 p-2.5"><dt class="text-xs text-muted-foreground">{t('settings.cache.messageImageBytes')}</dt><dd class="mt-0.5 text-base font-semibold tabular-nums">{formatBytes(cache.messageImageBytes || 0)}</dd></div>
         <div class="rounded-md border border-border bg-muted/25 p-2.5"><dt class="text-xs text-muted-foreground">{t('settings.cache.drafts')}</dt><dd class="mt-0.5 text-base font-semibold tabular-nums">{formatNumber(cache.drafts)}</dd></div>
         <div class="rounded-md border border-border bg-muted/25 p-2.5"><dt class="text-xs text-muted-foreground">{t('settings.cache.uploads')}</dt><dd class="mt-0.5 text-base font-semibold tabular-nums">{formatNumber(cache.uploads)} · {formatBytes(cache.uploadBytes)}</dd></div>
+        <div class="rounded-md border border-border bg-muted/25 p-2.5"><dt class="text-xs text-muted-foreground">{t('settings.maintenance.cacheJobsLabel')}</dt><dd class="mt-0.5 text-base font-semibold tabular-nums">{formatNumber(cache.pendingJobs)}</dd>{#if cache.failedJobs}<dd class="text-xs text-destructive">{t('settings.maintenance.cacheJobsFailed', { failed: cache.failedJobs })}</dd>{/if}</div>
+        <div class="rounded-md border border-border bg-muted/25 p-2.5"><dt class="text-xs text-muted-foreground">{t('settings.maintenance.cacheUnresolvedLabel')}</dt><dd class="mt-0.5 text-base font-semibold tabular-nums">{formatNumber(cache.unresolvedAttempts ?? 0)}</dd></div>
       </dl>
     {/if}
 

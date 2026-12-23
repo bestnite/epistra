@@ -2273,7 +2273,7 @@ hr{border:0;border-top:1px solid ${border};margin:1em 0;}
                     {actionBusy === 'all-sites' ? t('remote.loading') : t('remote.loadAllEligible')}
                   </Button>
                 {/if}
-                <Button variant="ghost" size="sm" onclick={() => router.navigate('/settings/privacy')}>
+                <Button variant="ghost" size="sm" onclick={() => router.navigate('/settings/reading?focus=privacy')}>
                   <ShieldCheck class="size-3.5" aria-hidden="true" /> {t('remote.manageExceptions')}
                 </Button>
               </div>

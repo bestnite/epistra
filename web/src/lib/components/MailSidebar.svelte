@@ -14,7 +14,7 @@
     ChevronDown, MoreHorizontal, AtSign, FolderCog, RefreshCw, Plug, Copy, Mailbox, BellRing, Activity
   } from '@lucide/svelte';
 
-  type ShortcutSection = 'connections' | 'notifications' | 'maintenance';
+  type ShortcutSection = 'mailboxes' | 'notifications' | 'runtime';
 
   let {
     mailboxes = [],
@@ -369,13 +369,13 @@
       {/if}
     </div>
     <div class="rail-foot">
-      <IconButton label={t('sidebar.manageMailboxes')} size="sm" onclick={() => onshortcut('connections')}>
+      <IconButton label={t('sidebar.manageMailboxes')} size="sm" onclick={() => onshortcut('mailboxes')}>
         <Mailbox class="size-4" aria-hidden="true" />
       </IconButton>
       <IconButton label={t('sidebar.notificationSettings')} size="sm" onclick={() => onshortcut('notifications')}>
         <BellRing class="size-4" aria-hidden="true" />
       </IconButton>
-      <IconButton label={t('sidebar.maintenance')} size="sm" onclick={() => onshortcut('maintenance')}>
+      <IconButton label={t('sidebar.maintenance')} size="sm" onclick={() => onshortcut('runtime')}>
         <Activity class="size-4" aria-hidden="true" />
       </IconButton>
       <div class="rail-divider" aria-hidden="true"></div>
@@ -538,7 +538,7 @@
 
   {#if pending}
     <a
-      href="/settings/server"
+      href="/settings/system"
       class="sidebar-warning block"
       onclick={(e) => { e.preventDefault(); onsettings(); }}
     >
@@ -556,13 +556,13 @@
 
   <div class="sidebar-foot">
     <div class="foot-group">
-      <IconButton label={t('sidebar.manageMailboxes')} size="sm" onclick={() => onshortcut('connections')}>
+      <IconButton label={t('sidebar.manageMailboxes')} size="sm" onclick={() => onshortcut('mailboxes')}>
         <Mailbox class="size-4" aria-hidden="true" />
       </IconButton>
       <IconButton label={t('sidebar.notificationSettings')} size="sm" onclick={() => onshortcut('notifications')}>
         <BellRing class="size-4" aria-hidden="true" />
       </IconButton>
-      <IconButton label={t('sidebar.maintenance')} size="sm" onclick={() => onshortcut('maintenance')}>
+      <IconButton label={t('sidebar.maintenance')} size="sm" onclick={() => onshortcut('runtime')}>
         <Activity class="size-4" aria-hidden="true" />
       </IconButton>
       <IconButton label={t('sidebar.settings')} size="sm" onclick={onsettings}>
