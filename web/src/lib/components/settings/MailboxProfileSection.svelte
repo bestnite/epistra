@@ -5,7 +5,6 @@
   import { app } from '$lib/state.svelte';
   import { resources } from '$lib/resources.svelte';
   import { router } from '$lib/router.svelte';
-  import { cn } from '$lib/utils';
   import Button from '$lib/components/ui/Button.svelte';
   import Input from '$lib/components/ui/Input.svelte';
   import Select from '$lib/components/ui/Select.svelte';
@@ -13,7 +12,7 @@
   import Skeleton from '$lib/components/ui/Skeleton.svelte';
   import HintTip from '$lib/components/ui/HintTip.svelte';
   import Banner from '$lib/components/ui/Banner.svelte';
-  import { Save, RefreshCw, CircleAlert, FolderTree, LoaderCircle } from '@lucide/svelte';
+  import { Save, RefreshCw, CircleAlert, FolderTree } from '@lucide/svelte';
 
   const MAPPABLE_ROLES = ['inbox', 'sent', 'drafts', 'trash', 'junk', 'archive'] as const;
 
@@ -30,7 +29,6 @@
   } = $props();
 
   let name = $state('');
-  let displayName = $state('');
   let sortOrder = $state(0);
   let sentPolicy = $state('provider');
   let sentFolderId = $state('');
@@ -48,7 +46,7 @@
 
   const mailbox = $derived(mailboxes.find((m) => m.id === mailboxId) || null);
   const isImap = $derived(mailbox?.provider === 'imap');
-  const snapshot = $derived(JSON.stringify({ name, displayName, sortOrder, sentPolicy, sentFolderId, folderMapping }));
+  const snapshot = $derived(JSON.stringify({ name, sortOrder, sentPolicy, sentFolderId, folderMapping }));
   const focusParam = $derived(router.route.query.get('focus') || '');
 
   $effect(() => {
@@ -74,7 +72,7 @@
 
   $effect(() => {
     const focus = focusParam;
-    if (!focus) {
+    if (focus !== 'folders') {
       lastFocusKey = '';
       return;
     }
@@ -86,16 +84,8 @@
     lastFocusKey = key;
     void tick().then(() => {
       if (`${mailboxId}:${focusParam}` !== key) return;
-      if (focus === 'identity') {
-        const section = document.getElementById('identity-profile');
-        section?.scrollIntoView?.({ block: 'start' });
-        const input = document.getElementById('identity-name') as HTMLInputElement | null;
-        input?.focus({ preventScroll: true });
-      } else if (focus === 'folders') {
-        const section = document.getElementById('identity-folders');
-        section?.scrollIntoView?.({ block: 'start' });
-        section?.focus({ preventScroll: true });
-      }
+      const section = document.getElementById('identity-folders');
+      section?.focus({ preventScroll: true });
     });
   });
 
@@ -121,7 +111,6 @@
 
   function initFromMailbox(mb: MailboxView) {
     name = mb.name || '';
-    displayName = mb.displayName || '';
     sortOrder = typeof mb.sortOrder === 'number' ? mb.sortOrder : 0;
     const cfg = (mb.config || {}) as {
       sentPolicy?: string;
@@ -136,7 +125,7 @@
     folders = mb.folders || [];
     saveError = '';
     fieldErrors = {};
-    baseline = JSON.stringify({ name, displayName, sortOrder, sentPolicy, sentFolderId, folderMapping });
+    baseline = JSON.stringify({ name, sortOrder, sentPolicy, sentFolderId, folderMapping });
   }
 
   async function loadFolders(mb: MailboxView, toast: boolean) {
@@ -150,7 +139,7 @@
         const derived = deriveMappingFromFolders(folders);
         if (Object.keys(derived).length) {
           folderMapping = derived;
-          baseline = JSON.stringify({ name, displayName, sortOrder, sentPolicy, sentFolderId, folderMapping });
+          baseline = JSON.stringify({ name, sortOrder, sentPolicy, sentFolderId, folderMapping });
         }
       } else {
         // Keep only mappings that still exist in the refreshed folder list.
@@ -206,11 +195,10 @@
       for (const [role, target] of Object.entries(folderMapping)) if (target) cleanMapping[role] = target;
       const payload: Record<string, unknown> = {
         name: name.trim(),
-        displayName: displayName.trim(),
-        sortOrder: Number(sortOrder),
-        folderMapping: cleanMapping
+        sortOrder: Number(sortOrder)
       };
       if (isImap) {
+        payload.folderMapping = cleanMapping;
         payload.sentPolicy = sentPolicy;
         payload.sentFolderId = sentPolicy === 'append' ? sentFolderId || undefined : undefined;
       }
@@ -238,7 +226,7 @@
   function resetChanges() {
     if (mailbox) {
       initFromMailbox(mailbox);
-      baseline = JSON.stringify({ name, displayName, sortOrder, sentPolicy, sentFolderId, folderMapping });
+      baseline = JSON.stringify({ name, sortOrder, sentPolicy, sentFolderId, folderMapping });
     }
   }
 
@@ -283,13 +271,6 @@
           <span class="label-text">{t('settings.identity.email')}</span>
           <Input value={mailbox.email} disabled aria-label={t('settings.identity.email')} />
         </label>
-        <div class="flex flex-col gap-1">
-          <div class="flex items-center gap-1.5">
-            <label class="label-text" for="identity-display-name">{t('settings.identity.displayName')}</label>
-            <HintTip text={t('settings.identity.displayNameHint')} ariaLabel={t('common.helpLabel', { label: t('settings.identity.displayName') })} />
-          </div>
-          <Input id="identity-display-name" bind:value={displayName} aria-label={t('settings.identity.displayName')} />
-        </div>
         <div class="flex flex-col gap-1">
           <div class="flex items-center gap-1.5">
             <label class="label-text" for="identity-sort-order">{t('settings.identity.sortOrder')}</label>
@@ -342,6 +323,7 @@
                   className="w-full"
                   value={valid ? current : ''}
                   options={folderOptions(role)}
+                  disabled={!isImap}
                   ariaLabel={`${folderRoleLabel(role)} · ${t('settings.identity.folderTarget')}`}
                   onValueChange={(v) => { folderMapping = { ...folderMapping, [role]: v }; }}
                 />

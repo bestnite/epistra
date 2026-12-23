@@ -2177,7 +2177,7 @@
       <h2 class="text-base font-semibold">{t('compose.noMailboxTitle')}</h2>
       <p class="max-w-sm text-xs text-muted-foreground">{t('compose.noMailboxBody')}</p>
       <div class="flex gap-2">
-        <Button variant="outline" onclick={() => router.navigate('/settings/connections')}>{t('sidebar.connectMailbox')}</Button>
+        <Button variant="outline" onclick={() => router.navigate('/settings/mailboxes')}>{t('sidebar.connectMailbox')}</Button>
         <Button variant="ghost" onclick={navigateBack}>{t('compose.back')}</Button>
       </div>
     </div>

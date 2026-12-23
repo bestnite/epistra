@@ -100,7 +100,7 @@
       } catch (err) {
         app.toast({ title: t('settings.server.confirmFailed', { reason: localizeError(err) }), variant: 'destructive' });
       }
-      router.replaceQuery({}, '/settings/server');
+      router.replaceQuery({}, '/settings/system');
       await loadInstance();
     }
   }
@@ -128,7 +128,7 @@
           try {
             if (target) {
               const u = new URL(target);
-              u.pathname = '/settings/server';
+              u.pathname = '/settings/system';
               u.search = '?listenerConfirm=1';
               target = u.toString();
             }
@@ -189,7 +189,7 @@
         let target = targetUrl;
         try {
           const u = new URL(targetUrl);
-          u.pathname = '/settings/server';
+          u.pathname = '/settings/system';
           u.search = '?listenerConfirm=1';
           target = u.toString();
         } catch { /* keep */ }

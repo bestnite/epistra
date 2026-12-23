@@ -5,11 +5,9 @@
     t, localizeError, errorCategory, jobStatusLabel, mailboxStateLabel
   } from '$lib/i18n/index.svelte';
   import { app } from '$lib/state.svelte';
-  import { cn, formatBytes, formatDate as fmtDate, formatMailboxLabel } from '$lib/utils';
-  import { announceSyncStarted } from '$lib/sync-bus';
+  import { cn, formatDate as fmtDate } from '$lib/utils';
   import { statusStore } from '$lib/status.svelte';
   import Button from '$lib/components/ui/Button.svelte';
-  import Select from '$lib/components/ui/Select.svelte';
   import Checkbox from '$lib/components/ui/Checkbox.svelte';
   import Badge from '$lib/components/ui/Badge.svelte';
   import AlertDialog from '$lib/components/ui/AlertDialog.svelte';
@@ -18,7 +16,7 @@
   import Banner from '$lib/components/ui/Banner.svelte';
   import SyncProgress from '$lib/components/SyncProgress.svelte';
   import {
-    RefreshCw, Play, Pause, Database, HardDrive, Trash2, RotateCw,
+    RefreshCw, Play, Pause,
     CheckCircle2, Clock, BellRing, Server, ListChecks, LoaderCircle, History
   } from '@lucide/svelte';
 
@@ -40,11 +38,6 @@
   let jobsError = $state('');
   let workersBusy = $state(false);
   let pauseOpen = $state(false);
-  let cacheTarget = $state('');
-  let cacheBusy = $state<'clear' | 'rebuild' | 'body' | ''>('');
-  let clearOpen = $state(false);
-  let rebuildOpen = $state(false);
-  let clearBodyOpen = $state(false);
   let replayTarget = $state<NotificationJobView | null>(null);
   let replayOpen = $state(false);
   let replayingId = $state('');
@@ -55,23 +48,14 @@
 
   const workersPaused = $derived(Boolean(summary?.workersPaused ?? status?.workersPaused));
   const failedJobs = $derived(jobs.filter((j) => j.status === 'failed' || j.status === 'canceled'));
-  const cache = $derived(status?.cache || null);
   const pendingListener = $derived(
     summary ? (summary.pendingListener ?? null) : (status?.pendingListener ?? null)
   );
-  const scopedStatus = $derived(liveMailboxes.filter((m) => !cacheTarget || m.id === cacheTarget));
-  const scopedBusy = $derived(scopedStatus.some(mailboxActive));
-  const rebuilding = $derived(scopedStatus.some((m) => m.progress?.phase === 'rebuild'));
 
   function mailboxActive(m: StatusMailbox): boolean {
     if (m.running || m.progress) return true;
     return Boolean(!workersPaused && m.state === 'active' && !m.lastError && (m.initialSync || !m.lastSuccessAt));
   }
-  const cacheTargetOptions = $derived([
-    { value: '', label: t('settings.cache.allMailboxes') },
-    ...(mailboxes.length ? mailboxes : liveMailboxes.map((m) => ({ id: m.id, name: m.name, email: m.email }))).map((m) => ({ value: m.id, label: formatMailboxLabel(m.name, m.email) }))
-  ]);
-
   onMount(() => {
     const releaseSummary = statusStore.retain();
     const releaseFull = statusStore.retain({ full: true });
@@ -153,54 +137,6 @@
     }
   }
 
-  async function clearCache() {
-    if (cacheBusy) return;
-    cacheBusy = 'clear';
-    clearOpen = false;
-    try {
-      const res = await api.maintenance.clearCache(cacheTarget || undefined);
-      app.toast({ title: t('settings.maintenance.clearCacheDone', { count: res.cleared }), variant: 'success' });
-      announceSyncStarted();
-      await refreshAll(true, false, true);
-      await loadJobs(true);
-    } catch (err) {
-      app.toast({ title: t('settings.maintenance.actionFailed', { reason: localizeError(err) }), variant: 'destructive' });
-    } finally {
-      cacheBusy = '';
-    }
-  }
-
-  async function rebuildCache() {
-    if (cacheBusy) return;
-    cacheBusy = 'rebuild';
-    rebuildOpen = false;
-    try {
-      await api.maintenance.rebuildCache(cacheTarget || undefined);
-      announceSyncStarted();
-      app.toast({ title: t('settings.maintenance.rebuildStarted'), variant: 'success' });
-      await refreshAll(true, false, true);
-    } catch (err) {
-      app.toast({ title: t('settings.maintenance.actionFailed', { reason: localizeError(err) }), variant: 'destructive' });
-    } finally {
-      cacheBusy = '';
-    }
-  }
-
-  async function clearBodyCache() {
-    if (cacheBusy) return;
-    cacheBusy = 'body';
-    clearBodyOpen = false;
-    try {
-      const res = await api.maintenance.clearBodyCache(cacheTarget || undefined);
-      app.toast({ title: t('settings.cache.bodyCleared', { count: res.cleared }), variant: 'success' });
-      await refreshAll(true, false, true);
-    } catch (err) {
-      app.toast({ title: t('settings.maintenance.actionFailed', { reason: localizeError(err) }), variant: 'destructive' });
-    } finally {
-      cacheBusy = '';
-    }
-  }
-
   async function replayJob() {
     const j = replayTarget;
     if (!j || replayingId) return;
@@ -239,11 +175,6 @@
     return liveMailboxes;
   }
 
-  function targetLabel(): string {
-    if (!cacheTarget) return t('settings.cache.allMailboxes');
-    const found = (mailboxes.length ? mailboxes : mailboxList()).find((m) => m.id === cacheTarget);
-    return found ? (found.name || found.email || cacheTarget) : cacheTarget;
-  }
 </script>
 
 <div class="flex flex-col gap-4">
@@ -257,7 +188,7 @@
   {#if pendingListener}
     <Banner variant="warning">
       {#snippet icon()}<Clock class="size-4" aria-hidden="true" />{/snippet}
-      {#snippet actions()}{#if onNavigate}<Button variant="outline" size="sm" onclick={() => onNavigate('server')}>{t('settings.maintenance.openSettings')}</Button>{/if}{/snippet}
+      {#snippet actions()}{#if onNavigate}<Button variant="outline" size="sm" onclick={() => onNavigate('system')}>{t('settings.maintenance.openSettings')}</Button>{/if}{/snippet}
       <div class="flex flex-1 flex-col gap-0.5 text-xs">
         <span class="font-semibold">{t('settings.maintenance.pendingListenerTitle')}</span>
         <span>{t('settings.maintenance.pendingListenerBody', { host: pendingListener.host, port: pendingListener.port, time: fmt(pendingListener.deadline) })}</span>
@@ -361,39 +292,6 @@
     {/if}
   </section>
 
-  <!-- Cache -->
-  <section class="panel">
-    <div class="flex flex-wrap items-start justify-between gap-2">
-      <h2 class="flex items-center gap-1.5 text-sm font-semibold">
-        <HardDrive class="size-4" aria-hidden="true" /> {t('settings.maintenance.cacheTitle')}
-        <HintTip text={t('settings.cache.retentionNote')} ariaLabel={t('common.helpLabel', { label: t('settings.maintenance.cacheTitle') })} />
-      </h2>
-    </div>
-    {#if cache}
-      <dl class="mt-3 grid grid-cols-2 gap-2 text-xs sm:grid-cols-3 lg:grid-cols-6">
-        <div class="rounded-md border border-border bg-muted/25 p-2.5"><dt class="text-xs text-muted-foreground">{t('settings.maintenance.cacheMessagesLabel')}</dt><dd class="mt-0.5 text-base font-semibold tabular-nums">{cache.messages}</dd><dd class="text-xs text-muted-foreground">{formatBytes(cache.messageBytes)}</dd></div>
-        <div class="rounded-md border border-border bg-muted/25 p-2.5"><dt class="text-xs text-muted-foreground">{t('settings.cache.messageBodies')}</dt><dd class="mt-0.5 text-base font-semibold tabular-nums">{cache.messageBodies}</dd><dd class="text-xs text-muted-foreground">{formatBytes(cache.messageBodyBytes)}</dd></div>
-        <div class="rounded-md border border-border bg-muted/25 p-2.5"><dt class="text-xs text-muted-foreground">{t('settings.maintenance.cacheDraftsLabel')}</dt><dd class="mt-0.5 text-base font-semibold tabular-nums">{cache.drafts}</dd></div>
-        <div class="rounded-md border border-border bg-muted/25 p-2.5"><dt class="text-xs text-muted-foreground">{t('settings.maintenance.cacheUploadsLabel')}</dt><dd class="mt-0.5 text-base font-semibold tabular-nums">{cache.uploads}</dd><dd class="text-xs text-muted-foreground">{formatBytes(cache.uploadBytes)}</dd></div>
-        <div class="rounded-md border border-border bg-muted/25 p-2.5"><dt class="text-xs text-muted-foreground">{t('settings.maintenance.cacheJobsLabel')}</dt><dd class="mt-0.5 text-base font-semibold tabular-nums">{cache.pendingJobs}</dd>{#if cache.failedJobs}<dd class="text-xs text-destructive">{t('settings.maintenance.cacheJobsFailed', { failed: cache.failedJobs })}</dd>{/if}</div>
-        <div class="rounded-md border border-border bg-muted/25 p-2.5"><dt class="text-xs text-muted-foreground">{t('settings.maintenance.cacheUnresolvedLabel')}</dt><dd class="mt-0.5 text-base font-semibold tabular-nums">{cache.unresolvedAttempts ?? 0}</dd></div>
-      </dl>
-    {:else}
-      <p class="mt-3 text-xs text-muted-foreground">{t('common.loading')}</p>
-    {/if}
-    <div class="mt-3 flex flex-wrap items-end gap-2 border-t border-border pt-3">
-      <label class="flex min-w-[12rem] flex-1 flex-col gap-1 sm:max-w-xs">
-        <span class="label-text">{t('settings.maintenance.mailbox')}</span>
-        <Select value={cacheTarget} options={cacheTargetOptions} ariaLabel={t('settings.maintenance.mailbox')} onValueChange={(v) => { cacheTarget = v; }} />
-      </label>
-      <div class="flex flex-wrap gap-2">
-        <Button variant="outline" size="sm" loading={cacheBusy === 'clear'} disabled={Boolean(cacheBusy) || scopedBusy} onclick={() => { clearOpen = true; }}><Trash2 class="size-3.5" aria-hidden="true" /> {t('settings.maintenance.clearCache')}</Button>
-        <Button variant="outline" size="sm" loading={cacheBusy === 'rebuild' || rebuilding} disabled={Boolean(cacheBusy) || scopedBusy} onclick={() => { rebuildOpen = true; }}><RotateCw class="size-3.5" aria-hidden="true" /> {t('settings.maintenance.rebuildCache')}</Button>
-        <Button variant="outline" size="sm" loading={cacheBusy === 'body'} disabled={Boolean(cacheBusy) || scopedBusy} onclick={() => { clearBodyOpen = true; }}><Trash2 class="size-3.5" aria-hidden="true" /> {t('settings.cache.clearBodyButton')}</Button>
-      </div>
-    </div>
-  </section>
-
   <!-- Failed jobs -->
   <section class="panel">
     <div class="flex flex-wrap items-start justify-between gap-2">
@@ -450,33 +348,6 @@
   pending={workersBusy}
   destructive
   onConfirm={pauseWorkers}
-/>
-<AlertDialog
-  bind:open={clearOpen}
-  title={t('settings.cache.clearConfirmTitle')}
-  description={t('settings.cache.clearConfirmBody', { target: targetLabel() })}
-  confirmLabel={t('settings.maintenance.clearCache')}
-  pending={cacheBusy === 'clear'}
-  destructive
-  onConfirm={clearCache}
-/>
-<AlertDialog
-  bind:open={rebuildOpen}
-  title={t('settings.cache.rebuildConfirmTitle')}
-  description={t('settings.cache.rebuildConfirmBody', { target: targetLabel() })}
-  confirmLabel={t('settings.maintenance.rebuildCache')}
-  pending={cacheBusy === 'rebuild'}
-  destructive
-  onConfirm={rebuildCache}
-/>
-<AlertDialog
-  bind:open={clearBodyOpen}
-  title={t('settings.cache.clearBodyConfirmTitle')}
-  description={t('settings.cache.clearBodyConfirmBody', { target: targetLabel() })}
-  confirmLabel={t('settings.cache.clearBodyButton')}
-  pending={cacheBusy === 'body'}
-  destructive
-  onConfirm={clearBodyCache}
 />
 <AlertDialog
   bind:open={replayOpen}

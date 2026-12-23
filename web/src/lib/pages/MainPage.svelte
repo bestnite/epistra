@@ -863,11 +863,12 @@
   }
 
   function openIdentitySettings(m: MailboxView, focus: 'identity' | 'folders') {
-    router.navigate(`/settings/identity?mailboxId=${encodeURIComponent(m.id)}&focus=${focus}`);
+    const section = focus === 'identity' ? 'compose' : 'mailboxes';
+    router.navigate(`/settings/${section}?mailboxId=${encodeURIComponent(m.id)}&focus=${focus}`);
   }
 
   function openMailboxConnection() {
-    router.navigate('/settings/connections');
+    router.navigate('/settings/mailboxes');
   }
 
   async function refreshMailbox(m: MailboxView) {
@@ -1186,7 +1187,7 @@
     router.navigate(buildHref({ notice: null }), { replace: true });
   }
 
-  function openSettings(section = 'appearance') {
+  function openSettings(section = 'interface') {
     mobileSidebarOpen = false;
     router.navigate(`/settings/${section}`);
   }
@@ -1230,7 +1231,7 @@
       onfolder={selectFolder}
       oncompose={openCompose}
       onsearch={() => router.navigate('/search')}
-      onconnect={() => openSettings('connections')}
+      onconnect={() => openSettings('mailboxes')}
       onshortcut={(section) => openSettings(section)}
       onsettings={() => openSettings()}
       oneditidentity={(m) => openIdentitySettings(m, 'identity')}
@@ -1280,7 +1281,7 @@
           onfolder={selectFolder}
           oncompose={openCompose}
           onsearch={() => { mobileSidebarOpen = false; router.navigate('/search'); }}
-          onconnect={() => openSettings('connections')}
+          onconnect={() => openSettings('mailboxes')}
           onshortcut={(section) => openSettings(section)}
           onsettings={() => openSettings()}
           oneditidentity={(m) => openIdentitySettings(m, 'identity')}

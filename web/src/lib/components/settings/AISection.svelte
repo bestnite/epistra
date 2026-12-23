@@ -164,7 +164,7 @@
     <section class="panel">
       <h2 class="flex items-center gap-1.5 text-sm font-semibold">
         <Sparkles class="size-4" aria-hidden="true" /> {t('settings.ai.providerTitle')}
-        <HintTip text={t('settings.section.ai.desc')} ariaLabel={t('common.helpLabel', { label: t('settings.ai.providerTitle') })} />
+        <HintTip text={t('settings.ai.providerHint')} ariaLabel={t('common.helpLabel', { label: t('settings.ai.providerTitle') })} />
       </h2>
 
       <ErrorSummary errors={summaryErrors} />
