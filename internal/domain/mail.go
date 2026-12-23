@@ -340,6 +340,18 @@ type SessionProvider interface {
 	BeginSession(ctx context.Context) (release func(), err error)
 }
 
+// BatchMutator is an optional provider capability that applies the same
+// mutation to several messages of one mailbox through provider batch calls.
+// The returned slice is aligned with providerIDs: a nil entry means that
+// message succeeded and a non-nil entry is that message's error. A non-nil
+// error return means the batch could not produce aligned per-message results;
+// callers may fall back to Mutate for the affected messages. Adapters that
+// implement this capability must preserve the same per-message error
+// classification as Mutate.
+type BatchMutator interface {
+	MutateBatch(ctx context.Context, providerIDs []string, m Mutation) ([]error, error)
+}
+
 // BeginProviderSession is a no-op for stateless providers.
 func BeginProviderSession(ctx context.Context, prov Provider) (func(), error) {
 	if p, ok := prov.(SessionProvider); ok {

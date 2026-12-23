@@ -1487,94 +1487,108 @@ func (a *adapter) Mutate(ctx context.Context, providerID string, m domain.Mutati
 	if err != nil {
 		return err
 	}
+	if err := validateIMAPMutation(m); err != nil {
+		return err
+	}
+	return a.mutateRef(ctx, ref, m)
+}
+
+func validateIMAPMutation(m domain.Mutation) error {
 	switch m.Op {
 	case "read", "unread", "flag", "unflag", "move", "archive", "trash", "junk", "not_junk":
+		return nil
 	case "add_label", "remove_label":
 		return domain.Errorf(domain.ErrUnsupported, "labels are not supported")
 	default:
 		return domain.Errorf(domain.ErrUnsupported, "mutation is not supported")
 	}
+}
 
+func (a *adapter) mutateRef(ctx context.Context, ref msgRef, m domain.Mutation) error {
 	return a.withIMAPSession(ctx, func(sess *imapSession) error {
-		dest := ""
-		switch m.Op {
-		case "move":
-			dest = strings.TrimSpace(m.FolderID)
-			if dest == "" {
-				return domain.Errorf(domain.ErrInvalid, "move destination folder is required")
-			}
-		case "archive":
-			dest = a.mappedFolder(domain.FolderArchive)
-		case "trash":
-			dest = a.mappedFolder(domain.FolderTrash)
-		case "junk":
-			dest = a.mappedFolder(domain.FolderJunk)
-		case "not_junk":
-			dest = a.mappedFolder(domain.FolderInbox)
-			if dest == "" {
-				dest = "INBOX"
-			}
-		}
-		if (m.Op == "archive" || m.Op == "trash" || m.Op == "junk") && dest == "" {
-			role := domain.FolderArchive
-			if m.Op == "trash" {
-				role = domain.FolderTrash
-			} else if m.Op == "junk" {
-				role = domain.FolderJunk
-			}
-			folders, lerr := a.listFoldersOnConn(sess)
-			if lerr != nil {
-				return lerr
-			}
-			for _, f := range folders {
-				if f.Role == role {
-					dest = f.ProviderID
-					break
-				}
-			}
-			if dest == "" {
-				return domain.Errorf(domain.ErrUnsupported, "no folder is configured or detected for %s", m.Op)
-			}
-		}
+		return a.mutateOnSession(sess, ref, m)
+	})
+}
 
-		selected, err := a.selectFolder(sess, ref.Folder, false)
-		if err != nil {
-			return err
+func (a *adapter) mutateOnSession(sess *imapSession, ref msgRef, m domain.Mutation) error {
+	dest := ""
+	switch m.Op {
+	case "move":
+		dest = strings.TrimSpace(m.FolderID)
+		if dest == "" {
+			return domain.Errorf(domain.ErrInvalid, "move destination folder is required")
 		}
-		if selected.UIDValidity != ref.UIDValidity {
-			return domain.Errorf(domain.ErrNotFound, "message reference is no longer valid")
+	case "archive":
+		dest = a.mappedFolder(domain.FolderArchive)
+	case "trash":
+		dest = a.mappedFolder(domain.FolderTrash)
+	case "junk":
+		dest = a.mappedFolder(domain.FolderJunk)
+	case "not_junk":
+		dest = a.mappedFolder(domain.FolderInbox)
+		if dest == "" {
+			dest = "INBOX"
 		}
-		var set imap.UIDSet
-		set.AddNum(imap.UID(ref.UID))
-
-		switch m.Op {
-		case "read":
-			return a.storeFlags(sess, set, imap.StoreFlagsAdd, imap.FlagSeen)
-		case "unread":
-			return a.storeFlags(sess, set, imap.StoreFlagsDel, imap.FlagSeen)
-		case "flag":
-			return a.storeFlags(sess, set, imap.StoreFlagsAdd, imap.FlagFlagged)
-		case "unflag":
-			return a.storeFlags(sess, set, imap.StoreFlagsDel, imap.FlagFlagged)
-		case "move", "archive", "trash", "junk", "not_junk":
-			caps, cerr := sess.client.Capability().Wait()
-			if cerr != nil {
-				if sess.ctx.Err() != nil {
-					return normalizeIMAPError(sess.ctx, cerr)
-				}
-				if strings.Contains(strings.ToLower(cerr.Error()), "not supported") || strings.Contains(strings.ToLower(cerr.Error()), "unknown command") {
-					return domain.Errorf(domain.ErrUnsupported, "imap server does not support MOVE")
-				}
-				return domain.Errorf(domain.ErrUnsupported, "imap MOVE support could not be verified")
+	}
+	if (m.Op == "archive" || m.Op == "trash" || m.Op == "junk") && dest == "" {
+		role := domain.FolderArchive
+		if m.Op == "trash" {
+			role = domain.FolderTrash
+		} else if m.Op == "junk" {
+			role = domain.FolderJunk
+		}
+		folders, lerr := a.listFoldersOnConn(sess)
+		if lerr != nil {
+			return lerr
+		}
+		for _, f := range folders {
+			if f.Role == role {
+				dest = f.ProviderID
+				break
 			}
-			if caps == nil || !caps.Has(imap.CapMove) {
+		}
+		if dest == "" {
+			return domain.Errorf(domain.ErrUnsupported, "no folder is configured or detected for %s", m.Op)
+		}
+	}
+
+	selected, err := a.selectFolder(sess, ref.Folder, false)
+	if err != nil {
+		return err
+	}
+	if selected.UIDValidity != ref.UIDValidity {
+		return domain.Errorf(domain.ErrNotFound, "message reference is no longer valid")
+	}
+	var set imap.UIDSet
+	set.AddNum(imap.UID(ref.UID))
+
+	switch m.Op {
+	case "read":
+		return a.storeFlags(sess, set, imap.StoreFlagsAdd, imap.FlagSeen)
+	case "unread":
+		return a.storeFlags(sess, set, imap.StoreFlagsDel, imap.FlagSeen)
+	case "flag":
+		return a.storeFlags(sess, set, imap.StoreFlagsAdd, imap.FlagFlagged)
+	case "unflag":
+		return a.storeFlags(sess, set, imap.StoreFlagsDel, imap.FlagFlagged)
+	case "move", "archive", "trash", "junk", "not_junk":
+		caps, cerr := sess.client.Capability().Wait()
+		if cerr != nil {
+			if sess.ctx.Err() != nil {
+				return normalizeIMAPError(sess.ctx, cerr)
+			}
+			if strings.Contains(strings.ToLower(cerr.Error()), "not supported") || strings.Contains(strings.ToLower(cerr.Error()), "unknown command") {
 				return domain.Errorf(domain.ErrUnsupported, "imap server does not support MOVE")
 			}
-			if _, err := sess.client.Move(set, dest).Wait(); err != nil {
-				return normalizeIMAPError(sess.ctx, err)
-			}
-			return nil
+			return domain.Errorf(domain.ErrUnsupported, "imap MOVE support could not be verified")
 		}
-		return domain.Errorf(domain.ErrUnsupported, "mutation is not supported")
-	})
+		if caps == nil || !caps.Has(imap.CapMove) {
+			return domain.Errorf(domain.ErrUnsupported, "imap server does not support MOVE")
+		}
+		if _, err := sess.client.Move(set, dest).Wait(); err != nil {
+			return normalizeIMAPError(sess.ctx, err)
+		}
+		return nil
+	}
+	return domain.Errorf(domain.ErrUnsupported, "mutation is not supported")
 }

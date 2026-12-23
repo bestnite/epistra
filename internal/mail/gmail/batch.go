@@ -1,0 +1,156 @@
+package gmail
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+
+	"mail/internal/domain"
+)
+
+const gmailBatchModifyMax = 1000
+
+var _ domain.BatchMutator = (*Provider)(nil)
+
+type batchModifyRequest struct {
+	IDs            []string `json:"ids"`
+	AddLabelIDs    []string `json:"addLabelIds,omitempty"`
+	RemoveLabelIDs []string `json:"removeLabelIds,omitempty"`
+}
+
+// gmailBatchLabels maps a mutation onto the same label changes Mutate sends
+// through messages.modify. trash has no batchModify representation.
+func gmailBatchLabels(m domain.Mutation) (add, remove []string, err error) {
+	folderID := strings.TrimSpace(m.FolderID)
+	switch m.Op {
+	case "read":
+		return nil, []string{"UNREAD"}, nil
+	case "unread":
+		return []string{"UNREAD"}, nil, nil
+	case "flag":
+		return []string{"STARRED"}, nil, nil
+	case "unflag":
+		return nil, []string{"STARRED"}, nil
+	case "archive":
+		return nil, []string{"INBOX"}, nil
+	case "junk":
+		return []string{"SPAM"}, []string{"INBOX"}, nil
+	case "not_junk":
+		return []string{"INBOX"}, []string{"SPAM"}, nil
+	case "move":
+		if folderID == "" {
+			return nil, nil, fmt.Errorf("%w: move requires a destination folder", domain.ErrInvalid)
+		}
+		if folderID == "INBOX" {
+			return []string{folderID}, nil, nil
+		}
+		return []string{folderID}, []string{"INBOX"}, nil
+	case "add_label":
+		if folderID == "" {
+			return nil, nil, fmt.Errorf("%w: add_label requires a label id", domain.ErrInvalid)
+		}
+		return []string{folderID}, nil, nil
+	case "remove_label":
+		if folderID == "" {
+			return nil, nil, fmt.Errorf("%w: remove_label requires a label id", domain.ErrInvalid)
+		}
+		return nil, []string{folderID}, nil
+	default:
+		return nil, nil, fmt.Errorf("%w: unsupported gmail mutation", domain.ErrInvalid)
+	}
+}
+
+// gmailBatchCanFallback reports whether a whole-batch failure is worth
+// retrying per message. Throttling, transport outages and account-level auth
+// failures would only be amplified by per-message retries, so their category
+// is reported directly for every item.
+func gmailBatchCanFallback(err error) bool {
+	if err == nil {
+		return false
+	}
+	switch {
+	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
+		return false
+	case errors.Is(err, domain.ErrRateLimited), errors.Is(err, domain.ErrUnavailable):
+		return false
+	case errors.Is(err, domain.ErrUnauthorized), errors.Is(err, domain.ErrForbidden):
+		return false
+	}
+	return true
+}
+
+// MutateBatch applies one mutation to several messages with batchModify,
+// chunked at Gmail's per-request limit. trash falls back to per-message
+// Mutate. When a whole chunk fails with a fallback-eligible error, each item
+// is retried once through Mutate so one bad message does not hide the
+// outcomes of the rest.
+func (p *Provider) MutateBatch(ctx context.Context, providerIDs []string, m domain.Mutation) ([]error, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if len(providerIDs) == 0 {
+		return nil, nil
+	}
+	results := make([]error, len(providerIDs))
+	if m.Op == "trash" {
+		for i, providerID := range providerIDs {
+			if err := ctx.Err(); err != nil {
+				results[i] = err
+				continue
+			}
+			results[i] = p.Mutate(ctx, providerID, m)
+		}
+		return results, nil
+	}
+	add, remove, opErr := gmailBatchLabels(m)
+	if opErr != nil {
+		for i := range results {
+			results[i] = opErr
+		}
+		return results, nil
+	}
+	type batchItem struct {
+		idx int
+		id  string
+	}
+	valid := make([]batchItem, 0, len(providerIDs))
+	for i, raw := range providerIDs {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			results[i] = fmt.Errorf("%w: gmail message id is required", domain.ErrInvalid)
+			continue
+		}
+		valid = append(valid, batchItem{idx: i, id: id})
+	}
+	for start := 0; start < len(valid); start += gmailBatchModifyMax {
+		end := start + gmailBatchModifyMax
+		if end > len(valid) {
+			end = len(valid)
+		}
+		chunk := valid[start:end]
+		ids := make([]string, len(chunk))
+		for i, item := range chunk {
+			ids[i] = item.id
+		}
+		req := batchModifyRequest{IDs: ids, AddLabelIDs: add, RemoveLabelIDs: remove}
+		err := p.doPOSTJSON(ctx, "/users/me/messages/batchModify", nil, req, nil)
+		if err == nil {
+			continue
+		}
+		if !gmailBatchCanFallback(err) {
+			for _, item := range chunk {
+				results[item.idx] = err
+			}
+			continue
+		}
+		for _, item := range chunk {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				results[item.idx] = ctxErr
+				continue
+			}
+			results[item.idx] = p.Mutate(ctx, item.id, m)
+		}
+	}
+	return results, nil
+}
