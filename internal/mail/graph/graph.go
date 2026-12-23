@@ -59,11 +59,8 @@ type Provider struct {
 	inboxID     string
 	wellKnownID map[string]string
 
-	folderMu       sync.Mutex
-	folderCache    []domain.Folder
-	folderCacheAt  time.Time
-	folderReusable bool
-	folderLoad     *folderLoad
+	folderMu   sync.Mutex
+	folderLoad *folderLoad
 }
 
 var _ domain.Provider = (*Provider)(nil)

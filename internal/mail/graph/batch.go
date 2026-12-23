@@ -3,6 +3,7 @@ package graph
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -11,7 +12,12 @@ import (
 	"mail/internal/domain"
 )
 
-const graphBatchMax = 20
+const (
+	graphBatchMax = 20
+	// graphBatchFallbackMax bounds the total number of per-message fallback
+	// requests one MutateBatch call may issue, across every chunk.
+	graphBatchFallbackMax = graphBatchMax
+)
 
 var _ domain.BatchMutator = (*Provider)(nil)
 
@@ -38,11 +44,39 @@ type graphBatchSubresponse struct {
 	Body    json.RawMessage   `json:"body"`
 }
 
+// graphBatchFallbackAllowed mirrors the API layer's whole-batch fallback
+// policy for this package: throttling, outages, timeouts, cancellation and
+// account-level authorization failures are never amplified into per-message
+// requests. Only structure-like failures (for example a malformed batch
+// response or a 4xx such as 400/404) are retried per message within the
+// fallback budget.
+func graphBatchFallbackAllowed(err error) bool {
+	if err == nil {
+		return false
+	}
+	switch {
+	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
+		return false
+	case errors.Is(err, domain.ErrRateLimited), errors.Is(err, domain.ErrUnavailable):
+		return false
+	case errors.Is(err, domain.ErrUnauthorized), errors.Is(err, domain.ErrForbidden):
+		return false
+	}
+	return true
+}
+
+func graphBatchIncompleteError() error {
+	return fmt.Errorf("%w: graph batch response omitted a subresponse", domain.ErrUnavailable)
+}
+
 // MutateBatch applies one mutation to up to twenty messages per /$batch call.
 // Each subresponse is matched to its item by request id: 2xx succeeds and
-// non-2xx is classified from its status/headers/body. A failed top-level batch
-// or a response missing an item falls back to the single-message Mutate path
-// only for those unknown items, never replaying items with a response status.
+// non-2xx is classified from its status/headers/body. A top-level batch error
+// is mapped directly to every item of its chunk when graphBatchFallbackAllowed
+// rejects replay (429, 5xx, timeouts, cancellation, 401/403). Otherwise, and
+// for items whose subresponse is missing or has status 0, the single-message
+// Mutate path replays only those unknown items, at most graphBatchFallbackMax
+// requests per call; items with a response status are never replayed.
 // PATCH read/flag requests are idempotent and move requests keep their
 // immutable message id (Prefer: IdType="ImmutableId") and destination state,
 // so one replay of an unknown item is safe.
@@ -120,18 +154,23 @@ func (p *Provider) MutateBatch(ctx context.Context, providerIDs []string, m doma
 		valid = append(valid, batchItem{idx: i, id: id})
 	}
 
-	// fallback replays one item whose batch outcome is unknown.
-	fallback := func(item batchItem) error {
+	fallbackBudget := graphBatchFallbackMax
+	// fallback replays one item whose batch outcome is unknown. When the
+	// budget is exhausted, or the caller's context is canceled, the item gets
+	// the corresponding error without issuing another request.
+	fallback := func(item batchItem, exhausted error) {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			results[item.idx] = ctxErr
-			return ctxErr
+			return
 		}
-		err := p.Mutate(ctx, item.id, m)
-		results[item.idx] = err
-		return err
+		if fallbackBudget <= 0 {
+			results[item.idx] = exhausted
+			return
+		}
+		fallbackBudget--
+		results[item.idx] = p.Mutate(ctx, item.id, m)
 	}
 
-	anySuccess := false
 	for start := 0; start < len(valid); start += graphBatchMax {
 		end := start + graphBatchMax
 		if end > len(valid) {
@@ -151,27 +190,27 @@ func (p *Provider) MutateBatch(ctx context.Context, providerIDs []string, m doma
 		payload, err := json.Marshal(graphBatchRequest{Requests: requests})
 		if err != nil {
 			for _, item := range chunk {
-				if fallback(item) == nil {
-					anySuccess = true
-				}
+				fallback(item, err)
 			}
 			continue
 		}
 		_, _, respBody, reqErr := p.do(ctx, http.MethodPost, "/$batch", nil, payload, "application/json", defaultJSONMax)
 		if reqErr != nil {
-			for _, item := range chunk {
-				if fallback(item) == nil {
-					anySuccess = true
+			if !graphBatchFallbackAllowed(reqErr) {
+				for _, item := range chunk {
+					results[item.idx] = reqErr
 				}
+				continue
+			}
+			for _, item := range chunk {
+				fallback(item, reqErr)
 			}
 			continue
 		}
 		var batchResp graphBatchResponse
 		if decodeErr := decodeJSON(respBody, &batchResp); decodeErr != nil {
 			for _, item := range chunk {
-				if fallback(item) == nil {
-					anySuccess = true
-				}
+				fallback(item, decodeErr)
 			}
 			continue
 		}
@@ -188,13 +227,10 @@ func (p *Provider) MutateBatch(ctx context.Context, providerIDs []string, m doma
 		for _, item := range chunk {
 			sub, ok := byID[strconv.Itoa(item.idx)]
 			if !ok || sub.Status == 0 {
-				if fallback(item) == nil {
-					anySuccess = true
-				}
+				fallback(item, graphBatchIncompleteError())
 				continue
 			}
 			if sub.Status >= 200 && sub.Status < 300 {
-				anySuccess = true
 				continue
 			}
 			headers := make(http.Header, len(sub.Headers))
@@ -203,9 +239,6 @@ func (p *Provider) MutateBatch(ctx context.Context, providerIDs []string, m doma
 			}
 			results[item.idx] = parseAPIError(sub.Status, headers, []byte(sub.Body))
 		}
-	}
-	if anySuccess {
-		p.invalidateFolderCache()
 	}
 	return results, nil
 }

@@ -3,6 +3,7 @@ package graph
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"net/url"
 	"sort"
@@ -66,16 +67,19 @@ type folderLoad struct {
 	err     error
 }
 
+// maxSharedFolderRetries bounds how many times one caller retries after
+// joining a shared traversal that failed, so a failing provider cannot cause
+// a retry loop across waiters.
+const maxSharedFolderRetries = 1
+
+func sharedFolderCancelError(err error) bool {
+	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+}
+
 func cloneFolders(in []domain.Folder) []domain.Folder {
 	out := make([]domain.Folder, len(in))
 	copy(out, in)
 	return out
-}
-
-func (p *Provider) invalidateFolderCache() {
-	// Completed folder traversals are never reused across calls, so there is
-	// no cached result to invalidate. In-flight traversals are coalesced and
-	// finish independently.
 }
 
 // fetchFolderCollection follows @odata.nextLink pages for one folder
@@ -132,36 +136,64 @@ func (p *Provider) ListFolders(ctx context.Context) ([]domain.Folder, error) {
 // Completed traversals are never reused: every independent ListFolders or
 // FolderCounts call fetches fresh provider counts because another client or
 // process may have changed them since the previous call.
+//
+// A waiter's context only cancels that waiter. If a shared traversal fails
+// while the waiter's context is still live, the waiter retries once as a new
+// initiator; a cancellation or timeout reported by another caller's context
+// never becomes the waiter's error.
 func (p *Provider) listFolders(ctx context.Context) ([]domain.Folder, error) {
-	p.folderMu.Lock()
-	if load := p.folderLoad; load != nil {
-		p.folderMu.Unlock()
-		select {
-		case <-load.done:
-			if load.err != nil {
-				return nil, load.err
-			}
-			return cloneFolders(load.folders), nil
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
+	if ctx == nil {
+		ctx = context.Background()
 	}
-	load := &folderLoad{done: make(chan struct{})}
-	p.folderLoad = load
-	p.folderMu.Unlock()
-
-	folders, err := p.fetchFolders(ctx)
-
-	p.folderMu.Lock()
-	load.folders = folders
-	load.err = err
-	p.folderLoad = nil
-	close(load.done)
-	p.folderMu.Unlock()
-	if err != nil {
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	return folders, nil
+	sharedRetries := 0
+	for {
+		p.folderMu.Lock()
+		if load := p.folderLoad; load != nil {
+			p.folderMu.Unlock()
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-load.done:
+			}
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			if load.err == nil {
+				return cloneFolders(load.folders), nil
+			}
+			if sharedRetries >= maxSharedFolderRetries {
+				if sharedFolderCancelError(load.err) {
+					// Another caller's cancellation must not poison this call.
+					// Run one independent, unshared traversal instead.
+					return p.fetchFolders(ctx)
+				}
+				return nil, load.err
+			}
+			sharedRetries++
+			continue
+		}
+		load := &folderLoad{done: make(chan struct{})}
+		p.folderLoad = load
+		p.folderMu.Unlock()
+
+		folders, err := p.fetchFolders(ctx)
+
+		p.folderMu.Lock()
+		load.folders = folders
+		load.err = err
+		if p.folderLoad == load {
+			p.folderLoad = nil
+		}
+		close(load.done)
+		p.folderMu.Unlock()
+		if err != nil {
+			return nil, err
+		}
+		return folders, nil
+	}
 }
 
 func (p *Provider) fetchFolders(ctx context.Context) ([]domain.Folder, error) {

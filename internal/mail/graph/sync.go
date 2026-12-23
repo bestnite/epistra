@@ -75,9 +75,6 @@ func (p *Provider) SyncPage(ctx context.Context, req domain.SyncPageRequest) (do
 	} else {
 		res, err = p.syncIncremental(ctx, req)
 	}
-	if err == nil && len(res.Events) > 0 {
-		p.invalidateFolderCache()
-	}
 	return res, err
 }
 
