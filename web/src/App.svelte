@@ -17,6 +17,7 @@
   import ComposePage from '$lib/pages/ComposePage.svelte';
   import SettingsPage from '$lib/pages/SettingsPage.svelte';
   import StatusDock from '$lib/components/StatusDock.svelte';
+  import GlobalContextMenu from '$lib/components/GlobalContextMenu.svelte';
 
   let bootstrapped = $state(false);
   let openLoop = $state(false);
@@ -147,5 +148,6 @@
   {/if}
 
   <FreshAuthDialog />
+  <GlobalContextMenu />
   <ToastHost />
 </Tooltip.Provider>
