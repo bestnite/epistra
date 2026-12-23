@@ -13,6 +13,7 @@ import type {
   Destination,
   DestinationInput,
   Draft,
+  DraftCreateResult,
   DraftMoveResult,
   Folder,
   ImportPreview,
@@ -337,9 +338,9 @@ export const api = {
   drafts: {
     list: (mailboxId?: string) => GET<{ drafts: Draft[] }>('/api/drafts', { mailboxId }),
     count: (mailboxId?: string) => GET<{ count: number }>('/api/drafts/count', { mailboxId }),
-    create: (input: DraftCreateInput) => changed(POST<Draft & { uploads?: Upload[]; signature?: { html: string; text: string } }>('/api/drafts', input), { kind: 'drafts', draftDelta: 1 }),
+    create: (input: DraftCreateInput) => changed(POST<DraftCreateResult>('/api/drafts', input), { kind: 'drafts', draftDelta: 1 }),
     createFromMessage: (messageId: string, action: 'reply' | 'reply_all' | 'forward' | 'new', mailboxId?: string, mode?: string) =>
-      changed(POST<Draft>(`/api/messages/${enc(messageId)}/drafts`, { action, mailboxId, mode }), { kind: 'drafts', draftDelta: 1 }),
+      changed(POST<DraftCreateResult>(`/api/messages/${enc(messageId)}/drafts`, { action, mailboxId, mode }), { kind: 'drafts', draftDelta: 1 }),
     get: (id: string) => GET<{ draft: Draft; uploads: Upload[] }>(`/api/drafts/${enc(id)}`),
     update: (id: string, input: DraftUpdateInput) => PUT<Draft>(`/api/drafts/${enc(id)}`, input),
     duplicate: (id: string, expectedVersion?: number) => changed(POST<{ draft: Draft }>(`/api/drafts/${enc(id)}/duplicate`, { expectedVersion }), { kind: 'drafts', draftDelta: 1 }),

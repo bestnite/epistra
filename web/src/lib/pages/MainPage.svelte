@@ -21,6 +21,7 @@
   import { app } from '$lib/state.svelte';
   import { router } from '$lib/router.svelte';
   import { announceSyncStarted } from '$lib/sync-bus';
+  import { putComposePreload } from '$lib/compose-preload';
   import { statusStore } from '$lib/status.svelte';
   import { resources, type ResourceEvent } from '$lib/resources.svelte';
   import type { InboxContext, InboxSnapshot } from '$lib/inbox-cache';
@@ -1006,8 +1007,9 @@
 
   async function startDraftAction(msg: MessageRow, action: 'reply' | 'reply_all' | 'forward') {
     try {
-      const draft = await api.drafts.createFromMessage(msg.id, action, msg.mailboxId);
-      router.navigate(`/compose?id=${encodeURIComponent(draft.id)}`);
+      const created = await api.drafts.createFromMessage(msg.id, action, msg.mailboxId);
+      putComposePreload(created);
+      router.navigate(`/compose?id=${encodeURIComponent(created.id)}`);
     } catch (err) {
       app.toast({ title: t('actions.draftFailed', { reason: localizeError(err) }), variant: 'destructive' });
     }

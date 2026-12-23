@@ -27,6 +27,7 @@
   import { cn, copyText, downloadBlob, extractDomain, safeOpenExternal, isHttpUrl, formatBytes, formatDate, formatMessageDate, formatSenderLine } from '$lib/utils';
   import { clock } from '$lib/clock.svelte';
   import { summaryStore } from '$lib/summary.svelte';
+  import { putComposePreload } from '$lib/compose-preload';
   import SummaryCard from '$lib/components/SummaryCard.svelte';
   import Button from '$lib/components/ui/Button.svelte';
   import IconButton from '$lib/components/ui/IconButton.svelte';
@@ -922,8 +923,9 @@
     if (!detail || draftBusy) return;
     draftBusy = action;
     try {
-      const draft = await api.drafts.createFromMessage(detail.message.id, action, detail.message.mailboxId);
-      router.navigate(`/compose?id=${encodeURIComponent(draft.id)}`);
+      const created = await api.drafts.createFromMessage(detail.message.id, action, detail.message.mailboxId);
+      putComposePreload(created);
+      router.navigate(`/compose?id=${encodeURIComponent(created.id)}`);
     } catch (err) {
       app.toast({ title: localizeError(err), variant: 'destructive' });
     } finally {
@@ -2163,13 +2165,25 @@ hr{border:0;border-top:1px solid ${border};margin:1em 0;}
       <span class="head-spacer"></span>
       <div class="reader-actions">
         <IconButton label={t('reader.reply')} size="sm" disabled={Boolean(draftBusy)} onclick={() => startDraft('reply')}>
-          <Reply class="size-4" aria-hidden="true" />
+          {#if draftBusy === 'reply'}
+            <LoaderCircle class="size-4 animate-spin" aria-hidden="true" />
+          {:else}
+            <Reply class="size-4" aria-hidden="true" />
+          {/if}
         </IconButton>
         <IconButton label={t('reader.replyAll')} size="sm" className="reader-action-secondary" disabled={Boolean(draftBusy)} onclick={() => startDraft('reply_all')}>
-          <ReplyAll class="size-4" aria-hidden="true" />
+          {#if draftBusy === 'reply_all'}
+            <LoaderCircle class="size-4 animate-spin" aria-hidden="true" />
+          {:else}
+            <ReplyAll class="size-4" aria-hidden="true" />
+          {/if}
         </IconButton>
         <IconButton label={t('reader.forward')} size="sm" className="reader-action-secondary" disabled={Boolean(draftBusy)} onclick={() => startDraft('forward')}>
-          <Forward class="size-4" aria-hidden="true" />
+          {#if draftBusy === 'forward'}
+            <LoaderCircle class="size-4 animate-spin" aria-hidden="true" />
+          {:else}
+            <Forward class="size-4" aria-hidden="true" />
+          {/if}
         </IconButton>
         <DropdownMenu items={moreItems} triggerLabel={t('reader.moreActions')} triggerTitle={t('reader.moreActions')} triggerClass="icon-btn icon-btn-sm">
           {#snippet trigger()}<MoreHorizontal class="size-4" aria-hidden="true" />{/snippet}

@@ -488,6 +488,38 @@ func (s *Service) ContentCacheStats(ctx context.Context) (ContentCacheStats, err
 	return s.contentFiles.stats(ctx)
 }
 
+// CachedRaw returns cached raw MIME bytes for messageID without contacting the
+// provider. partial is true when the cached bytes contain only display content
+// without ordinary attachment payloads. ok is false on a cache miss.
+func (s *Service) CachedRaw(ctx context.Context, messageID string) (raw []byte, partial bool, ok bool, err error) {
+	if s == nil {
+		return nil, false, false, nil
+	}
+	messageID = strings.TrimSpace(messageID)
+	if messageID == "" {
+		return nil, false, false, nil
+	}
+	mailboxID, providerID, perr := domain.ParseMessageID(messageID)
+	if perr != nil {
+		return nil, false, false, nil
+	}
+	key := messageID + "\x00" + providerID
+	if content, hit := s.contentCache.get(key, s.now()); hit && len(content.raw) > 0 {
+		return append([]byte(nil), content.raw...), content.partial, true, nil
+	}
+	if s.contentFiles == nil {
+		return nil, false, false, nil
+	}
+	persisted, perr := s.contentFiles.load(ctx, contentFileKey(mailboxID, messageID, providerID), s.maxRawBytes)
+	if perr != nil {
+		return nil, false, false, perr
+	}
+	if persisted == nil || len(persisted.raw) == 0 {
+		return nil, false, false, nil
+	}
+	return append([]byte(nil), persisted.raw...), persisted.partial, true, nil
+}
+
 // ClearContentCache removes durable reader body cache entries for one mailbox
 // (or all mailboxes when mailboxID is empty). Metadata, drafts, uploads and
 // the arrival ledger are untouched.

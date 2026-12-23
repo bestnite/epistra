@@ -9,6 +9,7 @@
   import { app } from '$lib/state.svelte';
   import { resources } from '$lib/resources.svelte';
   import { router, type RouteState } from '$lib/router.svelte';
+  import { takeComposePreload } from '$lib/compose-preload';
   import { cn, formatBytes, formatMailboxLabel, formatSenderLine, isEmail, safeNext, uuid } from '$lib/utils';
   import RichEditor from '$lib/components/RichEditor.svelte';
   import ComposeAI from '$lib/components/ComposeAI.svelte';
@@ -682,7 +683,10 @@
     loadError = '';
     const urlId = router.route.query.get('id') || '';
     const paramMailbox = router.route.query.get('mailboxId') || '';
-    const draftPromise = urlId ? api.drafts.get(urlId) : null;
+    const preload = urlId ? takeComposePreload(urlId) : undefined;
+    const draftPromise = urlId
+      ? (preload ? Promise.resolve(preload) : api.drafts.get(urlId))
+      : null;
     if (draftPromise) void draftPromise.catch(() => {});
     try {
       // Reuse cached metadata when available; otherwise load it in parallel
@@ -709,7 +713,13 @@
       initialized = true;
       if (urlId) {
         lastUrlDraftId = urlId;
-        if (draftPromise) await loadDraft(urlId, { preloaded: draftPromise });
+        if (draftPromise) {
+          await loadDraft(urlId, {
+            preloaded: draftPromise,
+            signature: preload?.signature,
+            isNew: Boolean(preload)
+          });
+        }
         return;
       }
       let chosen = '';
@@ -877,7 +887,11 @@
         signatureBaseline = st?.baseline ?? null;
       }
       const signaturePromise: Promise<{ html: string; text: string }> = opts.signature
-        ? Promise.resolve(opts.signature)
+        ? Promise.resolve(normalizeSignature({
+            html: opts.signature.html || '',
+            text: opts.signature.text || '',
+            inlineUploadIds: []
+          }))
         : fetchSignature(mailboxId);
       const historyPromise = opts.isNew
         ? Promise.resolve(null)

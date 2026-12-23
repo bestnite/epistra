@@ -42,6 +42,13 @@ type Providers interface {
 	ForMailbox(ctx context.Context, mb *domain.Mailbox) (domain.Provider, error)
 }
 
+// MessageContentCache returns raw MIME bytes already cached for display.
+// partial reports that the bytes contain only display content without
+// ordinary attachment payloads. ok is false on a cache miss.
+type MessageContentCache interface {
+	CachedRaw(ctx context.Context, messageID string) (raw []byte, partial bool, ok bool, err error)
+}
+
 // Draft modes, draft states, prefill actions and mailbox/scope names.
 const (
 	ModeRich  = "rich"
@@ -92,6 +99,7 @@ type Service struct {
 	providers Providers
 	files     *files.Store
 	now       func() time.Time
+	content   MessageContentCache
 }
 
 // NewService wires compose to its collaborators. settings and providers may be
@@ -112,6 +120,14 @@ func (s *Service) currentTime() time.Time {
 		return s.now().UTC()
 	}
 	return time.Now().UTC()
+}
+
+// SetContentCache wires the reader body cache used to answer reply prefills
+// without contacting the provider again. Call before serving requests.
+func (s *Service) SetContentCache(cache MessageContentCache) {
+	if s != nil {
+		s.content = cache
+	}
 }
 
 // settingInt resolves an integer preference with a fallback for nil Settings

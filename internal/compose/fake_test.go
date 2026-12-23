@@ -555,13 +555,16 @@ type sendCall struct {
 }
 
 type fakeProvider struct {
-	mu     sync.Mutex
-	raw    map[string][]byte
-	sent   []sendCall
-	sendFn func(ctx context.Context, msg domain.OutgoingMessage) (domain.SendResult, error)
-	caps   domain.CapabilitySet
-	closed int
-	label  string
+	mu             sync.Mutex
+	raw            map[string][]byte
+	body           map[string]domain.BodyContent
+	sent           []sendCall
+	sendFn         func(ctx context.Context, msg domain.OutgoingMessage) (domain.SendResult, error)
+	caps           domain.CapabilitySet
+	closed         int
+	label          string
+	fetchRawCalls  int
+	fetchBodyCalls int
 }
 
 func (p *fakeProvider) Kind() string { return "fake" }
@@ -587,12 +590,30 @@ func (p *fakeProvider) Search(ctx context.Context, q domain.SearchQuery) (domain
 func (p *fakeProvider) FetchRaw(ctx context.Context, providerID string) ([]byte, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.fetchRawCalls++
 	data, ok := p.raw[providerID]
 	if !ok {
 		return nil, domain.ErrNotFound
 	}
 	return append([]byte(nil), data...), nil
 }
+
+func (p *fakeProvider) FetchBody(ctx context.Context, providerID string) (domain.BodyContent, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.fetchBodyCalls++
+	if bc, ok := p.body[providerID]; ok {
+		bc.Raw = append([]byte(nil), bc.Raw...)
+		bc.Attachments = append([]domain.AttachmentInfo(nil), bc.Attachments...)
+		return bc, nil
+	}
+	data, ok := p.raw[providerID]
+	if !ok {
+		return domain.BodyContent{}, domain.ErrNotFound
+	}
+	return domain.BodyContent{Raw: append([]byte(nil), data...), Complete: true}, nil
+}
+
 func (p *fakeProvider) FetchAttachment(ctx context.Context, providerID, partID string) ([]byte, string, error) {
 	return nil, "", domain.ErrNotFound
 }
