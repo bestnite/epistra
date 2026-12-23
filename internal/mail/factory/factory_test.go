@@ -197,6 +197,31 @@ func (e *factoryEnv) readOAuthSecret(t *testing.T, mailboxID string) domain.OAut
 	return secret
 }
 
+type countingMailboxStore struct {
+	domain.Store
+	mailboxReads    atomic.Int32
+	credentialReads atomic.Int32
+}
+
+func (s *countingMailboxStore) Mailboxes() domain.MailboxRepo {
+	return &countingMailboxRepo{MailboxRepo: s.Store.Mailboxes(), store: s}
+}
+
+type countingMailboxRepo struct {
+	domain.MailboxRepo
+	store *countingMailboxStore
+}
+
+func (r *countingMailboxRepo) GetMailbox(ctx context.Context, id string) (*domain.Mailbox, error) {
+	r.store.mailboxReads.Add(1)
+	return r.MailboxRepo.GetMailbox(ctx, id)
+}
+
+func (r *countingMailboxRepo) GetCredential(ctx context.Context, mailboxID string) (*domain.MailboxCredential, error) {
+	r.store.credentialReads.Add(1)
+	return r.MailboxRepo.GetCredential(ctx, mailboxID)
+}
+
 type fakeFactoryServer struct {
 	server *httptest.Server
 	mu     sync.Mutex
@@ -810,6 +835,517 @@ func TestFactoryEmptyTokenOrMissingRefreshNeedsReauth(t *testing.T) {
 	}
 	if len(fake.requests()) != 0 {
 		t.Fatal("missing refresh token contacted token endpoint")
+	}
+}
+
+func TestFactoryCachesFreshAccessTokenWithoutStoreReads(t *testing.T) {
+	env := newFactoryEnv(t)
+	fake := newFakeFactoryServer(t)
+	var tokenCalls, profileCalls atomic.Int32
+	fake.setHandle(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/token/gmail":
+			tokenCalls.Add(1)
+			http.Error(w, "unexpected refresh", http.StatusInternalServerError)
+		case "/gmail/v1/users/me/profile":
+			profileCalls.Add(1)
+			if got := r.Header.Get("Authorization"); got != "Bearer cached-access" {
+				t.Errorf("profile Authorization = %q", got)
+			}
+			_, _ = w.Write([]byte(`{"emailAddress":"owner@example.com","historyId":"5"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	mb := env.createOAuthMailbox(t, domain.ProviderGmail, "owner@example.com", domain.OAuthSecret{
+		AccessToken: "cached-access", RefreshToken: "cached-refresh", ExpiresAt: env.now.Add(2 * time.Hour),
+	})
+	stores := &countingMailboxStore{Store: env.st}
+	f := New(Deps{
+		Store: stores, Cipher: env.cipher, Bootstrap: env.bs, HTTPClient: fake.server.Client(),
+		GmailBaseURL: fake.server.URL + "/gmail/v1", GmailTokenURL: fake.server.URL + "/token/gmail",
+		Now: func() time.Time { return env.now },
+	})
+	ctx := context.Background()
+	first, err := f.ForMailbox(ctx, mb)
+	if err != nil {
+		t.Fatalf("first ForMailbox: %v", err)
+	}
+	defer func() { _ = first.Close() }()
+	second, err := f.ForMailbox(ctx, mb)
+	if err != nil {
+		t.Fatalf("second ForMailbox: %v", err)
+	}
+	defer func() { _ = second.Close() }()
+	if got := stores.mailboxReads.Load(); got != 1 {
+		t.Fatalf("mailbox reads after cached construction = %d, want 1", got)
+	}
+	if got := stores.credentialReads.Load(); got != 1 {
+		t.Fatalf("credential reads after cached construction = %d, want 1", got)
+	}
+	for i, prov := range []domain.Provider{first, second} {
+		if _, err := prov.CaptureBoundary(ctx, "INBOX"); err != nil {
+			t.Fatalf("CaptureBoundary %d: %v", i, err)
+		}
+	}
+	if got := stores.mailboxReads.Load(); got != 1 {
+		t.Fatalf("mailbox reads after cached API calls = %d, want 1", got)
+	}
+	if got := stores.credentialReads.Load(); got != 1 {
+		t.Fatalf("credential reads after cached API calls = %d, want 1", got)
+	}
+	if got := tokenCalls.Load(); got != 0 {
+		t.Fatalf("token calls = %d, want 0", got)
+	}
+	if got := profileCalls.Load(); got != 2 {
+		t.Fatalf("profile requests = %d, want 2", got)
+	}
+}
+
+func TestFactoryCachedTokenRefreshesAtExpirySkewBoundary(t *testing.T) {
+	env := newFactoryEnv(t)
+	fake := newFakeFactoryServer(t)
+	var tokenCalls atomic.Int32
+	var expectedAuth atomic.Value
+	expectedAuth.Store("Bearer cached-access")
+	fake.setHandle(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/token/gmail":
+			tokenCalls.Add(1)
+			_ = r.ParseForm()
+			if got := r.Form.Get("refresh_token"); got != "refresh-1" {
+				t.Errorf("refresh_token = %q", got)
+			}
+			_, _ = w.Write([]byte(`{"access_token":"refreshed-access","refresh_token":"refresh-2","expires_in":3600,"token_type":"Bearer"}`))
+		case "/gmail/v1/users/me/profile":
+			if got := r.Header.Get("Authorization"); got != expectedAuth.Load().(string) {
+				t.Errorf("profile Authorization = %q", got)
+			}
+			_, _ = w.Write([]byte(`{"emailAddress":"owner@example.com","historyId":"6"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	mb := env.createOAuthMailbox(t, domain.ProviderGmail, "owner@example.com", domain.OAuthSecret{
+		AccessToken: "cached-access", RefreshToken: "refresh-1", ExpiresAt: env.now.Add(time.Hour),
+	})
+	stores := &countingMailboxStore{Store: env.st}
+	f := New(Deps{
+		Store: stores, Cipher: env.cipher, Bootstrap: env.bs, HTTPClient: fake.server.Client(),
+		GmailBaseURL: fake.server.URL + "/gmail/v1", GmailTokenURL: fake.server.URL + "/token/gmail",
+		Now: func() time.Time { return env.now }, TokenRefreshSkew: 2 * time.Minute,
+	})
+	ctx := context.Background()
+	initial := env.now
+	prov, err := f.ForMailbox(ctx, mb)
+	if err != nil {
+		t.Fatalf("initial ForMailbox: %v", err)
+	}
+	if _, err := prov.CaptureBoundary(ctx, "INBOX"); err != nil {
+		t.Fatalf("initial CaptureBoundary: %v", err)
+	}
+	_ = prov.Close()
+	if got := stores.credentialReads.Load(); got != 1 {
+		t.Fatalf("credential reads after warm = %d, want 1", got)
+	}
+	// One second before the skew boundary the cached token is still reused.
+	env.now = initial.Add(time.Hour - 2*time.Minute - time.Second)
+	prov, err = f.ForMailbox(ctx, mb)
+	if err != nil {
+		t.Fatalf("before-skew ForMailbox: %v", err)
+	}
+	if _, err := prov.CaptureBoundary(ctx, "INBOX"); err != nil {
+		t.Fatalf("before-skew CaptureBoundary: %v", err)
+	}
+	_ = prov.Close()
+	if got := stores.credentialReads.Load(); got != 1 {
+		t.Fatalf("credential reads before skew = %d, want 1", got)
+	}
+	if got := tokenCalls.Load(); got != 0 {
+		t.Fatalf("token calls before skew = %d, want 0", got)
+	}
+	// At the boundary the token is no longer fresh and must refresh.
+	env.now = initial.Add(time.Hour - 2*time.Minute)
+	expectedAuth.Store("Bearer refreshed-access")
+	prov, err = f.ForMailbox(ctx, mb)
+	if err != nil {
+		t.Fatalf("boundary ForMailbox: %v", err)
+	}
+	defer func() { _ = prov.Close() }()
+	if _, err := prov.CaptureBoundary(ctx, "INBOX"); err != nil {
+		t.Fatalf("boundary CaptureBoundary: %v", err)
+	}
+	if got := stores.credentialReads.Load(); got != 2 {
+		t.Fatalf("credential reads at boundary = %d, want 2", got)
+	}
+	if got := tokenCalls.Load(); got != 1 {
+		t.Fatalf("token calls at boundary = %d, want 1", got)
+	}
+	secret := env.readOAuthSecret(t, mb.ID)
+	if secret.AccessToken != "refreshed-access" || secret.RefreshToken != "refresh-2" ||
+		!secret.ExpiresAt.Equal(env.now.Add(time.Hour)) {
+		t.Fatalf("persisted boundary secret = %+v", secret)
+	}
+}
+
+func TestFactoryConcurrentRefreshSingleFlightAndCache(t *testing.T) {
+	env := newFactoryEnv(t)
+	fake := newFakeFactoryServer(t)
+	var tokenCalls atomic.Int32
+	tokenStarted := make(chan struct{}, 1)
+	release := make(chan struct{})
+	fake.setHandle(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/token/gmail":
+			if tokenCalls.Add(1) == 1 {
+				tokenStarted <- struct{}{}
+				<-release
+			}
+			_, _ = w.Write([]byte(`{"access_token":"concurrent-cached","refresh_token":"concurrent-refresh","expires_in":3600,"token_type":"Bearer"}`))
+		case "/gmail/v1/users/me/profile":
+			if got := r.Header.Get("Authorization"); got != "Bearer concurrent-cached" {
+				t.Errorf("profile Authorization = %q", got)
+			}
+			_, _ = w.Write([]byte(`{"emailAddress":"owner@example.com","historyId":"7"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	mb := env.createOAuthMailbox(t, domain.ProviderGmail, "owner@example.com", domain.OAuthSecret{
+		AccessToken: "expired", RefreshToken: "single-flight-refresh",
+		ExpiresAt: env.now.Add(-time.Minute),
+	})
+	stores := &countingMailboxStore{Store: env.st}
+	f := New(Deps{
+		Store: stores, Cipher: env.cipher, Bootstrap: env.bs, HTTPClient: fake.server.Client(),
+		GmailBaseURL: fake.server.URL + "/gmail/v1", GmailTokenURL: fake.server.URL + "/token/gmail",
+		Now: func() time.Time { return env.now },
+	})
+	const workers = 8
+	var wg sync.WaitGroup
+	var okCount atomic.Int32
+	var firstErr atomic.Value
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			prov, err := f.ForMailbox(context.Background(), mb)
+			if err != nil {
+				firstErr.CompareAndSwap(nil, err)
+				return
+			}
+			if prov != nil {
+				okCount.Add(1)
+				_ = prov.Close()
+			}
+		}()
+	}
+	<-tokenStarted
+	time.Sleep(30 * time.Millisecond)
+	if got := tokenCalls.Load(); got != 1 {
+		t.Fatalf("token calls while refresh blocked = %d, want 1", got)
+	}
+	close(release)
+	wg.Wait()
+	if v := firstErr.Load(); v != nil {
+		t.Fatalf("concurrent ForMailbox error: %v", v)
+	}
+	if got := okCount.Load(); got != workers {
+		t.Fatalf("successful ForMailbox calls = %d, want %d", got, workers)
+	}
+	if got := tokenCalls.Load(); got != 1 {
+		t.Fatalf("token calls = %d, want 1", got)
+	}
+	if got := stores.mailboxReads.Load(); got != 1 {
+		t.Fatalf("mailbox reads = %d, want 1", got)
+	}
+	if got := stores.credentialReads.Load(); got != 1 {
+		t.Fatalf("credential reads = %d, want 1", got)
+	}
+	prov, err := f.ForMailbox(context.Background(), mb)
+	if err != nil {
+		t.Fatalf("cached ForMailbox: %v", err)
+	}
+	defer func() { _ = prov.Close() }()
+	if _, err := prov.CaptureBoundary(context.Background(), "INBOX"); err != nil {
+		t.Fatalf("cached CaptureBoundary: %v", err)
+	}
+	if got := stores.mailboxReads.Load(); got != 1 {
+		t.Fatalf("mailbox reads after cached use = %d, want 1", got)
+	}
+	if got := stores.credentialReads.Load(); got != 1 {
+		t.Fatalf("credential reads after cached use = %d, want 1", got)
+	}
+	if got := tokenCalls.Load(); got != 1 {
+		t.Fatalf("token calls after cached use = %d, want 1", got)
+	}
+}
+
+func TestFactoryInvalidateTokenEvictsCachedAccessToken(t *testing.T) {
+	env := newFactoryEnv(t)
+	fake := newFakeFactoryServer(t)
+	var tokenCalls atomic.Int32
+	var expectedAuth atomic.Value
+	expectedAuth.Store("Bearer cached-access")
+	fake.setHandle(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/token/gmail":
+			n := tokenCalls.Add(1)
+			_, _ = fmt.Fprintf(w, `{"access_token":"forced-%d","refresh_token":"refresh-x","expires_in":3600,"token_type":"Bearer"}`, n)
+		case "/gmail/v1/users/me/profile":
+			if got := r.Header.Get("Authorization"); got != expectedAuth.Load().(string) {
+				t.Errorf("profile Authorization = %q", got)
+			}
+			_, _ = w.Write([]byte(`{"emailAddress":"owner@example.com","historyId":"8"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	mb := env.createOAuthMailbox(t, domain.ProviderGmail, "owner@example.com", domain.OAuthSecret{
+		AccessToken: "cached-access", RefreshToken: "refresh-x", ExpiresAt: env.now.Add(2 * time.Hour),
+	})
+	stores := &countingMailboxStore{Store: env.st}
+	f := New(Deps{
+		Store: stores, Cipher: env.cipher, Bootstrap: env.bs, HTTPClient: fake.server.Client(),
+		GmailBaseURL: fake.server.URL + "/gmail/v1", GmailTokenURL: fake.server.URL + "/token/gmail",
+		Now: func() time.Time { return env.now },
+	})
+	ctx := context.Background()
+	prov, err := f.ForMailbox(ctx, mb)
+	if err != nil {
+		t.Fatalf("ForMailbox: %v", err)
+	}
+	defer func() { _ = prov.Close() }()
+	if _, err := prov.CaptureBoundary(ctx, "INBOX"); err != nil {
+		t.Fatalf("cached CaptureBoundary: %v", err)
+	}
+	if got := stores.credentialReads.Load(); got != 1 {
+		t.Fatalf("credential reads before invalidation = %d, want 1", got)
+	}
+	f.InvalidateToken(mb.ID)
+	expectedAuth.Store("Bearer forced-1")
+	if _, err := prov.CaptureBoundary(ctx, "INBOX"); err != nil {
+		t.Fatalf("CaptureBoundary after invalidation: %v", err)
+	}
+	if got := stores.credentialReads.Load(); got != 2 {
+		t.Fatalf("credential reads after invalidation = %d, want 2", got)
+	}
+	if got := tokenCalls.Load(); got != 1 {
+		t.Fatalf("token calls after invalidation = %d, want 1", got)
+	}
+	if _, err := prov.CaptureBoundary(ctx, "INBOX"); err != nil {
+		t.Fatalf("second CaptureBoundary after invalidation: %v", err)
+	}
+	if got := stores.credentialReads.Load(); got != 2 {
+		t.Fatalf("credential reads after forced token cached = %d, want 2", got)
+	}
+	if got := tokenCalls.Load(); got != 1 {
+		t.Fatalf("token calls after cached forced token = %d, want 1", got)
+	}
+	if secret := env.readOAuthSecret(t, mb.ID); secret.AccessToken != "forced-1" {
+		t.Fatalf("persisted token after invalidation = %+v", secret)
+	}
+}
+
+func TestFactoryRefreshFailureDoesNotServeCachedToken(t *testing.T) {
+	env := newFactoryEnv(t)
+	fake := newFakeFactoryServer(t)
+	var tokenCalls, profileCalls atomic.Int32
+	fake.setHandle(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/token/gmail":
+			tokenCalls.Add(1)
+			w.WriteHeader(http.StatusServiceUnavailable)
+		case "/gmail/v1/users/me/profile":
+			profileCalls.Add(1)
+			t.Error("profile request used the stale access token")
+			_, _ = w.Write([]byte(`{"emailAddress":"owner@example.com","historyId":"9"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	mb := env.createOAuthMailbox(t, domain.ProviderGmail, "owner@example.com", domain.OAuthSecret{
+		AccessToken: "cached-access", RefreshToken: "refresh-1", ExpiresAt: env.now.Add(2 * time.Hour),
+	})
+	f := New(Deps{
+		Store: env.st, Cipher: env.cipher, Bootstrap: env.bs, HTTPClient: fake.server.Client(),
+		GmailBaseURL: fake.server.URL + "/gmail/v1", GmailTokenURL: fake.server.URL + "/token/gmail",
+		Now: func() time.Time { return env.now },
+	})
+	ctx := context.Background()
+	prov, err := f.ForMailbox(ctx, mb)
+	if err != nil {
+		t.Fatalf("ForMailbox: %v", err)
+	}
+	defer func() { _ = prov.Close() }()
+	f.InvalidateToken(mb.ID)
+	for attempt := 1; attempt <= 2; attempt++ {
+		if _, err := prov.CaptureBoundary(ctx, "INBOX"); !errors.Is(err, domain.ErrUnavailable) {
+			t.Fatalf("failed refresh attempt %d error = %v, want ErrUnavailable", attempt, err)
+		}
+	}
+	if got := tokenCalls.Load(); got != 2 {
+		t.Fatalf("token calls = %d, want 2 refresh attempts without stale reuse", got)
+	}
+	if got := profileCalls.Load(); got != 0 {
+		t.Fatalf("profile requests = %d, want 0", got)
+	}
+	if _, err := f.ForMailbox(ctx, mb); !errors.Is(err, domain.ErrUnavailable) {
+		t.Fatalf("ForMailbox after failed refresh error = %v, want ErrUnavailable", err)
+	}
+	if got := profileCalls.Load(); got != 0 {
+		t.Fatalf("profile requests after failed refresh = %d, want 0", got)
+	}
+	secret := env.readOAuthSecret(t, mb.ID)
+	if secret.AccessToken != "cached-access" || secret.RefreshToken != "refresh-1" {
+		t.Fatalf("failed refresh modified persisted secret = %+v", secret)
+	}
+}
+
+func TestFactoryCacheInvalidatedOnReauthorizationAndClientConfigChange(t *testing.T) {
+	env := newFactoryEnv(t)
+	fake := newFakeFactoryServer(t)
+	var tokenCalls atomic.Int32
+	var expectedAuth, tokenClientID, tokenClientSecret atomic.Value
+	expectedAuth.Store("Bearer old-access")
+	fake.setHandle(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/token/gmail":
+			tokenCalls.Add(1)
+			_ = r.ParseForm()
+			tokenClientID.Store(r.Form.Get("client_id"))
+			tokenClientSecret.Store(r.Form.Get("client_secret"))
+			if got := r.Form.Get("refresh_token"); got != "reauth-refresh" {
+				t.Errorf("refresh_token = %q, want reauth-refresh", got)
+			}
+			_, _ = w.Write([]byte(`{"access_token":"config-access","refresh_token":"reauth-refresh","expires_in":3600,"token_type":"Bearer"}`))
+		case "/gmail/v1/users/me/profile":
+			if got := r.Header.Get("Authorization"); got != expectedAuth.Load().(string) {
+				t.Errorf("profile Authorization = %q", got)
+			}
+			_, _ = w.Write([]byte(`{"emailAddress":"owner@example.com","historyId":"10"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	mb := env.createOAuthMailbox(t, domain.ProviderGmail, "owner@example.com", domain.OAuthSecret{
+		AccessToken: "old-access", RefreshToken: "old-refresh", ExpiresAt: env.now.Add(2 * time.Hour),
+	})
+	stores := &countingMailboxStore{Store: env.st}
+	f := New(Deps{
+		Store: stores, Cipher: env.cipher, Bootstrap: env.bs, HTTPClient: fake.server.Client(),
+		GmailBaseURL: fake.server.URL + "/gmail/v1", GmailTokenURL: fake.server.URL + "/token/gmail",
+		Now: func() time.Time { return env.now },
+	})
+	ctx := context.Background()
+	oldProv, err := f.ForMailbox(ctx, mb)
+	if err != nil {
+		t.Fatalf("initial ForMailbox: %v", err)
+	}
+	defer func() { _ = oldProv.Close() }()
+	if _, err := oldProv.CaptureBoundary(ctx, "INBOX"); err != nil {
+		t.Fatalf("initial CaptureBoundary: %v", err)
+	}
+	if got := stores.credentialReads.Load(); got != 1 {
+		t.Fatalf("credential reads after warm = %d, want 1", got)
+	}
+
+	// Reauthorization updates both the mailbox metadata and its credential.
+	stored, err := env.st.Mailboxes().GetMailbox(ctx, mb.ID)
+	if err != nil {
+		t.Fatalf("GetMailbox: %v", err)
+	}
+	stored.UpdatedAt = env.now.Add(time.Minute)
+	if err := env.st.Mailboxes().UpdateMailbox(ctx, stored); err != nil {
+		t.Fatalf("UpdateMailbox: %v", err)
+	}
+	raw, err := json.Marshal(domain.OAuthSecret{
+		AccessToken: "reauth-access", RefreshToken: "reauth-refresh",
+		ExpiresAt: env.now.Add(2 * time.Hour), Email: "owner@example.com", AccountID: stored.ProviderAccountID,
+	})
+	if err != nil {
+		t.Fatalf("marshal reauth secret: %v", err)
+	}
+	sealed, err := env.cipher.Seal(raw, "mailbox-credential:"+mb.ID)
+	if err != nil {
+		t.Fatalf("seal reauth secret: %v", err)
+	}
+	if err := env.st.Mailboxes().PutCredential(ctx, &domain.MailboxCredential{
+		MailboxID: mb.ID, Kind: "oauth", Ciphertext: sealed, UpdatedAt: stored.UpdatedAt,
+	}); err != nil {
+		t.Fatalf("PutCredential reauth: %v", err)
+	}
+	expectedAuth.Store("Bearer reauth-access")
+	reauthProv, err := f.ForMailbox(ctx, stored)
+	if err != nil {
+		t.Fatalf("reauth ForMailbox: %v", err)
+	}
+	defer func() { _ = reauthProv.Close() }()
+	if _, err := reauthProv.CaptureBoundary(ctx, "INBOX"); err != nil {
+		t.Fatalf("reauth CaptureBoundary: %v", err)
+	}
+	if got := stores.credentialReads.Load(); got != 2 {
+		t.Fatalf("credential reads after reauth = %d, want 2", got)
+	}
+	if got := tokenCalls.Load(); got != 0 {
+		t.Fatalf("token calls after reauth = %d, want 0", got)
+	}
+
+	// Switching the OAuth client configuration invalidates the cached token.
+	profile, err := env.bs.Load()
+	if err != nil {
+		t.Fatalf("Load profile: %v", err)
+	}
+	newClientSecret, err := env.cipher.Seal([]byte("new-gmail-secret"), "profile:oauth-client-secret:gmail")
+	if err != nil {
+		t.Fatalf("seal new client secret: %v", err)
+	}
+	profile.OAuth["gmail"] = bootstrap.OAuthClientConfig{
+		ClientID: "gmail-client-id-2", ClientSecretCipher: newClientSecret,
+	}
+	if err := env.bs.Save(profile); err != nil {
+		t.Fatalf("Save profile: %v", err)
+	}
+	cfgProv, err := f.ForMailbox(ctx, stored)
+	if err != nil {
+		t.Fatalf("config-change ForMailbox: %v", err)
+	}
+	defer func() { _ = cfgProv.Close() }()
+	if _, err := cfgProv.CaptureBoundary(ctx, "INBOX"); err != nil {
+		t.Fatalf("config-change CaptureBoundary: %v", err)
+	}
+	if got := stores.credentialReads.Load(); got != 3 {
+		t.Fatalf("credential reads after client config change = %d, want 3", got)
+	}
+	if got := tokenCalls.Load(); got != 0 {
+		t.Fatalf("token calls after client config change = %d, want 0", got)
+	}
+
+	f.InvalidateToken(mb.ID)
+	expectedAuth.Store("Bearer config-access")
+	if _, err := cfgProv.CaptureBoundary(ctx, "INBOX"); err != nil {
+		t.Fatalf("forced refresh CaptureBoundary: %v", err)
+	}
+	if got := tokenCalls.Load(); got != 1 {
+		t.Fatalf("token calls after forced refresh = %d, want 1", got)
+	}
+	if got := tokenClientID.Load(); got != "gmail-client-id-2" {
+		t.Fatalf("refresh client_id = %v", got)
+	}
+	if got := tokenClientSecret.Load(); got != "new-gmail-secret" {
+		t.Fatalf("refresh client_secret = %v", got)
+	}
+	if secret := env.readOAuthSecret(t, mb.ID); secret.AccessToken != "config-access" {
+		t.Fatalf("persisted token after config refresh = %+v", secret)
+	}
+
+	// Revocation invalidates the cache and never serves the old token again.
+	if err := env.st.Mailboxes().DeleteCredential(ctx, mb.ID); err != nil {
+		t.Fatalf("DeleteCredential: %v", err)
+	}
+	f.InvalidateToken(mb.ID)
+	if _, err := f.ForMailbox(ctx, stored); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("revoked mailbox error = %v, want ErrNotFound", err)
 	}
 }
 

@@ -6,6 +6,7 @@ package factory
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -69,7 +70,8 @@ type Factory struct {
 	locksMu      sync.Mutex
 	mailboxLocks map[string]*sync.Mutex
 
-	forceMu      sync.Mutex
+	tokenMu      sync.Mutex
+	tokenCache   map[string]accessTokenCacheEntry
 	forceRefresh map[string]bool
 
 	httpMu      sync.Mutex
@@ -79,11 +81,24 @@ type Factory struct {
 	gmailQuotas map[string]*gmail.QuotaLimiter
 }
 
+// accessTokenCacheEntry retains only a reusable access token and the metadata
+// needed to decide whether it still belongs to the current mailbox and OAuth
+// client configuration. Refresh tokens and mailbox credentials are never kept
+// in memory by the cache.
+type accessTokenCacheEntry struct {
+	provider          string
+	configFingerprint [sha256.Size]byte
+	accessToken       string
+	expiresAt         time.Time
+	mailboxUpdatedAt  time.Time
+}
+
 // New constructs a Factory with the given dependencies.
 func New(deps Deps) *Factory {
 	return &Factory{
 		deps:         deps,
 		mailboxLocks: make(map[string]*sync.Mutex),
+		tokenCache:   make(map[string]accessTokenCacheEntry),
 		forceRefresh: make(map[string]bool),
 		gmailQuotas:  make(map[string]*gmail.QuotaLimiter),
 	}
@@ -130,22 +145,89 @@ func (f *Factory) InvalidateToken(mailboxID string) {
 	if f == nil || mailboxID == "" {
 		return
 	}
-	f.forceMu.Lock()
+	f.requireFreshAccessToken(mailboxID)
+}
+
+func (f *Factory) requireFreshAccessToken(mailboxID string) {
+	f.tokenMu.Lock()
+	defer f.tokenMu.Unlock()
 	if f.forceRefresh == nil {
 		f.forceRefresh = make(map[string]bool)
 	}
 	f.forceRefresh[mailboxID] = true
-	f.forceMu.Unlock()
+	delete(f.tokenCache, mailboxID)
 }
 
 func (f *Factory) takeForceRefresh(mailboxID string) bool {
-	f.forceMu.Lock()
-	defer f.forceMu.Unlock()
+	f.tokenMu.Lock()
+	defer f.tokenMu.Unlock()
 	if f.forceRefresh[mailboxID] {
 		delete(f.forceRefresh, mailboxID)
 		return true
 	}
 	return false
+}
+
+func (f *Factory) cachedAccessToken(
+	mailboxID, provider string,
+	mailboxUpdatedAt time.Time,
+	configFingerprint [sha256.Size]byte,
+	now time.Time,
+) (string, bool) {
+	f.tokenMu.Lock()
+	defer f.tokenMu.Unlock()
+	if f.forceRefresh[mailboxID] {
+		delete(f.tokenCache, mailboxID)
+		return "", false
+	}
+	entry, ok := f.tokenCache[mailboxID]
+	if !ok {
+		return "", false
+	}
+	var zeroFingerprint [sha256.Size]byte
+	if entry.provider != provider || entry.accessToken == "" ||
+		(!mailboxUpdatedAt.IsZero() && !entry.mailboxUpdatedAt.Equal(mailboxUpdatedAt)) ||
+		(configFingerprint != zeroFingerprint && entry.configFingerprint != configFingerprint) {
+		delete(f.tokenCache, mailboxID)
+		return "", false
+	}
+	if !entry.expiresAt.IsZero() && !now.Add(f.skew()).Before(entry.expiresAt) {
+		delete(f.tokenCache, mailboxID)
+		return "", false
+	}
+	return entry.accessToken, true
+}
+
+func (f *Factory) rememberAccessToken(
+	mailboxID, provider, accessToken string,
+	expiresAt, mailboxUpdatedAt time.Time,
+	configFingerprint [sha256.Size]byte,
+) {
+	if f == nil || accessToken == "" {
+		return
+	}
+	f.tokenMu.Lock()
+	defer f.tokenMu.Unlock()
+	if f.forceRefresh[mailboxID] {
+		delete(f.tokenCache, mailboxID)
+		return
+	}
+	if f.tokenCache == nil {
+		f.tokenCache = make(map[string]accessTokenCacheEntry)
+	}
+	f.tokenCache[mailboxID] = accessTokenCacheEntry{
+		provider:          provider,
+		configFingerprint: configFingerprint,
+		accessToken:       accessToken,
+		expiresAt:         expiresAt,
+		mailboxUpdatedAt:  mailboxUpdatedAt,
+	}
+}
+
+func (f *Factory) forgetAccessToken(mailboxID string) {
+	f.tokenMu.Lock()
+	delete(f.tokenCache, mailboxID)
+	f.tokenMu.Unlock()
 }
 
 // ForMailbox decrypts the mailbox credential and returns its provider adapter.
@@ -211,14 +293,17 @@ func (f *Factory) oauthProvider(ctx context.Context, mb *domain.Mailbox) (domain
 	if provider != oauth.ProviderGmail && provider != oauth.ProviderGraph {
 		return nil, fmt.Errorf("%w: unsupported OAuth provider", domain.ErrUnsupported)
 	}
-	if _, _, err := f.clientConfig(provider); err != nil {
+	clientID, clientSecret, err := f.clientConfig(provider)
+	if err != nil {
 		return nil, err
 	}
-	if _, err := f.ensureFreshToken(ctx, mb.ID, provider); err != nil {
+	configFingerprint := oauthClientConfigFingerprint(clientID, clientSecret)
+	mailboxUpdatedAt := mb.UpdatedAt
+	if _, err := f.ensureFreshTokenState(ctx, mb.ID, provider, mailboxUpdatedAt, configFingerprint); err != nil {
 		return nil, err
 	}
 	tokenSource := func(tctx context.Context) (string, error) {
-		return f.ensureFreshToken(tctx, mb.ID, provider)
+		return f.ensureFreshTokenState(tctx, mb.ID, provider, mailboxUpdatedAt, configFingerprint)
 	}
 	client := f.apiHTTPClient(provider)
 	switch mb.Provider {
@@ -245,6 +330,10 @@ func (f *Factory) oauthProvider(ctx context.Context, mb *domain.Mailbox) (domain
 		return graph.New(cfg), nil
 	}
 	return nil, fmt.Errorf("%w: unsupported OAuth provider", domain.ErrUnsupported)
+}
+
+func oauthClientConfigFingerprint(clientID, clientSecret string) [sha256.Size]byte {
+	return sha256.Sum256([]byte(clientID + "\x00" + clientSecret))
 }
 
 // gmailQuota returns the one REST quota limiter shared by every Gmail provider
@@ -396,13 +485,28 @@ func (f *Factory) loadOAuthCredential(ctx context.Context, mailboxID, provider s
 // ensureFreshToken serializes token refresh per mailbox, persists rotated
 // tokens immediately and marks the mailbox needs_reauth on invalid_grant.
 func (f *Factory) ensureFreshToken(ctx context.Context, mailboxID, provider string) (string, error) {
+	return f.ensureFreshTokenState(ctx, mailboxID, provider, time.Time{}, [sha256.Size]byte{})
+}
+
+func (f *Factory) ensureFreshTokenState(
+	ctx context.Context,
+	mailboxID, provider string,
+	mailboxUpdatedAt time.Time,
+	configFingerprint [sha256.Size]byte,
+) (string, error) {
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	if token, ok := f.cachedAccessToken(mailboxID, provider, mailboxUpdatedAt, configFingerprint, f.now()); ok {
+		return token, nil
 	}
 	lock := f.mailboxLock(mailboxID)
 	lock.Lock()
 	defer lock.Unlock()
 
+	if token, ok := f.cachedAccessToken(mailboxID, provider, mailboxUpdatedAt, configFingerprint, f.now()); ok {
+		return token, nil
+	}
 	mb, secret, err := f.loadOAuthCredential(ctx, mailboxID, provider)
 	if err != nil {
 		return "", err
@@ -412,8 +516,18 @@ func (f *Factory) ensureFreshToken(ctx context.Context, mailboxID, provider stri
 	fresh := secret.AccessToken != "" && !force &&
 		(secret.ExpiresAt.IsZero() || now.Add(f.skew()).Before(secret.ExpiresAt))
 	if fresh {
+		f.rememberAccessToken(mailboxID, provider, secret.AccessToken, secret.ExpiresAt, mailboxUpdatedAt, configFingerprint)
 		return secret.AccessToken, nil
 	}
+	f.forgetAccessToken(mailboxID)
+	refreshOK := false
+	defer func() {
+		if !refreshOK {
+			// Never fall back to the previous access token after a failed
+			// refresh; keep the mailbox marked for a fresh refresh attempt.
+			f.requireFreshAccessToken(mailboxID)
+		}
+	}()
 	if strings.TrimSpace(secret.RefreshToken) == "" {
 		f.markNeedsReauth(ctx, mailboxID)
 		return "", oauth.ErrReauthorizationRequired
@@ -527,6 +641,8 @@ func (f *Factory) ensureFreshToken(ctx context.Context, mailboxID, provider stri
 	if putErr != nil {
 		return "", fmt.Errorf("%w: rotated credential could not be stored", domain.ErrUnavailable)
 	}
+	f.rememberAccessToken(mailboxID, provider, updated.AccessToken, updated.ExpiresAt, mailboxUpdatedAt, configFingerprint)
+	refreshOK = true
 	return updated.AccessToken, nil
 }
 
