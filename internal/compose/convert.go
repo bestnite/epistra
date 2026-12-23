@@ -69,13 +69,29 @@ func (s *Service) ConvertPreview(ctx context.Context, id, to string) (*Conversio
 		curMode = ModeRich
 	}
 	if to == ModePlain {
-		sanitized := sanitizeRichHTML(d.BodyHTML)
-		text := htmlToText(sanitized)
+		var (
+			text      string
+			lost      []LostFormatting
+			uploadIDs []string
+		)
+		if isFullHTMLDocument(d.BodyHTML) {
+			text = htmlToText(d.BodyHTML)
+			lost = countLostFormatting(d.BodyHTML)
+			uploadIDs = htmlUploadIDs(d.BodyHTML)
+		} else {
+			sanitized := sanitizeRichHTML(d.BodyHTML)
+			text = htmlToText(sanitized)
+			lost = countLostFormatting(sanitized)
+			uploadIDs = htmlUploadIDs(sanitized)
+		}
 		if strings.TrimSpace(text) == "" && strings.TrimSpace(d.BodyText) != "" {
 			text = d.BodyText
 		}
 		if d.BodyHTML != "" {
-			preview.LostFormatting = countLostFormatting(sanitized)
+			preview.LostFormatting = lost
+			if preview.LostFormatting == nil {
+				preview.LostFormatting = []LostFormatting{}
+			}
 		}
 		idSet := make(map[string]bool)
 		inlineIDs := make([]string, 0, len(d.InlineUploadIDs))
@@ -85,7 +101,7 @@ func (s *Service) ConvertPreview(ctx context.Context, id, to string) (*Conversio
 				inlineIDs = append(inlineIDs, uid)
 			}
 		}
-		for _, uid := range htmlUploadIDs(sanitized) {
+		for _, uid := range uploadIDs {
 			if !idSet[uid] {
 				idSet[uid] = true
 				inlineIDs = append(inlineIDs, uid)
@@ -124,9 +140,14 @@ func (s *Service) ConvertPreview(ctx context.Context, id, to string) (*Conversio
 	// Plain → rich (or rich → rich preview): text is literal, never parsed as HTML.
 	text := d.BodyText
 	if curMode == ModeRich && to == ModeRich {
-		sanitized := sanitizeRichHTML(d.BodyHTML)
-		preview.HTML = sanitized
-		preview.Text = htmlToText(sanitized)
+		if isFullHTMLDocument(d.BodyHTML) {
+			preview.HTML = d.BodyHTML
+			preview.Text = htmlToText(d.BodyHTML)
+		} else {
+			sanitized := sanitizeRichHTML(d.BodyHTML)
+			preview.HTML = sanitized
+			preview.Text = htmlToText(sanitized)
+		}
 		ids := append([]string{}, d.AttachmentIDs...)
 		preview.MovedAttachmentIDs = dedupeStrings(ids)
 		if len(d.InlineUploadIDs) > 0 {
@@ -207,12 +228,12 @@ func countLostFormatting(sanitizedHTML string) []LostFormatting {
 	if strings.TrimSpace(sanitizedHTML) == "" {
 		return []LostFormatting{}
 	}
-	root, err := parseHTMLFragment(sanitizedHTML)
+	root, err := parseHTMLForText(sanitizedHTML)
 	if err != nil {
 		return []LostFormatting{}
 	}
 	counts := map[string]int{}
-	walkHTML(root, func(n *html.Node) {
+	walkHTMLVisible(root, func(n *html.Node) {
 		if n.Type != html.ElementNode {
 			return
 		}
@@ -279,7 +300,7 @@ func htmlToText(raw string) string {
 	if strings.TrimSpace(raw) == "" {
 		return ""
 	}
-	root, err := parseHTMLFragment(raw)
+	root, err := parseHTMLForText(raw)
 	if err != nil {
 		return ""
 	}
@@ -294,7 +315,7 @@ func plainFromHTML(raw string) string {
 	if strings.TrimSpace(raw) == "" {
 		return ""
 	}
-	root, err := parseHTMLFragment(raw)
+	root, err := parseHTMLForText(raw)
 	if err != nil {
 		return ""
 	}

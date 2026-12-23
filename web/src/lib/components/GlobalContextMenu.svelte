@@ -6,8 +6,10 @@
   import { app } from '$lib/state.svelte';
   import {
     domSelectionSnapshot,
+    EDITABLE_CONTEXT_MENU_EVENT,
     resolveEditable,
     restoreDomSelection,
+    type EditableContextMenuDetail,
     type EditableTarget
   } from '$lib/editable-context';
 
@@ -72,17 +74,12 @@
     target.insertText(text);
   }
 
-  function onContextMenu(event: MouseEvent): void {
-    if (event.defaultPrevented) return;
-
-    const editable = resolveEditable(event.target);
-    const selection = editable ? { text: editable.text, range: editable.range } : domSelectionSnapshot();
-
-    // Keep the browser menu suppressed across the app; only open our menu when
-    // there is an editing action or a copyable selection to offer.
-    event.preventDefault();
-    if (!editable && !selection.text) return;
-
+  function presentMenu(
+    editable: EditableTarget | null,
+    selection: { text: string; range: Range | null },
+    atX: number,
+    atY: number
+  ): void {
     const next: ContextMenuItem[] = [];
     if (editable && !editable.readOnly && selection.text) {
       next.push({
@@ -120,14 +117,38 @@
     if (!next.length) return;
 
     items = next;
-    x = event.clientX;
-    y = event.clientY;
+    x = atX;
+    y = atY;
     open = true;
+  }
+
+  function onContextMenu(event: MouseEvent): void {
+    if (event.defaultPrevented) return;
+
+    const editable = resolveEditable(event.target);
+    const selection = editable ? { text: editable.text, range: editable.range } : domSelectionSnapshot();
+
+    // Keep the browser menu suppressed across the app; only open our menu when
+    // there is an editing action or a copyable selection to offer.
+    event.preventDefault();
+    if (!editable && !selection.text) return;
+
+    presentMenu(editable, selection, event.clientX, event.clientY);
+  }
+
+  function onForwardedContextMenu(event: Event): void {
+    const detail = (event as CustomEvent<EditableContextMenuDetail>).detail;
+    if (!detail?.target) return;
+    presentMenu(detail.target, { text: detail.target.text, range: detail.target.range }, detail.x, detail.y);
   }
 
   onMount(() => {
     window.addEventListener('contextmenu', onContextMenu);
-    return () => window.removeEventListener('contextmenu', onContextMenu);
+    window.addEventListener(EDITABLE_CONTEXT_MENU_EVENT, onForwardedContextMenu);
+    return () => {
+      window.removeEventListener('contextmenu', onContextMenu);
+      window.removeEventListener(EDITABLE_CONTEXT_MENU_EVENT, onForwardedContextMenu);
+    };
   });
 </script>
 

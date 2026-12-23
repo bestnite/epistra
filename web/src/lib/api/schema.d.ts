@@ -2223,10 +2223,14 @@ export interface components {
             cleared: number;
         };
         ComposePolishInput: {
+            /** @description Body markup format: plain or html */
+            format?: string;
             text: string;
             uiLocale: string;
         };
         ComposeWriteInput: {
+            /** @description Body markup format: plain or html */
+            format?: string;
             instruction?: string;
             quote?: string;
             subject?: string;

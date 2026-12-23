@@ -64,7 +64,7 @@ func classifyProviderError(ctx context.Context, err error, resp *http.Response) 
 	return "invalid_response"
 }
 
-func cleanGeneratedText(raw string, maxRunes int) string {
+func cleanGeneratedText(raw string, maxRunes int) (string, bool) {
 	text := strings.TrimSpace(raw)
 	if strings.HasPrefix(text, "```") {
 		if idx := strings.IndexByte(text, '\n'); idx >= 0 {
@@ -76,10 +76,12 @@ func cleanGeneratedText(raw string, maxRunes int) string {
 		}
 	}
 	runes := []rune(text)
+	truncated := false
 	if len(runes) > maxRunes {
 		text = string(runes[:maxRunes])
+		truncated = true
 	}
-	return strings.TrimSpace(text)
+	return strings.TrimSpace(text), truncated
 }
 
 // generateSummary calls the configured model provider and returns
@@ -102,7 +104,10 @@ func (s *Service) generateText(ctx context.Context, provider *providerConfig, pr
 	if code != "" {
 		return "", code
 	}
-	text := cleanGeneratedText(raw, maxOutputRunes)
+	text, truncated := cleanGeneratedText(raw, maxOutputRunes)
+	if truncated {
+		return "", "truncated"
+	}
 	if text == "" || !utf8.ValidString(text) {
 		return "", "invalid_response"
 	}
@@ -133,6 +138,12 @@ func (s *Service) generateOpenAIText(ctx context.Context, provider *providerConf
 		return "", classifyProviderError(ctx, err, httpResp)
 	}
 	if completion == nil || len(completion.Choices) == 0 {
+		return "", "invalid_response"
+	}
+	switch completion.Choices[0].FinishReason {
+	case "length":
+		return "", "truncated"
+	case "content_filter":
 		return "", "invalid_response"
 	}
 	return completion.Choices[0].Message.Content, ""
@@ -175,6 +186,12 @@ func (s *Service) generateAnthropicText(ctx context.Context, provider *providerC
 		return "", classifyProviderError(ctx, err, httpResp)
 	}
 	if message == nil {
+		return "", "invalid_response"
+	}
+	switch message.StopReason {
+	case anthropic.StopReasonMaxTokens:
+		return "", "truncated"
+	case anthropic.StopReasonRefusal:
 		return "", "invalid_response"
 	}
 	var parts []string

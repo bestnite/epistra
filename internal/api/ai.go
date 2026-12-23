@@ -18,6 +18,8 @@ func mapAIError(err error) error {
 			return APIError(http.StatusGatewayTimeout, "ai_timeout", "AI request timed out")
 		case "invalid_response":
 			return APIError(http.StatusBadGateway, "ai_invalid_response", "AI provider returned an invalid response")
+		case "truncated":
+			return APIError(http.StatusBadGateway, "ai_truncated", "AI provider response was incomplete")
 		case "unavailable":
 			return APIError(http.StatusServiceUnavailable, "ai_unavailable", "AI service is unavailable")
 		default:

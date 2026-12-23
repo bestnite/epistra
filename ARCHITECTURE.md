@@ -1092,8 +1092,8 @@ This is getting long; let's continue but avoid overanalyzing inside doc. Worker 
 ## 8. Frontend contract
 
 - Svelte 5 + Vite + TypeScript, Tailwind CSS v4, shadcn-svelte (Mira preset tokens:
-  neutral palettes, compact controls 28–32px, Lucide icons), Tiptap 3 core + MIT
-  extensions. Use `openapi-fetch` + generated `schema.d.ts` (generated from
+  neutral palettes, compact controls 28–32px, Lucide icons), a sandboxed
+  `iframe` with `designMode` plus CodeMirror 6 for HTML document editing. Use `openapi-fetch` + generated `schema.d.ts` (generated from
   `web/openapi.json`; frontend may initially write typed wrappers and switch to
   openapi-fetch after generation). No SvelteKit server; pure SPA. `web/embed.go`
   embeds `dist` via `//go:embed all:dist` and exports `func Dist() fs.FS`.
@@ -1201,8 +1201,8 @@ This is getting long; let's continue but avoid overanalyzing inside doc. Worker 
     layout, page size, date/time display); Reading (reading view, mark-read
     rules, reader actions, remote content, link warnings, receipts, exceptions
     manager with scope/type/value/decision/effective scope);
-    Compose (mode, quoting, autosave, signature editor with Tiptap, default
-    sender mailbox, per-mailbox sender name); Mailboxes (OAuth client
+    Compose (mode, quoting, autosave, signature editor with the HTML iframe
+    editor, default sender mailbox, per-mailbox sender name); Mailboxes (OAuth client
     ID/secret write-only, exact callback URLs with copy, connect/reconnect
     flows, IMAP/SMTP form separated incoming/outgoing with test, TLS modes,
     reuse-credentials switch, folder mapping, initial sync progress,

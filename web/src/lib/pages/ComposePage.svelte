@@ -92,7 +92,7 @@
   let bodyWrap = $state<HTMLDivElement | null>(null);
   let plainTextarea = $state<any>(null);
   let plainPolishSeq = 0;
-  let plainPolishSnapshot: { key: string; scope: 'selection' | 'body'; start: number; end: number; fullText: string } | null = null;
+  let plainPolishSnapshot: { key: string; scope: 'selection' | 'body'; start: number; end: number; fullText: string; suffix: string } | null = null;
   let attachmentInput = $state<HTMLInputElement | null>(null);
   let inlineInput = $state<HTMLInputElement | null>(null);
 
@@ -430,18 +430,30 @@
     return html ? `<div data-mail-signature="auto" class="mail-signature-block">${html}</div>` : '';
   }
 
-  function splitPlainSignature(): { body: string; suffix: string } {
+  function splitTrailingText(text: string, suffix: string): { body: string; suffix: string } {
+    if (!suffix) return { body: text, suffix: '' };
+    if (text === suffix) return { body: '', suffix };
+    if (!text.endsWith(suffix)) return { body: text, suffix: '' };
+    const prefix = text.slice(0, text.length - suffix.length);
+    const trailing = prefix.match(/\s*$/)?.[0] ?? '';
+    return {
+      body: prefix.slice(0, prefix.length - trailing.length),
+      suffix: trailing + suffix
+    };
+  }
+
+  function splitPlainSignatureFrom(text: string): { body: string; suffix: string } {
     if (signatureAuto && signatureOriginalText) {
-      if (bodyText === signatureOriginalText) {
+      if (text === signatureOriginalText) {
         return { body: '', suffix: `\n${signatureOriginalText}` };
       }
-      const signatureSuffix = bodyText.endsWith(`\n${signatureOriginalText}`)
+      const signatureSuffix = text.endsWith(`\n${signatureOriginalText}`)
         ? `\n${signatureOriginalText}`
-        : bodyText.endsWith(signatureOriginalText)
+        : text.endsWith(signatureOriginalText)
           ? signatureOriginalText
           : null;
       if (signatureSuffix !== null) {
-        const prefix = bodyText.slice(0, bodyText.length - signatureSuffix.length);
+        const prefix = text.slice(0, text.length - signatureSuffix.length);
         const trailing = prefix.match(/\s*$/)?.[0] ?? '';
         return {
           body: prefix.slice(0, prefix.length - trailing.length),
@@ -449,7 +461,46 @@
         };
       }
     }
-    return { body: bodyText, suffix: '' };
+    return { body: text, suffix: '' };
+  }
+
+  function splitPlainQuote(text: string): { body: string; suffix: string } {
+    const quoted = draft?.quoteText || '';
+    const exact = splitTrailingText(text, quoted);
+    if (exact.suffix) return exact;
+    if (!quoted && !draft?.inReplyTo && !draft?.quoteHtml) return { body: text, suffix: '' };
+    const lines = text.split('\n');
+    let start = lines.length;
+    let sawQuote = false;
+    for (let i = lines.length - 1; i >= 0; i -= 1) {
+      const line = lines[i];
+      if (line.startsWith('>')) {
+        sawQuote = true;
+        start = i;
+        continue;
+      }
+      if (line.trim() === '' && sawQuote) {
+        start = i;
+        continue;
+      }
+      if (sawQuote && /^(On .+ wrote:|Forwarded message:)\s*$/i.test(line)) start = i;
+      break;
+    }
+    if (!sawQuote || start >= lines.length) return { body: text, suffix: '' };
+    let offset = 0;
+    for (let i = 0; i < start; i += 1) offset += lines[i].length + 1;
+    const prefix = text.slice(0, offset);
+    const trailing = prefix.match(/\s*$/)?.[0] ?? '';
+    return {
+      body: prefix.slice(0, prefix.length - trailing.length),
+      suffix: trailing + text.slice(offset)
+    };
+  }
+
+  function splitPlainAuthored(text: string): { body: string; suffix: string } {
+    const quote = splitPlainQuote(text);
+    const signature = splitPlainSignatureFrom(quote.body);
+    return { body: signature.body, suffix: signature.suffix + quote.suffix };
   }
 
   function joinPlainWithSignature(body: string, suffix: string): string {
@@ -464,12 +515,11 @@
   function aiInsertWrite(text: string): void {
     if (mode === 'rich') {
       if (!richEditor) return;
-      const html = signatureHTMLFromText(text);
-      if (!richHtmlHasContent(bodyHtml)) richEditor.replaceBodyKeepSignature(html);
-      else richEditor.insertBlocksBeforeSignature(html);
+      if (!richHtmlHasContent(bodyHtml)) richEditor.replaceBodyKeepSignature(text);
+      else richEditor.insertBlocksBeforeSignature(text);
       return;
     }
-    const { body, suffix } = splitPlainSignature();
+    const { body, suffix } = splitPlainAuthored(bodyText);
     const last = body.search(/\s*$/);
     const base = last >= 0 ? body.slice(0, last) : body;
     const combined = base ? `${base}\n\n${text}` : text;
@@ -479,10 +529,10 @@
   function aiReplaceWrite(text: string): void {
     if (mode === 'rich') {
       if (!richEditor) return;
-      richEditor.replaceBodyKeepSignature(signatureHTMLFromText(text));
+      richEditor.replaceBodyKeepSignature(text);
       return;
     }
-    const { suffix } = splitPlainSignature();
+    const { suffix } = splitPlainAuthored(bodyText);
     bodyText = joinPlainWithSignature(text, suffix);
   }
 
@@ -494,7 +544,7 @@
       const target = richEditor.polishTarget();
       if (target.unsupported) return { ok: false, reason: 'unsupported' };
       if (!target.text || !target.text.trim()) return { ok: false, reason: 'empty' };
-      if (Array.from(target.text).length > 24000) return { ok: false, reason: 'too_long' };
+      if (Array.from(target.text).length > 120000) return { ok: false, reason: 'too_long' };
       return {
         ok: true,
         key: target.key,
@@ -503,26 +553,32 @@
         skipped: Boolean(target.skipped)
       };
     }
-    const { body } = splitPlainSignature();
-    if (!body.trim()) return { ok: false, reason: 'empty' };
     const el = plainTextarea?.getTextarea?.() as HTMLTextAreaElement | null;
     const selectionStart = el?.selectionStart ?? 0;
     const selectionEnd = el?.selectionEnd ?? 0;
+    const fullText = bodyText;
     let scope: 'selection' | 'body' = 'body';
     let start = 0;
-    let end = body.length;
+    let end = 0;
+    let suffix = '';
     if (selectionEnd > selectionStart) {
-      if (selectionEnd > body.length) return { ok: false, reason: 'unsupported' };
+      if (selectionEnd > fullText.length) return { ok: false, reason: 'unsupported' };
       scope = 'selection';
       start = selectionStart;
       end = selectionEnd;
+    } else {
+      const authored = splitPlainAuthored(fullText);
+      if (!authored.body.trim()) return { ok: false, reason: 'empty' };
+      start = 0;
+      end = authored.body.length;
+      suffix = authored.suffix;
     }
-    const text = body.slice(start, end);
+    const text = fullText.slice(start, end);
     if (!text.trim()) return { ok: false, reason: 'empty' };
     if (Array.from(text).length > 24000) return { ok: false, reason: 'too_long' };
     plainPolishSeq += 1;
     const key = `plain-polish-${plainPolishSeq}`;
-    plainPolishSnapshot = { key, scope, start, end, fullText: bodyText };
+    plainPolishSnapshot = { key, scope, start, end, fullText, suffix };
     return { ok: true, key, text, scope, skipped: false };
   }
 
@@ -533,12 +589,10 @@
     }
     const snapshot = plainPolishSnapshot;
     if (!snapshot || snapshot.key !== key || bodyText !== snapshot.fullText) return 'changed';
-    const { suffix } = splitPlainSignature();
-    const nextBody = snapshot.scope === 'selection'
-      ? bodyText.slice(0, snapshot.start) + text + bodyText.slice(snapshot.end)
-      : text;
     plainPolishSnapshot = null;
-    bodyText = snapshot.scope === 'body' ? joinPlainWithSignature(nextBody, suffix) : nextBody;
+    bodyText = snapshot.scope === 'selection'
+      ? bodyText.slice(0, snapshot.start) + text + bodyText.slice(snapshot.end)
+      : joinPlainWithSignature(text, snapshot.suffix);
     return 'ok';
   }
 
@@ -546,8 +600,7 @@
   function signatureTextFromHTML(html: string): string {
     if (!html || !html.trim()) return '';
     try {
-      const doc = new DOMParser().parseFromString(`<div id="r">${html}</div>`, 'text/html');
-      const root = doc.getElementById('r');
+      const root = new DOMParser().parseFromString(html, 'text/html').body;
       if (!root) return '';
       root.querySelectorAll('br').forEach((br) => br.replaceWith('\n'));
       root.querySelectorAll('p, div, li, blockquote, h1, h2, h3, h4, h5, h6, tr').forEach((el) => el.append('\n'));
@@ -562,11 +615,25 @@
     }
   }
 
+  function richPreviewSrcDoc(html: string): string {
+    const content = html || '';
+    if (/<!doctype\s+html|<html(?:\s|>|\/)/i.test(content)) return content;
+    return `<!DOCTYPE html><html><head><meta charset="utf-8"><style>
+      body { margin: 0; padding: 10px 12px; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; font-size: 14px; line-height: 1.55; color: #111827; background: #ffffff; }
+      p { margin: 0 0 0.6em; }
+      a { color: #1d4ed8; text-decoration: underline; }
+      blockquote { margin: 0.5em 0; padding-left: 0.75rem; border-left: 2px solid #d1d5db; color: #4b5563; }
+      ul { list-style: disc; padding-left: 1.4rem; }
+      ol { list-style: decimal; padding-left: 1.4rem; }
+      table { border-collapse: collapse; width: 100%; margin: 0.5em 0; }
+      th, td { border: 1px solid #d1d5db; padding: 0.375rem; vertical-align: top; }
+    </style></head><body>${content}</body></html>`;
+  }
+
   function richHtmlHasContent(html: string): boolean {
     if (!html || !html.trim()) return false;
     try {
-      const doc = new DOMParser().parseFromString(`<div id="r">${html}</div>`, 'text/html');
-      const root = doc.getElementById('r');
+      const root = new DOMParser().parseFromString(html, 'text/html').body;
       if (!root) return false;
       root.querySelectorAll('[data-mail-signature]').forEach((node) => node.remove());
       if ((root.textContent || '').replace(/\u00a0/g, ' ').trim()) return true;
@@ -701,8 +768,8 @@
   function extractAlts(html: string): Record<string, string> {
     const out: Record<string, string> = {};
     try {
-      const doc = new DOMParser().parseFromString(`<div id="r">${html}</div>`, 'text/html');
-      doc.querySelectorAll('img[data-upload-id]').forEach((img) => {
+      const root = new DOMParser().parseFromString(html, 'text/html').body;
+      root?.querySelectorAll('img[data-upload-id]').forEach((img) => {
         const id = img.getAttribute('data-upload-id');
         if (id) out[id] = img.getAttribute('alt') || '';
       });
@@ -2466,6 +2533,7 @@
             {#snippet aiControl()}
               <ComposeAI
                 disabled={!ready || sending || senderSwitching || Boolean(convert.busy) || Boolean(convert.preparing)}
+                richMode={mode === 'rich'}
                 getWriteContext={aiWriteContext}
                 getPolishTarget={aiPolishTarget}
                 applyPolish={aiApplyPolish}
@@ -2478,7 +2546,9 @@
                 <RichEditor
                   bind:this={richEditor}
                   bind:value={bodyHtml}
+                  documentMode
                   {imageUrls}
+                  quoteHtml={draft?.quoteHtml || ''}
                   toolbarEnd={aiControl}
                   placeholder={t('compose.editorPlaceholder')}
                   ariaLabel={t('compose.richAria')}
@@ -2691,7 +2761,16 @@
         {#if convert.target === 'plain'}
           <pre class="scroll-area max-h-64 whitespace-pre-wrap break-words rounded-md border border-border bg-muted/35 p-3 font-sans text-xs leading-relaxed">{convert.preview.text || ''}</pre>
         {:else}
-          <div class="scroll-area mail-prose max-h-64 rounded-md border border-border bg-background p-3">{@html DOMPurify.sanitize(convert.preview.html || '')}</div>
+          {#if convert.preview.html}
+            <iframe
+              class="h-64 w-full rounded-md border border-border bg-white"
+              sandbox=""
+              title={t('compose.convert.richPreview')}
+              srcdoc={richPreviewSrcDoc(convert.preview.html)}
+            ></iframe>
+          {:else}
+            <div class="h-24 rounded-md border border-border bg-background p-3 text-xs text-muted-foreground"></div>
+          {/if}
         {/if}
       </div>
       <div class="flex flex-wrap justify-end gap-2">

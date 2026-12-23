@@ -26,7 +26,7 @@ export const composeZhCN = {
   'compose.ai.writePreviewDesc': "确认后选择插入或替换正文；签名保持不变。",
   'compose.ai.polishPreviewTitle': "AI 润色结果",
   'compose.ai.polishPreviewSelection': "将只替换当前选中的文字，其他内容和格式保持不变。",
-  'compose.ai.polishPreviewBody': "将修正当前正文中的文字，签名保持不变。",
+  'compose.ai.polishPreviewBody': "将修正当前正文中的文字，引用内容和签名保持不变。",
   'compose.ai.errorTitle': "AI 操作未完成",
   'compose.ai.loadingTitleWrite': "AI 正在帮写",
   'compose.ai.loadingTitlePolish': "AI 正在润色",
@@ -47,7 +47,7 @@ export const composeZhCN = {
   'compose.ai.applied': "已应用 AI 结果",
   'compose.ai.error.needSubjectOrInstruction': "请填写主题或写作要求。",
   'compose.ai.error.instructionTooLong': "写作要求不能超过 4000 个字符。",
-  'compose.ai.error.tooLong': "正文超过 24000 个字符，无法润色；请缩小选区或分段处理。",
+  'compose.ai.error.tooLong': "内容过长，无法润色；请缩小选区或分段处理。",
   'compose.ai.error.unsupported': "当前内容包含图片、分隔线或特殊格式，无法润色。",
   'compose.ai.error.notConfigured': "尚未配置 AI 功能，请先在设置中配置模型服务。",
   'compose.ai.error.configInvalid': "AI 配置无效，请检查设置。",
@@ -60,6 +60,7 @@ export const composeZhCN = {
   'compose.ai.error.unsupportedResult': "AI 返回的结构与原文不一致或修改幅度过大，未应用；请缩小选区或调整提示词。",
   'compose.ai.error.apply': "无法应用 AI 结果，请重试。",
   'compose.ai.error.empty': "没有可润色的正文或选区。",
+  'compose.ai.error.truncated': "AI 返回内容不完整，未应用；请重试或缩短内容。",
 
 } as const;
 
@@ -92,7 +93,7 @@ export const composeEn: Record<ComposeExtraKey, string> = {
   'compose.ai.writePreviewDesc': "Choose whether to insert or replace the body. The signature stays unchanged.",
   'compose.ai.polishPreviewTitle': "AI polish result",
   'compose.ai.polishPreviewSelection': "Only the selected text will be replaced; other content and formatting stay unchanged.",
-  'compose.ai.polishPreviewBody': "Text in the current body will be corrected; the signature stays unchanged.",
+  'compose.ai.polishPreviewBody': "Text in the current body will be corrected; quoted history and the signature stay unchanged.",
   'compose.ai.errorTitle': "AI action did not complete",
   'compose.ai.loadingTitleWrite': "AI is writing",
   'compose.ai.loadingTitlePolish': "AI is polishing",
@@ -113,7 +114,7 @@ export const composeEn: Record<ComposeExtraKey, string> = {
   'compose.ai.applied': "AI result applied",
   'compose.ai.error.needSubjectOrInstruction': "Enter a subject or a writing request.",
   'compose.ai.error.instructionTooLong': "Writing request cannot exceed 4000 characters.",
-  'compose.ai.error.tooLong': "The text exceeds 24000 characters. Select a smaller part or split it.",
+  'compose.ai.error.tooLong': "The content is too long to polish. Select a smaller part or split it.",
   'compose.ai.error.unsupported': "The current content contains images, dividers or special formatting and cannot be polished.",
   'compose.ai.error.notConfigured': "AI is not configured. Set up a model service in settings first.",
   'compose.ai.error.configInvalid': "The AI configuration is invalid. Check the settings.",
@@ -126,5 +127,6 @@ export const composeEn: Record<ComposeExtraKey, string> = {
   'compose.ai.error.unsupportedResult': "The AI response changed the structure or too much text, so it was not applied. Select a smaller part or adjust the prompt.",
   'compose.ai.error.apply': "Could not apply the AI result. Try again.",
   'compose.ai.error.empty': "There is no body text or selection to polish.",
+  'compose.ai.error.truncated': "The AI response was incomplete and was not applied. Try again or shorten the content.",
 
 };

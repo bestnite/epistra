@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/mail"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 
@@ -463,6 +464,18 @@ func composeBodyWithSignature(mode, bodyHTML, bodyText, sigContent, quoteHTML, q
 		}
 		return bodyHTML, out
 	}
+	if isFullHTMLDocument(bodyHTML) {
+		var sections []string
+		for _, next := range []string{sigContent, quoteHTML} {
+			if next != "" {
+				sections = append(sections, next)
+			}
+		}
+		if len(sections) == 0 {
+			return bodyHTML, bodyText
+		}
+		return insertBeforeBodyClose(bodyHTML, strings.Join(sections, "\n")), bodyText
+	}
 	out := bodyHTML
 	for _, next := range []string{sigContent, quoteHTML} {
 		if next == "" {
@@ -475,6 +488,33 @@ func composeBodyWithSignature(mode, bodyHTML, bodyText, sigContent, quoteHTML, q
 		}
 	}
 	return out, bodyText
+}
+
+var (
+	bodyCloseRe = regexp.MustCompile(`(?i)</body\s*>`)
+	htmlCloseRe = regexp.MustCompile(`(?i)</html\s*>`)
+)
+
+// insertBeforeBodyClose inserts extra into a full HTML document just before
+// the closing </body> tag, preserving head/style and the rest of the document.
+// It falls back to </html> and finally to the end of the document when the
+// closing tags are missing. Tag matching is case-insensitive.
+func insertBeforeBodyClose(doc, extra string) string {
+	if loc := lastMatchIndex(bodyCloseRe, doc); loc != nil {
+		return doc[:loc[0]] + "\n" + extra + doc[loc[0]:]
+	}
+	if loc := lastMatchIndex(htmlCloseRe, doc); loc != nil {
+		return doc[:loc[0]] + "\n" + extra + doc[loc[0]:]
+	}
+	return strings.TrimRight(doc, "\n") + "\n" + extra
+}
+
+func lastMatchIndex(re *regexp.Regexp, s string) []int {
+	all := re.FindAllStringIndex(s, -1)
+	if len(all) == 0 {
+		return nil
+	}
+	return all[len(all)-1]
 }
 
 // Quoting -------------------------------------------------------------------

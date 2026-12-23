@@ -41,6 +41,20 @@ export function registerEditableController(
   };
 }
 
+export const EDITABLE_CONTEXT_MENU_EVENT = 'mail-editable-context-menu';
+
+export interface EditableContextMenuDetail {
+  target: EditableTarget;
+  x: number;
+  y: number;
+}
+
+export function openEditableContextMenu(target: EditableTarget, x: number, y: number): void {
+  window.dispatchEvent(new CustomEvent<EditableContextMenuDetail>(EDITABLE_CONTEXT_MENU_EVENT, {
+    detail: { target, x, y }
+  }));
+}
+
 export interface EditableTarget {
   el: HTMLElement;
   readOnly: boolean;

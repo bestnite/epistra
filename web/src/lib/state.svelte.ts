@@ -244,9 +244,26 @@ class AppState {
     });
   }
 
+  private themePersistSeq = 0;
+
   toggleTheme(): void {
+    const previous = this.themePref;
     const next = this.resolvedDark() ? 'light' : 'dark';
     this.applyAppearance({ theme: next });
+    if (!this.session.authenticated) return;
+    const seq = ++this.themePersistSeq;
+    void api.settings.put({
+      scope: 'global',
+      ownerId: 'global',
+      values: { 'appearance.theme': next }
+    }).catch((err) => {
+      if (seq !== this.themePersistSeq) return;
+      this.applyAppearance({ theme: previous });
+      this.toast({
+        title: t('settings.saveFailed', { reason: localizeError(err) }),
+        variant: 'destructive'
+      });
+    });
   }
 
   // --- Toasts --------------------------------------------------------------
