@@ -1403,6 +1403,8 @@ export const ja: Record<MessageKey, string> = {
   'settings.composition.defaultMailboxHint': '新規メールの既定の送信元。',
   'settings.composition.signatureHtmlLabel': '署名 HTML',
   'settings.identity.title': 'メールボックス',
+  'settings.identity.profileTitle': 'メールボックス情報とフォルダーマッピング',
+  'settings.identity.profileSelectHint': '上部で特定のメールボックスを選択すると、名前、並び順、送信済みコピー、フォルダーマッピングを編集できます。',
   'settings.identity.selectMailbox': 'メールボックスを選択',
   'settings.identity.name': 'メールボックス名',
   'settings.identity.displayName': '送信者名',

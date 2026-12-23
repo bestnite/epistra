@@ -1403,6 +1403,8 @@ export const es: Record<MessageKey, string> = {
   'settings.composition.defaultMailboxHint': 'Remitente predeterminado para correo nuevo.',
   'settings.composition.signatureHtmlLabel': 'Firma HTML',
   'settings.identity.title': 'Buzón',
+  'settings.identity.profileTitle': 'Información del buzón y asignación de carpetas',
+  'settings.identity.profileSelectHint': 'Selecciona un buzón concreto arriba para editar su nombre, orden, política de copias enviadas y asignación de carpetas.',
   'settings.identity.selectMailbox': 'Seleccionar buzón',
   'settings.identity.name': 'Nombre del buzón',
   'settings.identity.displayName': 'Nombre del remitente',

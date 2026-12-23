@@ -1403,6 +1403,8 @@ export const zhTW: Record<MessageKey, string> = {
   'settings.composition.defaultMailboxHint': '新郵件預設使用的寄件者。',
   'settings.composition.signatureHtmlLabel': '簽名檔 HTML',
   'settings.identity.title': '信箱資訊',
+  'settings.identity.profileTitle': '信箱資訊與資料夾對應',
+  'settings.identity.profileSelectHint': '在上方選擇一個具體信箱，即可編輯信箱名稱、排序、已寄送副本與資料夾對應。',
   'settings.identity.selectMailbox': '選擇信箱',
   'settings.identity.name': '信箱名稱',
   'settings.identity.displayName': '寄件者名稱',

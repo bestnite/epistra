@@ -1403,6 +1403,8 @@ export const fr: Record<MessageKey, string> = {
   'settings.composition.defaultMailboxHint': 'Expéditeur par défaut pour les nouveaux messages.',
   'settings.composition.signatureHtmlLabel': 'Signature HTML',
   'settings.identity.title': 'Boîte aux lettres',
+  'settings.identity.profileTitle': 'Infos de la boîte et correspondance des dossiers',
+  'settings.identity.profileSelectHint': 'Sélectionnez une boîte aux lettres précise en haut pour modifier son nom, son ordre, sa politique de copies envoyées et sa correspondance de dossiers.',
   'settings.identity.selectMailbox': 'Sélectionner une boîte aux lettres',
   'settings.identity.name': 'Nom de la boîte aux lettres',
   'settings.identity.displayName': 'Nom de l\'expéditeur',

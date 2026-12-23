@@ -1459,6 +1459,8 @@ export const zhCN = {
 
   // Identity & folders
   'settings.identity.title': '邮箱信息',
+  'settings.identity.profileTitle': '邮箱信息与文件夹映射',
+  'settings.identity.profileSelectHint': '在顶部选择一个具体邮箱，即可编辑邮箱名称、排序、已发送副本与文件夹映射。',
   'settings.identity.selectMailbox': '选择邮箱',
   'settings.identity.name': '邮箱名称',
   'settings.identity.displayName': '发件人名称',
