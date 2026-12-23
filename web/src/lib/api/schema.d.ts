@@ -3300,6 +3300,7 @@ export interface components {
             relativeDates: boolean;
             showCode: boolean;
             showSender: boolean;
+            showSummaryAction: boolean;
             showUnsub: boolean;
             timeZone: string;
             warnLinks: boolean;

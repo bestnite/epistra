@@ -300,7 +300,7 @@ func TestRegistryCompletenessAndDefaults(t *testing.T) {
 		KeySyncInterval, KeyHeaderIndex, KeyScanOverlap, KeyReconcileEvery, KeyPrefetchNewBodies,
 		KeyReadingMode, KeyMarkReadDelay, KeyMarkReadPolicy,
 		KeyRemoteDefault, KeyWarnLinks, KeyAskExternal, KeyReceiptPolicy, KeyPrivacyExceptions,
-		KeyShowUnsubscribe, KeyShowCodeCopy, KeyShowSenderActions, KeyOneClickEnabled, KeyCodeDetection,
+		KeyShowUnsubscribe, KeyShowCodeCopy, KeyShowSenderActions, KeyShowSummaryAction, KeyOneClickEnabled, KeyCodeDetection,
 		KeyComposeMode, KeyQuoteReplies, KeyAutosaveDelay, KeySignature, KeyDefaultMailbox,
 		KeyNotifyEnabled, KeyNotifyUnreadOnly, KeyNotifyFallback, KeyNotifyCatchUp,
 		KeyMaxConcurrent, KeyMaxPerHost, KeyRequestTimeout, KeyUploadBudgetMB, KeyRetryBudget, KeyHistoryRetention,

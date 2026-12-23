@@ -185,6 +185,7 @@ func buildRegistry() []Definition {
 		boolDef(KeyShowUnsubscribe, "reader", true, globalMailboxScopes()),
 		boolDef(KeyShowCodeCopy, "reader", true, globalMailboxScopes()),
 		boolDef(KeyShowSenderActions, "reader", true, globalMailboxScopes()),
+		boolDef(KeyShowSummaryAction, "reader", true, globalMailboxScopes()),
 		boolDef(KeyOneClickEnabled, "reader", true, globalMailboxScopes()),
 		boolDef(KeyCodeDetection, "reader", true, globalMailboxScopes()),
 

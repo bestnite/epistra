@@ -46,7 +46,7 @@ The default fixture is authenticated and initialized. Control endpoints:
 - `POST /__mock/reset` → reset mutable fixtures
 - `GET /__mock/state` → inspect current mode/state
 
-It implements auth/setup/recovery, mailboxes, message list/detail/mutate, remote grants, attachments/EML, local and provider search, unsubscribe/receipt, drafts/send/attempts, uploads, settings/export/import, privacy exceptions, notification destinations/rules/jobs, instance/server, database, security, connections and maintenance endpoints. It is a development aid only; the Go backend is authoritative.
+It implements auth/setup/recovery, mailboxes, message list/detail/mutate, remote grants, attachments/EML, local and provider search, unsubscribe/receipt, drafts/send/attempts, uploads, settings/export/import, privacy exceptions, notification destinations/rules/jobs, AI config/message summaries, instance/server, database, security, connections and maintenance endpoints. It is a development aid only; the Go backend is authoritative.
 
 ## API contract notes
 

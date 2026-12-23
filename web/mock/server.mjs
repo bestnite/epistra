@@ -37,6 +37,8 @@ let instanceDataDir = '/var/lib/mail';
 let instancePublicUrl = 'https://mail.example.test';
 let instanceAllowlist = [{ service: 'ntfy', host: 'ntfy.example.com', port: 443 }];
 let instanceListener = { host: '127.0.0.1', port: PORT };
+let aiConfig = { baseUrl: '', model: '', summaryLanguage: 'zh-CN', apiKeyConfigured: false };
+const aiSummaries = new Map();
 
 const providerState = {
   gmail: { configured: true, clientId: 'demo-gmail-client-id', hasSecret: true, callbackUrl: 'https://mail.example.test/api/oauth/callback/gmail' },
@@ -212,6 +214,7 @@ const REGISTRY = [
   sdef('reader.showUnsubscribe', 'reader', 'bool', true),
   sdef('reader.showCodeCopy', 'reader', 'bool', true),
   sdef('reader.showSenderActions', 'reader', 'bool', true),
+  sdef('reader.showSummaryAction', 'reader', 'bool', true),
   sdef('reader.oneClickUnsubscribe', 'reader', 'bool', true),
   sdef('reader.codeDetection', 'reader', 'bool', true),
   sdef('compose.mode', 'compose', 'string', 'rich', undefined, { enum: ['rich', 'plain'] }),
@@ -272,7 +275,8 @@ function readerSettings(mailboxId) {
   const get = (key, fallback) => items[key]?.value ?? fallback;
   return {
     showUnsub: get('reader.showUnsubscribe', true), showCode: get('reader.showCodeCopy', true),
-    showSender: get('reader.showSenderActions', true), oneClick: get('reader.oneClickUnsubscribe', true),
+    showSender: get('reader.showSenderActions', true), showSummaryAction: get('reader.showSummaryAction', true),
+    oneClick: get('reader.oneClickUnsubscribe', true),
     codeDetect: get('reader.codeDetection', true), markReadPolicy: get('reading.markReadPolicy', 'delay'),
     markReadDelay: get('reading.markReadDelaySeconds', 2), askExternal: get('privacy.askBeforeExternalLinks', false),
     warnLinks: get('privacy.warnSuspiciousLinks', true), receiptPolicy: get('privacy.receiptPolicy', 'never'),
@@ -1274,6 +1278,50 @@ async function handleApi(req, res, url) {
   }
 
   // Settings
+  if (p === '/api/ai/config') {
+    const view = () => ({
+      ...aiConfig,
+      configured: Boolean(aiConfig.baseUrl && aiConfig.model)
+    });
+    if (method === 'GET') return send(res, 200, view());
+    if (method === 'PUT') {
+      const baseUrl = String(jsonBody.baseUrl ?? aiConfig.baseUrl).trim();
+      const model = String(jsonBody.model ?? aiConfig.model).trim();
+      const summaryLanguage = String(jsonBody.summaryLanguage ?? aiConfig.summaryLanguage) || 'zh-CN';
+      if (baseUrl && !/^https?:\/\//.test(baseUrl)) {
+        return sendError(res, 422, 'validation_failed', 'Invalid AI configuration', { errors: [{ field: 'baseUrl', message: 'Base URL must start with http:// or https://' }] });
+      }
+      aiConfig = { ...aiConfig, baseUrl, model, summaryLanguage };
+      if (jsonBody.clearApiKey) aiConfig.apiKeyConfigured = false;
+      else if (jsonBody.apiKey) aiConfig.apiKeyConfigured = true;
+      emitLive({ kind: 'ai-config-changed' });
+      return send(res, 200, view());
+    }
+  }
+  const summaryMatch = /^\/api\/messages\/([^/]+)\/summary$/.exec(p);
+  if (summaryMatch) {
+    const id = decodeURIComponent(summaryMatch[1]);
+    const configured = Boolean(aiConfig.baseUrl && aiConfig.model);
+    if (method === 'GET') {
+      if (!configured) return send(res, 200, { state: 'idle', available: false });
+      const stored = aiSummaries.get(id);
+      return send(res, 200, stored
+        ? { state: 'ready', available: true, summary: stored }
+        : { state: 'idle', available: true });
+    }
+    if (method === 'POST') {
+      if (!configured) return sendError(res, 409, 'ai_not_configured', 'AI summary is not configured');
+      const summary = {
+        text: '- 这是模拟生成的邮件摘要\n- 用于验证摘要按钮与摘要卡片流程',
+        language: aiConfig.summaryLanguage,
+        model: aiConfig.model,
+        updatedAt: iso()
+      };
+      aiSummaries.set(id, summary);
+      emitLive({ kind: 'summary-changed', messageId: id, state: 'ready' });
+      return send(res, 200, { state: 'ready', available: true, summary });
+    }
+  }
   if (p === '/api/settings' && method === 'GET') {
     const mailboxId = q.get('mailboxId') || '';
     if (mailboxId && !mailboxKnown(mailboxId)) return sendError(res, 422, 'validation_failed', 'Mailbox does not exist', { errors: [{ field: 'mailboxId', message: 'mailbox does not exist' }] });
@@ -1696,6 +1744,7 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === '/__mock/state') return send(res, 200, { mode, sessionAuth, setupComplete, workersPaused, drafts: state.drafts.size, messages: state.messages.length });
     if (url.pathname === '/__mock/reset' && req.method === 'POST') {
       state = initialState(); globalOverrides = {}; mailboxOverrides = {}; workersPaused = false; pendingListener = null; listenerDeadline = '';
+      aiConfig = { baseUrl: '', model: '', summaryLanguage: 'zh-CN', apiKeyConfigured: false }; aiSummaries.clear();
       instanceDataDir = '/var/lib/mail'; instancePublicUrl = 'https://mail.example.test'; instanceAllowlist = [{ service: 'ntfy', host: 'ntfy.example.com', port: 443 }]; instanceListener = { host: '127.0.0.1', port: PORT };
       return send(res, 200, { ok: true });
     }

@@ -15,37 +15,39 @@ import (
 // these reader presentation preferences are exposed; the full settings
 // snapshot is never returned.
 type readerSettings struct {
-	ShowUnsub      bool   `json:"showUnsub"`
-	ShowCode       bool   `json:"showCode"`
-	ShowSender     bool   `json:"showSender"`
-	OneClick       bool   `json:"oneClick"`
-	CodeDetect     bool   `json:"codeDetect"`
-	MarkReadPolicy string `json:"markReadPolicy"`
-	MarkReadDelay  int    `json:"markReadDelay"`
-	AskExternal    bool   `json:"askExternal"`
-	WarnLinks      bool   `json:"warnLinks"`
-	ReceiptPolicy  string `json:"receiptPolicy"`
-	DateFormat     string `json:"dateFormat"`
-	RelativeDates  bool   `json:"relativeDates"`
-	TimeZone       string `json:"timeZone"`
+	ShowUnsub         bool   `json:"showUnsub"`
+	ShowCode          bool   `json:"showCode"`
+	ShowSender        bool   `json:"showSender"`
+	ShowSummaryAction bool   `json:"showSummaryAction"`
+	OneClick          bool   `json:"oneClick"`
+	CodeDetect        bool   `json:"codeDetect"`
+	MarkReadPolicy    string `json:"markReadPolicy"`
+	MarkReadDelay     int    `json:"markReadDelay"`
+	AskExternal       bool   `json:"askExternal"`
+	WarnLinks         bool   `json:"warnLinks"`
+	ReceiptPolicy     string `json:"receiptPolicy"`
+	DateFormat        string `json:"dateFormat"`
+	RelativeDates     bool   `json:"relativeDates"`
+	TimeZone          string `json:"timeZone"`
 }
 
 // defaultReaderSettings matches defaultEffective in ReaderPane.svelte.
 func defaultReaderSettings() readerSettings {
 	return readerSettings{
-		ShowUnsub:      true,
-		ShowCode:       true,
-		ShowSender:     true,
-		OneClick:       true,
-		CodeDetect:     true,
-		MarkReadPolicy: "delay",
-		MarkReadDelay:  2,
-		AskExternal:    false,
-		WarnLinks:      true,
-		ReceiptPolicy:  "never",
-		DateFormat:     "yyyy-MM-dd HH:mm",
-		RelativeDates:  true,
-		TimeZone:       "",
+		ShowUnsub:         true,
+		ShowCode:          true,
+		ShowSender:        true,
+		ShowSummaryAction: true,
+		OneClick:          true,
+		CodeDetect:        true,
+		MarkReadPolicy:    "delay",
+		MarkReadDelay:     2,
+		AskExternal:       false,
+		WarnLinks:         true,
+		ReceiptPolicy:     "never",
+		DateFormat:        "yyyy-MM-dd HH:mm",
+		RelativeDates:     true,
+		TimeZone:          "",
 	}
 }
 
@@ -96,6 +98,7 @@ func readerSettingsFromSnapshot(snap *settings.Snapshot) readerSettings {
 	out.ShowUnsub = boolValue(settings.KeyShowUnsubscribe, out.ShowUnsub)
 	out.ShowCode = boolValue(settings.KeyShowCodeCopy, out.ShowCode)
 	out.ShowSender = boolValue(settings.KeyShowSenderActions, out.ShowSender)
+	out.ShowSummaryAction = boolValue(settings.KeyShowSummaryAction, out.ShowSummaryAction)
 	out.OneClick = boolValue(settings.KeyOneClickEnabled, out.OneClick)
 	out.CodeDetect = boolValue(settings.KeyCodeDetection, out.CodeDetect)
 	out.MarkReadPolicy = stringValue(settings.KeyMarkReadPolicy, out.MarkReadPolicy)

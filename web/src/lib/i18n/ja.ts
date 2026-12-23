@@ -1267,6 +1267,8 @@ export const ja: Record<MessageKey, string> = {
   'settings.reader.showCodeCopy.description': '確認コードが検出されたときにコピーボタンを表示します。',
   'settings.reader.showSenderActions.label': '送信者のアクションを表示',
   'settings.reader.showSenderActions.description': '関連メールやミュート／振り分けのアクションを表示します。',
+  'settings.reader.showSummaryAction.label': '要約ボタンを表示',
+  'settings.reader.showSummaryAction.description': 'メッセージ表示に AI 要約ボタンを表示します。AI プロバイダーが未設定の場合は AI 設定を開きます。',
   'settings.reader.oneClickUnsubscribe.label': '検証済みのワンクリック配信停止を許可',
   'settings.reader.oneClickUnsubscribe.description': '各メッセージで確認した後にのみ、ワンクリック配信停止を送信します。',
   'settings.reader.codeDetection.label': 'コードをローカルで検出',

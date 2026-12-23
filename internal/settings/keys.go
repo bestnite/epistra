@@ -30,6 +30,7 @@ const (
 	KeyShowUnsubscribe   = "reader.showUnsubscribe"
 	KeyShowCodeCopy      = "reader.showCodeCopy"
 	KeyShowSenderActions = "reader.showSenderActions"
+	KeyShowSummaryAction = "reader.showSummaryAction"
 	KeyOneClickEnabled   = "reader.oneClickUnsubscribe"
 	KeyCodeDetection     = "reader.codeDetection"
 	KeyComposeMode       = "compose.mode"

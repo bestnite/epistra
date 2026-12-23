@@ -362,6 +362,7 @@ export interface ReaderSettings {
   showUnsub: boolean;
   showCode: boolean;
   showSender: boolean;
+  showSummaryAction: boolean;
   oneClick: boolean;
   codeDetect: boolean;
   markReadPolicy: string;

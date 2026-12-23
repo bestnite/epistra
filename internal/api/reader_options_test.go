@@ -44,13 +44,14 @@ func TestReaderSettingsEffectiveOverridesAndFallback(t *testing.T) {
 	}
 
 	readerOptionsSetJSON(t, env, settings.ScopeGlobal, "global", map[string]string{
-		settings.KeyShowUnsubscribe: `false`,
-		settings.KeyAskExternal:     `true`,
-		settings.KeyMarkReadPolicy:  `"manual"`,
-		settings.KeyMarkReadDelay:   `7`,
-		settings.KeyDateFormat:      `"dd/MM/yyyy HH:mm"`,
-		settings.KeyReceiptPolicy:   `"ask"`,
-		settings.KeySensitiveReauth: `true`,
+		settings.KeyShowUnsubscribe:   `false`,
+		settings.KeyShowSummaryAction: `false`,
+		settings.KeyAskExternal:       `true`,
+		settings.KeyMarkReadPolicy:    `"manual"`,
+		settings.KeyMarkReadDelay:     `7`,
+		settings.KeyDateFormat:        `"dd/MM/yyyy HH:mm"`,
+		settings.KeyReceiptPolicy:     `"ask"`,
+		settings.KeySensitiveReauth:   `true`,
 	})
 	readerOptionsSetJSON(t, env, settings.ScopeMailbox, env.mailboxID, map[string]string{
 		settings.KeyShowCodeCopy:   `false`,
@@ -67,19 +68,20 @@ func TestReaderSettingsEffectiveOverridesAndFallback(t *testing.T) {
 	}
 
 	want := readerSettings{
-		ShowUnsub:      false,
-		ShowCode:       false,
-		ShowSender:     true,
-		OneClick:       true,
-		CodeDetect:     true,
-		MarkReadPolicy: "delay",
-		MarkReadDelay:  9,
-		AskExternal:    true,
-		WarnLinks:      false,
-		ReceiptPolicy:  "ask",
-		DateFormat:     "dd/MM/yyyy HH:mm",
-		RelativeDates:  false,
-		TimeZone:       "Asia/Shanghai",
+		ShowUnsub:         false,
+		ShowCode:          false,
+		ShowSender:        true,
+		ShowSummaryAction: false,
+		OneClick:          true,
+		CodeDetect:        true,
+		MarkReadPolicy:    "delay",
+		MarkReadDelay:     9,
+		AskExternal:       true,
+		WarnLinks:         false,
+		ReceiptPolicy:     "ask",
+		DateFormat:        "dd/MM/yyyy HH:mm",
+		RelativeDates:     false,
+		TimeZone:          "Asia/Shanghai",
 	}
 	got = loadReaderSettings(env.ctx, env.core, env.mailboxID)
 	if got == nil || *got != want {
@@ -94,8 +96,8 @@ func TestReaderSettingsEffectiveOverridesAndFallback(t *testing.T) {
 	if err := json.Unmarshal(raw, &decoded); err != nil {
 		t.Fatalf("decode readerSettings: %v", err)
 	}
-	if len(decoded) != 13 {
-		t.Fatalf("readerSettings fields = %d (%s), want 13", len(decoded), raw)
+	if len(decoded) != 14 {
+		t.Fatalf("readerSettings fields = %d (%s), want 14", len(decoded), raw)
 	}
 	for _, forbidden := range []string{"requireReauthForSensitive", "exceptions", "privacy.exceptions", "security."} {
 		if strings.Contains(string(raw), forbidden) {
@@ -256,19 +258,20 @@ func TestMessageDetailReaderSettingsAndTemporaryGrant(t *testing.T) {
 	}
 	rs := wrTestMap(t, doc, "readerSettings")
 	wantSettings := map[string]any{
-		"showUnsub":      false,
-		"showCode":       true,
-		"showSender":     true,
-		"oneClick":       true,
-		"codeDetect":     true,
-		"markReadPolicy": "manual",
-		"markReadDelay":  float64(11),
-		"askExternal":    true,
-		"warnLinks":      true,
-		"receiptPolicy":  "ask",
-		"dateFormat":     "dd/MM/yyyy HH:mm",
-		"relativeDates":  true,
-		"timeZone":       "",
+		"showUnsub":         false,
+		"showCode":          true,
+		"showSender":        true,
+		"showSummaryAction": true,
+		"oneClick":          true,
+		"codeDetect":        true,
+		"markReadPolicy":    "manual",
+		"markReadDelay":     float64(11),
+		"askExternal":       true,
+		"warnLinks":         true,
+		"receiptPolicy":     "ask",
+		"dateFormat":        "dd/MM/yyyy HH:mm",
+		"relativeDates":     true,
+		"timeZone":          "",
 	}
 	if !reflect.DeepEqual(rs, wantSettings) {
 		t.Fatalf("readerSettings = %#v, want %#v", rs, wantSettings)

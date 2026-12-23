@@ -188,7 +188,7 @@
   ));
   const summaryEntry = $derived(detail ? summaryStore.entries[detail.message.id] : undefined);
   const summaryActionVisible = $derived(Boolean(
-    summaryEntry && summaryEntry.loaded && summaryEntry.available && summaryEntry.state !== 'ready'
+    detail && eff.showSummaryAction && summaryEntry?.state !== 'ready'
   ));
   const summaryBusy = $derived(Boolean(summaryEntry && (summaryEntry.state === 'running' || summaryEntry.starting)));
   const senderActionsVisible = $derived(Boolean(detail && eff.showSender && !junkBlocked));
@@ -789,7 +789,12 @@
   let summaryRefreshedId: string | null = null;
   $effect(() => {
     const id = detail?.message.id ?? null;
+    const enabled = eff.showSummaryAction;
     if (!id) {
+      summaryRefreshedId = null;
+      return;
+    }
+    if (!enabled) {
       summaryRefreshedId = null;
       return;
     }
@@ -797,6 +802,23 @@
     summaryRefreshedId = id;
     untrack(() => { void summaryStore.refresh(id); });
   });
+
+  async function startSummaryFromToolbar(): Promise<void> {
+    if (!detail) return;
+    const id = detail.message.id;
+    const entry = summaryStore.entries[id];
+    if (entry?.loaded && !entry.available) {
+      router.navigate('/settings/ai');
+      return;
+    }
+    const outcome = await summaryStore.start(id, false);
+    if (outcome === 'needs_config') {
+      summaryStore.clearRequestError(id);
+      router.navigate('/settings/ai');
+    } else if (outcome === 'failed') {
+      void summaryStore.refresh(id);
+    }
+  }
 
   onDestroy(() => {
     destroyed = true;
@@ -2206,7 +2228,7 @@ hr{border:0;border-top:1px solid ${border};margin:1em 0;}
               variant="outline"
               size="sm"
               disabled={summaryBusy}
-              onclick={() => { if (detail) void summaryStore.start(detail.message.id, false); }}
+              onclick={() => { void startSummaryFromToolbar(); }}
             >
               {#if summaryBusy}
                 <LoaderCircle class="size-3.5 animate-spin" aria-hidden="true" /> {t('summary.generating')}
@@ -2323,7 +2345,9 @@ hr{border:0;border-top:1px solid ${border};margin:1em 0;}
           </div>
         {/if}
 
-        <SummaryCard messageId={detail.message.id} />
+        {#if eff.showSummaryAction}
+          <SummaryCard messageId={detail.message.id} />
+        {/if}
 
         {#if contentMode === 'text'}
           <pre class="mail-prose whitespace-pre-wrap break-words font-sans leading-relaxed">{detail.viewer.plainText || ''}</pre>

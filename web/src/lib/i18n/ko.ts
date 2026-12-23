@@ -1267,6 +1267,8 @@ export const ko: Record<MessageKey, string> = {
   'settings.reader.showCodeCopy.description': '인증 코드가 감지되면 복사 버튼을 표시합니다.',
   'settings.reader.showSenderActions.label': '보낸 사람 작업 표시',
   'settings.reader.showSenderActions.description': '관련 메일 및 음소거/라우팅 작업을 표시합니다.',
+  'settings.reader.showSummaryAction.label': '요약 버튼 표시',
+  'settings.reader.showSummaryAction.description': '메시지 보기에 AI 요약 버튼을 표시합니다. AI 제공자가 설정되지 않은 경우 AI 설정을 엽니다.',
   'settings.reader.oneClickUnsubscribe.label': '확인된 원클릭 수신 거부 허용',
   'settings.reader.oneClickUnsubscribe.description': '각 메시지에서 확인한 후에만 원클릭 수신 거부를 제출합니다.',
   'settings.reader.codeDetection.label': '로컬에서 코드 감지',

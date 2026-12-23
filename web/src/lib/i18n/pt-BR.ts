@@ -1267,6 +1267,8 @@ export const ptBR: Record<MessageKey, string> = {
   'settings.reader.showCodeCopy.description': 'Mostrar um botão de copiar quando um código de verificação for detectado.',
   'settings.reader.showSenderActions.label': 'Mostrar ações do remetente',
   'settings.reader.showSenderActions.description': 'Mostrar e-mails relacionados e ações de silenciar/rotear.',
+  'settings.reader.showSummaryAction.label': 'Mostrar botão de resumo',
+  'settings.reader.showSummaryAction.description': 'Mostra o botão de resumo por IA na visualização da mensagem. Abre as configurações de IA quando nenhum provedor de IA está configurado.',
   'settings.reader.oneClickUnsubscribe.label': 'Permitir cancelamento de inscrição com um clique verificado',
   'settings.reader.oneClickUnsubscribe.description': 'Enviar o cancelamento de inscrição com um clique somente após confirmação em cada mensagem.',
   'settings.reader.codeDetection.label': 'Detectar códigos localmente',
