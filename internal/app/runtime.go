@@ -18,6 +18,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"mail/internal/ai"
 	"mail/internal/auth"
 	"mail/internal/bootstrap"
 	"mail/internal/compose"
@@ -63,6 +64,7 @@ type Core struct {
 	Offline     *offline.Service
 	HeaderIndex *headerindex.Service
 	Realtime    *realtime.Service
+	AI          *ai.Service
 
 	bgCancel context.CancelFunc
 	bgWG     sync.WaitGroup
@@ -385,6 +387,12 @@ func (r *Runtime) assembleCore(profile *bootstrap.Profile, st domain.Store, ciph
 		PublicBaseURL: r.publicBaseURL,
 		Paused:        r.Paused,
 	})
+	aiSvc := ai.New(ai.Config{
+		Store:  st,
+		Reader: readerSvc,
+		Cipher: cipher,
+		Events: r.events,
+	})
 	return &Core{
 		Store:       st,
 		Cipher:      cipher,
@@ -401,6 +409,7 @@ func (r *Runtime) assembleCore(profile *bootstrap.Profile, st domain.Store, ciph
 		Offline:     offlineSvc,
 		HeaderIndex: headerIndexSvc,
 		Realtime:    realtimeSvc,
+		AI:          aiSvc,
 	}, nil
 }
 

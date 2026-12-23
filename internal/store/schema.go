@@ -1,7 +1,7 @@
 package store
 
 // SchemaVersion is the latest schema version known to this binary.
-const SchemaVersion int64 = 8
+const SchemaVersion int64 = 9
 
 type migration struct {
 	Version    int64
@@ -401,6 +401,31 @@ var migrations = []migration{
 		Statements: []string{
 			`ALTER TABLE rules ADD COLUMN targets_json TEXT NOT NULL DEFAULT ''`,
 			`ALTER TABLE notification_jobs ADD COLUMN delivery_json TEXT NOT NULL DEFAULT ''`,
+		},
+	},
+	{
+		Version: 9,
+		Statements: []string{
+			`CREATE TABLE IF NOT EXISTS ai_summaries (
+				mailbox_id TEXT NOT NULL,
+				message_id TEXT NOT NULL,
+				lang TEXT NOT NULL,
+				source_hash TEXT NOT NULL,
+				model TEXT NOT NULL,
+				summary TEXT NOT NULL,
+				created_at BIGINT NOT NULL,
+				updated_at BIGINT NOT NULL,
+				PRIMARY KEY (message_id, lang)
+			)`,
+			`CREATE INDEX IF NOT EXISTS idx_ai_summaries_mailbox ON ai_summaries(mailbox_id)`,
+			`CREATE TABLE IF NOT EXISTS ai_config (
+				id INTEGER PRIMARY KEY CHECK (id = 1),
+				base_url TEXT NOT NULL DEFAULT '',
+				api_key_cipher TEXT NOT NULL DEFAULT '',
+				model TEXT NOT NULL DEFAULT '',
+				summary_language TEXT NOT NULL DEFAULT 'zh-CN',
+				updated_at BIGINT NOT NULL DEFAULT 0
+			)`,
 		},
 	},
 }

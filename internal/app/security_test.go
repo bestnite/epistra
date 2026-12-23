@@ -69,6 +69,16 @@ func TestRotateMasterKeyReencryptsEverySecret(t *testing.T) {
 	if err := core.Store.Destinations().CreateDestination(ctx, dest); err != nil {
 		t.Fatalf("CreateDestination: %v", err)
 	}
+	aiKeySealed, err := oldCipher.Seal([]byte("sk-rotation-secret"), domain.AIAPIKeyAAD)
+	if err != nil {
+		t.Fatalf("seal ai key: %v", err)
+	}
+	if err := core.Store.AIConfig().PutAIConfig(ctx, &domain.AIConfig{
+		BaseURL: "https://ai.example.test/v1", APIKeyCipher: aiKeySealed,
+		Model: "summary-model", SummaryLanguage: "zh-CN", UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("PutAIConfig: %v", err)
+	}
 
 	pgSealed, err := oldCipher.Seal([]byte("pg-secret"), "profile:db-password")
 	if err != nil {
@@ -149,6 +159,16 @@ func TestRotateMasterKeyReencryptsEverySecret(t *testing.T) {
 	}
 	if _, err := oldCipher.Open(gotDest.SecretCiphertext, notifications.SecretAAD(dest.ID)); err == nil {
 		t.Fatal("old cipher still decrypts destination secret")
+	}
+	gotAI, err := core.Store.AIConfig().GetAIConfig(ctx)
+	if err != nil {
+		t.Fatalf("GetAIConfig: %v", err)
+	}
+	if plain, err := newCipher.Open(gotAI.APIKeyCipher, domain.AIAPIKeyAAD); err != nil || string(plain) != "sk-rotation-secret" {
+		t.Fatalf("new cipher ai key = %q err=%v", plain, err)
+	}
+	if _, err := oldCipher.Open(gotAI.APIKeyCipher, domain.AIAPIKeyAAD); err == nil {
+		t.Fatal("old cipher still decrypts ai key")
 	}
 
 	profile, err := rt.Bootstrap().Load()

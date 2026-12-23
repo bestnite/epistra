@@ -29,6 +29,8 @@ func (s *Store) Unsubscribes() domain.UnsubscribeRepo { return &unsubscribeRepo{
 func (s *Store) Receipts() domain.ReceiptRepo         { return &receiptRepo{s} }
 func (s *Store) Stats() domain.StatsRepo              { return &statsRepo{s} }
 func (s *Store) MCPTokens() domain.MCPTokenRepo       { return &mcpTokenRepo{s} }
+func (s *Store) AISummaries() domain.AISummaryRepo    { return &aiSummaryRepo{s} }
+func (s *Store) AIConfig() domain.AIConfigRepo        { return &aiConfigRepo{s} }
 
 type metaRepo struct{ s *Store }
 
@@ -143,6 +145,9 @@ func (r *mailboxRepo) ListMailboxes(ctx context.Context) ([]domain.Mailbox, erro
 }
 
 func (r *mailboxRepo) DeleteMailbox(ctx context.Context, id string) error {
+	if _, err := r.s.exec(ctx, `DELETE FROM ai_summaries WHERE mailbox_id = ?`, id); err != nil {
+		return err
+	}
 	_, err := r.s.exec(ctx, `DELETE FROM mailboxes WHERE id = ?`, id)
 	return err
 }

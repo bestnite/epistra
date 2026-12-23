@@ -46,6 +46,7 @@ internal/realtime/    IMAP/Gmail watchers and Microsoft Graph subscription manag
 internal/notifications/ rule evaluation, privacy filtering, ntfy/webhook jobs and worker
 internal/compose/     drafts, autosave versions, uploads, reply/forward drafts, MIME build, send attempts
 internal/reader/      sanitization, remote-content policy, links, shortcuts, unsubscribe, receipts
+internal/ai/          OpenAI-compatible summary provider, encrypted AI config, summary job state
 internal/app/         composition root, services wiring, maintenance, key rotation, listener manager
 internal/api/         chi + Huma operations, built-in /mcp endpoint, middleware, error mapping, embedded SPA handler
 web/                  Svelte 5 + Vite SPA; web/embed.go embeds web/dist
@@ -450,6 +451,7 @@ All recoverable secrets use `crypto.Cipher.Seal/Open` with these exact AAD strin
 | OAuth client secret in profile (provider `gmail` or `graph`) | `"profile:oauth-client-secret:" + provider` |
 | TOTP secret in profile | `"profile:totp-secret"` |
 | PKCE code verifier in `oauth_states` | `"oauth-state:" + stateHash` |
+| AI provider API key (`ai_config.api_key_cipher`) | `"ai:api-key"` |
 
 The master key file itself is raw 32 bytes (not encrypted), stored separately from
 `profile.json`. Setup unlock codes and one-time reader grants are not persisted.
@@ -517,6 +519,11 @@ and secret (write-only) per provider. Each has a web control.
 Sync interval note: effective interval per mailbox = resolved `sync.intervalMinutes`.
 When settings change, the scheduler recomputes due times immediately; it does not
 restart or launch overlapping runs.
+
+The AI summary provider (base URL, model, write-only API key, summary language) is
+an installation-level secret-bearing configuration managed through
+`/api/ai/config` and the `ai_config` table, not the preference registry, so the
+API key is never returned or exported with preferences.
 
 ## 5. Database tables (behavioral requirements)
 
@@ -598,6 +605,15 @@ restart or launch overlapping runs.
   created_at, last_used_at). Schema migration 6 adds this table. Raw bearer
   tokens are shown once at creation and never persisted; only SHA-256 hashes and
   a short non-secret prefix are stored.
+- `ai_summaries` (mailbox_id, message_id, lang, source_hash, model, summary,
+  created_at, updated_at; PK(message_id, lang); index on mailbox_id). Schema
+  migration 9 adds this table. No foreign key: summaries may exist for an
+  uncached provider message opened from search. Message and mailbox deletion
+  remove matching rows explicitly; a row is valid only while source_hash
+  matches the current plain-text body hash.
+- `ai_config` (singleton row id=1: base_url, api_key_cipher, model,
+  summary_language, updated_at). Schema migration 9 adds this table. The API
+  key is sealed with AAD `"ai:api-key"`; the API layer never returns it.
 
 Timestamps are stored as integer Unix milliseconds (or portable TEXT RFC3339) —
 pick one and keep it consistent; adapters convert to `time.Time`. Booleans as
@@ -717,7 +733,14 @@ opaque notification token and redirect to a validated local SPA route
   - `POST /api/unsubscribe/{actionId}/confirm` → single-use CSRF-protected action bound to session, mailbox, message version, verified destination and method; revalidates everything, records attempt before dispatch, coalesces concurrent/double confirmations for the same message+target. Dispatches POST (application/x-www-form-urlencoded body `List-Unsubscribe=One-Click`) only to the verified URL via `outbound.PublicHTTPSClient` (port 443 public, no redirects/cookies/referrer/auth). Response `{attempt:{id,status:"accepted"|"rejected"|"unknown"|"pending",httpStatus?,detail?,createdAt,updatedAt}, coalesced:bool}`. 2xx → `accepted` ("Request accepted", never "Unsubscribed"); non-2xx rejection; timeouts/disconnects/restart mid-flight → `unknown`, never auto-retried. Confirmations are invalidated on logout/session revoke/permission change/expiry; never switch method after failure.
   - `GET /api/messages/{id}/unsubscribe/attempts` → `{attempts:[UnsubscribeAttempt]}` (redacted).
 - Receipts:
-  - `POST /api/messages/{id}/receipt` `{decision:"send"|"decline"}` → only when policy is `ask` and a single unambiguous `Disposition-Notification-To` target exists; sends RFC 8098 MDN through the normal submission safeguards and dedupes per (mailbox, message, recipient); never sends receipts in response to receipts or twice; returns `{status:"sent"|"declined"|"suppressed"|"failed"|"unknown"|"already_sent", detail?, attemptId?}`. Default policy `never` → suppressed.
+- `POST /api/messages/{id}/receipt` `{decision:"send"|"decline"}` → only when policy is `ask` and a single unambiguous `Disposition-Notification-To` target exists; sends RFC 8098 MDN through the normal submission safeguards and dedupes per (mailbox, message, recipient); never sends receipts in response to receipts or twice; returns `{status:"sent"|"declined"|"suppressed"|"failed"|"unknown"|"already_sent", detail?, attemptId?}`. Default policy `never` → suppressed.
+
+### AI summary endpoints
+
+- `GET /api/ai/config` → `{baseUrl, model, summaryLanguage, apiKeyConfigured, configured}`. Never returns the key. `configured` is base URL and model non-empty.
+- `PUT /api/ai/config` `{baseUrl, model, summaryLanguage, apiKey?, clearApiKey?}` → same view. Validation errors are 422 field errors for `baseUrl`, `model`, `summaryLanguage` or `apiKey`. Empty/omitted `apiKey` keeps the stored key; `clearApiKey:true` clears it. Config is installation-wide and emits the SSE hint `ai-config-changed`.
+- `GET /api/messages/{id}/summary` → `{state:"idle"|"running"|"ready", available, summary?:{text, language, model, updatedAt}, startedAt?, error?}`. `available` is true only when the provider is configured. `summary` appears only for a valid current body hash and language. `error` is a short failure code (`timeout`, `upstream`, `invalid_response`, `unavailable`, `invalid`) from the last attempt for the current message+language. This endpoint never calls the provider.
+- `POST /api/messages/{id}/summary` `{force?:bool}` → same shape. It returns `ready` for a valid cached summary unless `force` is true, `running` when it starts or joins an in-flight job, and never starts a second job for the same message and language. Processing runs in a service-owned goroutine independent of the HTTP request timeout; success is written to `ai_summaries` before the `summary-changed` SSE hint (`running`/`ready`/`failed`) is published. Events carry no summary text. Error responses: 409 `ai_not_configured`/`ai_config_invalid`, 422 `message_no_content`. The in-flight table is process-local; restarting drops running jobs and nothing partial is persisted.
 
 ### 6.4 Drafts, uploads, sends
 
@@ -822,6 +845,8 @@ opaque notification token and redirect to a validated local SPA route
   to the mail server on the same public origin as `publicBaseUrl`.
 
 ## 7. Package behavior requirements (summary)
+
+`internal/ai` owns the OpenAI-compatible provider call, config validation and sealing, prompt construction, body truncation, source hashing and the in-process summary job registry. It reads message text only through `reader.Service.PlainContent` (sanitized plain text, no attachments or remote content). Summary generation is one non-streaming `POST {base_url}/chat/completions` with temperature 0; only success writes a row, and stored output is bounded client-side. Request and upstream body contents are not logged or stored. The event broker carries only identifiers and state categories, never summary text.
 
 - **settings**: registry covers every key above; one typed source of truth. `Snapshot`
   reports effective value and source (`default|global|mailbox`). Changing

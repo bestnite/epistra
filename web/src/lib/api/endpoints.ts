@@ -2,6 +2,8 @@ import { apiFetchBlob, apiRequest, enc, uploadMultipart, withQuery, type QueryPa
 import { apiHooks, type ResourceChange } from './runtime';
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from '@simplewebauthn/browser';
 import type {
+  AIConfig,
+  AIConfigInput,
   ConnectionsResponse,
   ConvertPreview,
   DatabaseConfigInput,
@@ -47,6 +49,8 @@ import type {
   SignatureValue,
   StatusResponse,
   StatusSummary,
+  SummarizeInput,
+  SummaryStateResponse,
   TotpSetupResponse,
   UnsubscribeAttempt,
   UnsubscribeConfirmResult,
@@ -251,7 +255,9 @@ export const api = {
         target,
         imageIds
       }),
-    remoteRevoke: (id: string) => DELETE<{ ok: boolean }>(`/api/messages/${enc(id)}/remote-grant`)
+    remoteRevoke: (id: string) => DELETE<{ ok: boolean }>(`/api/messages/${enc(id)}/remote-grant`),
+    summary: (id: string) => GET<SummaryStateResponse>(`/api/messages/${enc(id)}/summary`),
+    summarize: (id: string, input: SummarizeInput = {}) => POST<SummaryStateResponse>(`/api/messages/${enc(id)}/summary`, input)
   },
   privacy: {
     exceptions: (mailboxId?: string) => GET<PrivacyExceptionsResponse>('/api/privacy/exceptions', { mailboxId }),
@@ -444,6 +450,10 @@ export const api = {
     createToken: (input: { name?: string; scopes: string[] }) =>
       POST<{ token: string; mcpToken: MCPToken }>('/api/mcp/tokens', input),
     revokeToken: (id: string) => DELETE<{ ok: boolean }>(`/api/mcp/tokens/${enc(id)}`)
+  },
+  ai: {
+    getConfig: () => GET<AIConfig>('/api/ai/config'),
+    putConfig: (input: AIConfigInput) => PUT<AIConfig>('/api/ai/config', input)
   }
 };
 
