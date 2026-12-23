@@ -83,6 +83,7 @@ func (e *GenerationError) Error() string {
 type Store interface {
 	AISummaries() domain.AISummaryRepo
 	AIConfig() domain.AIConfigRepo
+	Messages() domain.MessageRepo
 }
 
 // Reader extracts the sanitized plain text of a message.
@@ -513,6 +514,30 @@ func (s *Service) summaryRepo() (domain.AISummaryRepo, error) {
 	return s.cfg.Store.AISummaries(), nil
 }
 
+// messageExistsLocally reports whether the message has local metadata. It
+// avoids loading content for cached messages; callers fall back to the reader
+// for search results that were never persisted.
+func (s *Service) messageExistsLocally(ctx context.Context, messageID string) (bool, error) {
+	if s.cfg.Store == nil || s.cfg.Store.Messages() == nil {
+		return false, nil
+	}
+	mailboxID, _, err := domain.ParseMessageID(messageID)
+	if err != nil {
+		return false, nil
+	}
+	meta, err := s.cfg.Store.Messages().GetMessage(ctx, messageID)
+	if err != nil {
+		if errors.Is(err, domain.ErrNotFound) {
+			return false, nil
+		}
+		return false, domain.Errorf(domain.ErrUnavailable, "message metadata lookup failed")
+	}
+	if meta == nil || meta.MailboxID != mailboxID {
+		return false, nil
+	}
+	return true, nil
+}
+
 // GetSummary returns the stored summary for messageID. The summary is bound to
 // the message ID alone: provider settings, prompt text and interface language
 // never hide or invalidate it. Availability is false only when no summary has
@@ -554,11 +579,17 @@ func (s *Service) GetSummary(ctx context.Context, messageID string) (*SummaryVie
 	}
 	// Without a stored summary there is no reason to accept unknown IDs as a
 	// valid empty summary state.
-	if s.cfg.Reader == nil {
-		return nil, domain.Errorf(domain.ErrUnavailable, "message reader is unavailable")
-	}
-	if _, err := s.cfg.Reader.PlainContent(ctx, messageID); err != nil {
+	exists, err := s.messageExistsLocally(ctx, messageID)
+	if err != nil {
 		return nil, err
+	}
+	if !exists {
+		if s.cfg.Reader == nil {
+			return nil, domain.Errorf(domain.ErrUnavailable, "message reader is unavailable")
+		}
+		if _, err := s.cfg.Reader.PlainContent(ctx, messageID); err != nil {
+			return nil, err
+		}
 	}
 	cfg, err := s.loadConfig(ctx)
 	if err != nil {

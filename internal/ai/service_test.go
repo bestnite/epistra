@@ -26,11 +26,13 @@ import (
 type fakeReader struct {
 	mu       sync.Mutex
 	contents map[string]string
+	calls    int
 }
 
 func (f *fakeReader) PlainContent(ctx context.Context, messageID string) (*reader.PlainContent, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.calls++
 	text, ok := f.contents[messageID]
 	if !ok {
 		return nil, domain.Errorf(domain.ErrNotFound, "message not found")
@@ -40,6 +42,12 @@ func (f *fakeReader) PlainContent(ctx context.Context, messageID string) (*reade
 		FromName: "Alice", FromAddress: "alice@example.test",
 		Date: time.Date(2026, 3, 1, 9, 0, 0, 0, time.UTC), Text: text,
 	}, nil
+}
+
+func (f *fakeReader) Calls() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.calls
 }
 
 type testService struct {
@@ -550,6 +558,197 @@ func TestSummaryFailureAndRecovery(t *testing.T) {
 	ts.reader.mu.Unlock()
 	if _, err := ts.svc.StartSummary(ctx, "m_empty", "en", false); !errors.Is(err, ai.ErrNoContent) {
 		t.Fatalf("empty body err = %v, want ErrNoContent", err)
+	}
+}
+
+func seedLocalMessage(t *testing.T, ts *testService, providerID string) string {
+	t.Helper()
+	id := domain.MessageID("mb1", providerID)
+	now := time.Now().UTC()
+	err := ts.store.Messages().UpsertMessage(context.Background(), &domain.MessageMeta{
+		ID:          id,
+		MailboxID:   "mb1",
+		ProviderID:  providerID,
+		Subject:     "Local message",
+		FromAddress: "alice@example.test",
+		ReceivedAt:  now,
+		CachedAt:    now,
+	})
+	if err != nil {
+		t.Fatalf("seed local message: %v", err)
+	}
+	return id
+}
+
+func setReaderContent(ts *testService, id, text string) {
+	ts.reader.mu.Lock()
+	ts.reader.contents[id] = text
+	ts.reader.mu.Unlock()
+}
+
+func TestGetSummaryLocalMetadataAvoidsReaderAndModel(t *testing.T) {
+	ts := newTestService(t)
+	ctx := context.Background()
+	localID := seedLocalMessage(t, ts, "local-stored")
+
+	// No summary and AI unconfigured: local metadata alone proves existence.
+	view, err := ts.svc.GetSummary(ctx, localID)
+	if err != nil {
+		t.Fatalf("get unconfigured local summary: %v", err)
+	}
+	if view.State != ai.SummaryStateIdle || view.Available || view.Summary != nil {
+		t.Fatalf("unexpected unconfigured local view: %+v", view)
+	}
+	if calls := ts.reader.Calls(); calls != 0 {
+		t.Fatalf("reader loaded content for local metadata: calls=%d", calls)
+	}
+
+	// Stored summary is returned without loading content.
+	now := time.Now().UTC()
+	if err := ts.store.AISummaries().PutAISummary(ctx, &domain.AISummary{
+		MailboxID: "mb1", MessageID: localID, Model: "model-a", Summary: "- stored",
+		CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("store summary: %v", err)
+	}
+	before := ts.reader.Calls()
+	view, err = ts.svc.GetSummary(ctx, localID)
+	if err != nil {
+		t.Fatalf("get stored local summary: %v", err)
+	}
+	if view.State != ai.SummaryStateReady || view.Summary == nil || view.Summary.Text != "- stored" {
+		t.Fatalf("unexpected stored local view: %+v", view)
+	}
+	if calls := ts.reader.Calls(); calls != before {
+		t.Fatalf("reader called for stored summary: calls=%d want=%d", calls, before)
+	}
+
+	// A running job is observed without another content load or model call.
+	runningID := seedLocalMessage(t, ts, "local-running")
+	setReaderContent(ts, runningID, "Body for running")
+	var upstreamCalls atomic.Int32
+	entered := make(chan struct{}, 1)
+	release := make(chan struct{})
+	released := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamCalls.Add(1)
+		entered <- struct{}{}
+		<-release
+		writeOpenAIResponse(w, "- running summary")
+	}))
+	defer srv.Close()
+	defer func() {
+		if !released {
+			close(release)
+		}
+	}()
+	if _, err := ts.svc.UpdateConfig(ctx, ai.ConfigInput{BaseURL: srv.URL + "/v1", Model: "model-a"}); err != nil {
+		t.Fatalf("config running: %v", err)
+	}
+	if _, err := ts.svc.StartSummary(ctx, runningID, "en", false); err != nil {
+		t.Fatalf("start running: %v", err)
+	}
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("upstream call did not start")
+	}
+	before = ts.reader.Calls()
+	modelCalls := upstreamCalls.Load()
+	view, err = ts.svc.GetSummary(ctx, runningID)
+	if err != nil {
+		t.Fatalf("get running local summary: %v", err)
+	}
+	if view.State != ai.SummaryStateRunning || view.StartedAt == nil || view.Summary != nil {
+		t.Fatalf("unexpected running local view: %+v", view)
+	}
+	if calls := ts.reader.Calls(); calls != before {
+		t.Fatalf("reader called while job running: calls=%d want=%d", calls, before)
+	}
+	if calls := upstreamCalls.Load(); calls != modelCalls {
+		t.Fatalf("GetSummary called the model: calls=%d want=%d", calls, modelCalls)
+	}
+	close(release)
+	released = true
+	waitSummary(t, ts.svc, runningID, func(v *ai.SummaryView) bool { return v.State == ai.SummaryStateReady })
+
+	// A failed generation is reported without loading content or calling the model.
+	failedID := seedLocalMessage(t, ts, "local-failed")
+	setReaderContent(ts, failedID, "Body for failed")
+	var failCalls atomic.Int32
+	failSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		failCalls.Add(1)
+		http.Error(w, "upstream secret body", http.StatusInternalServerError)
+	}))
+	defer failSrv.Close()
+	if _, err := ts.svc.UpdateConfig(ctx, ai.ConfigInput{BaseURL: failSrv.URL + "/v1", Model: "model-a"}); err != nil {
+		t.Fatalf("config failed: %v", err)
+	}
+	if _, err := ts.svc.StartSummary(ctx, failedID, "en", false); err != nil {
+		t.Fatalf("start failed: %v", err)
+	}
+	failed := waitSummary(t, ts.svc, failedID, func(v *ai.SummaryView) bool {
+		return v.State == ai.SummaryStateIdle && v.Error != ""
+	})
+	if failed.Error != "upstream" {
+		t.Fatalf("failure code = %q, want upstream", failed.Error)
+	}
+	before = ts.reader.Calls()
+	modelCalls = failCalls.Load()
+	view, err = ts.svc.GetSummary(ctx, failedID)
+	if err != nil {
+		t.Fatalf("get failed local summary: %v", err)
+	}
+	if view.State != ai.SummaryStateIdle || view.Error != "upstream" || view.Summary != nil {
+		t.Fatalf("unexpected failed local view: %+v", view)
+	}
+	if calls := ts.reader.Calls(); calls != before {
+		t.Fatalf("reader called for failed job: calls=%d want=%d", calls, before)
+	}
+	if calls := failCalls.Load(); calls != modelCalls {
+		t.Fatalf("GetSummary retried the model: calls=%d want=%d", calls, modelCalls)
+	}
+}
+
+func TestGetSummaryFallsBackToReaderForUnstoredMessages(t *testing.T) {
+	ts := newTestService(t)
+	ctx := context.Background()
+
+	unknownID := domain.MessageID("mb1", "missing-local")
+	if _, err := ts.svc.GetSummary(ctx, unknownID); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("unknown message err = %v, want ErrNotFound", err)
+	}
+
+	searchID := domain.MessageID("mb1", "search-only")
+	setReaderContent(ts, searchID, "Search result body")
+	before := ts.reader.Calls()
+	view, err := ts.svc.GetSummary(ctx, searchID)
+	if err != nil {
+		t.Fatalf("get unstored search message: %v", err)
+	}
+	if view.State != ai.SummaryStateIdle || view.Available || view.Summary != nil {
+		t.Fatalf("unexpected unstored unconfigured view: %+v", view)
+	}
+	if calls := ts.reader.Calls(); calls != before+1 {
+		t.Fatalf("reader calls for unstored message = %d, want %d", calls, before+1)
+	}
+
+	if _, err := ts.svc.UpdateConfig(ctx, ai.ConfigInput{BaseURL: "https://api.example.test/v1", Model: "model-a"}); err != nil {
+		t.Fatalf("config: %v", err)
+	}
+	before = ts.reader.Calls()
+	view, err = ts.svc.GetSummary(ctx, searchID)
+	if err != nil {
+		t.Fatalf("get configured unstored search message: %v", err)
+	}
+	if view.State != ai.SummaryStateIdle || !view.Available || view.Summary != nil {
+		t.Fatalf("unexpected unstored configured view: %+v", view)
+	}
+	if calls := ts.reader.Calls(); calls != before+1 {
+		t.Fatalf("reader calls for configured unstored message = %d, want %d", calls, before+1)
+	}
+	if _, err := ts.store.AISummaries().GetAISummary(ctx, searchID); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("GetSummary generated a summary for an unstored message: err=%v", err)
 	}
 }
 
