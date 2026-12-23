@@ -110,7 +110,7 @@ class SummaryStore {
           this.refreshAgain.delete(id);
           const gen = this.nextSeq(id);
           try {
-            const res = await api.messages.summary(id, currentLocale());
+            const res = await api.messages.summary(id);
             if (gen >= (this.applied.get(id) ?? 0)) {
               this.applied.set(id, gen);
               this.apply(id, res);

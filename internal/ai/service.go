@@ -1,13 +1,11 @@
-// Package ai provides the installation-wide OpenAI-compatible configuration
-// and on-demand message summaries. Summary generation runs in a service-owned
+// Package ai provides the installation-wide model provider configuration and
+// on-demand message summaries. Summary generation runs in a service-owned
 // goroutine so it survives page navigation; callers observe its state through
 // GetSummary and the summary-changed event.
 package ai
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
@@ -28,8 +26,12 @@ const (
 	SummaryStateRunning = "running"
 	SummaryStateReady   = "ready"
 
+	ProviderOpenAI    = "openai"
+	ProviderAnthropic = "anthropic"
+
 	languagePlaceholder   = "{{language}}"
 	defaultSummaryTimeout = 60 * time.Second
+	thinkingTimeout       = 120 * time.Second
 	maxSummaryInputRunes  = 24000
 	summaryHeadRunes      = 16000
 	summaryTailRunes      = 8000
@@ -80,9 +82,10 @@ type Config struct {
 
 // Service owns the AI configuration and in-flight summary jobs.
 type Service struct {
-	cfg    Config
-	client *http.Client
-	now    func() time.Time
+	cfg            Config
+	client         *http.Client
+	now            func() time.Time
+	defaultTimeout bool
 
 	mu       sync.Mutex
 	jobs     map[string]*summaryJob
@@ -102,31 +105,39 @@ func New(cfg Config) *Service {
 		failures: map[string]string{},
 	}
 	if s.client == nil {
-		s.client = &http.Client{Timeout: defaultSummaryTimeout}
+		// Request deadlines come from the per-generation context so a thinking
+		// request can use a longer deadline than a regular one.
+		s.client = &http.Client{}
 	}
 	if s.now == nil {
 		s.now = time.Now
 	}
 	if s.cfg.Timeout <= 0 {
 		s.cfg.Timeout = defaultSummaryTimeout
+		s.defaultTimeout = true
 	}
 	return s
 }
 
 // ConfigView is the non-secret AI configuration returned to the web UI.
 type ConfigView struct {
+	Provider         string `json:"provider"`
 	BaseURL          string `json:"baseUrl"`
 	Model            string `json:"model"`
+	Thinking         string `json:"thinking"`
 	SystemPrompt     string `json:"systemPrompt"`
 	APIKeyConfigured bool   `json:"apiKeyConfigured"`
 	Configured       bool   `json:"configured"`
 }
 
 // ConfigInput updates the singleton AI configuration. An empty APIKey keeps
-// the stored key unless ClearAPIKey is set.
+// the stored key unless ClearAPIKey is set. An empty Provider keeps the stored
+// provider (or defaults to OpenAI-compatible on first configuration).
 type ConfigInput struct {
+	Provider     string  `json:"provider,omitempty"`
 	BaseURL      string  `json:"baseUrl"`
 	Model        string  `json:"model"`
+	Thinking     *string `json:"thinking,omitempty"`
 	SystemPrompt *string `json:"systemPrompt,omitempty"`
 	APIKey       string  `json:"apiKey,omitempty"`
 	ClearAPIKey  bool    `json:"clearApiKey,omitempty"`
@@ -200,9 +211,15 @@ func configView(cfg *domain.AIConfig) *ConfigView {
 	if cfg == nil {
 		cfg = &domain.AIConfig{}
 	}
+	provider := cfg.Provider
+	if provider == "" {
+		provider = ProviderOpenAI
+	}
 	view := &ConfigView{
+		Provider:         provider,
 		BaseURL:          cfg.BaseURL,
 		Model:            cfg.Model,
+		Thinking:         cfg.Thinking,
 		SystemPrompt:     effectiveSummaryPrompt(cfg.SummaryPrompt),
 		APIKeyConfigured: cfg.APIKeyCipher != "",
 	}
@@ -279,6 +296,30 @@ func validateBaseURL(raw string) (string, error) {
 	return out, nil
 }
 
+func validProvider(provider string) bool {
+	return provider == ProviderOpenAI || provider == ProviderAnthropic
+}
+
+func validThinking(level string) bool {
+	switch level {
+	case "", "low", "medium", "high", "max":
+		return true
+	default:
+		return false
+	}
+}
+
+// normalizeBaseURL adapts the stored base URL to the path convention of the
+// selected protocol. The OpenAI SDK appends chat/completions to a base that
+// normally ends in /v1; the Anthropic SDK appends v1/messages itself, so a
+// pasted /v1 suffix would otherwise produce /v1/v1/messages.
+func normalizeBaseURL(baseURL, provider string) string {
+	if provider == ProviderAnthropic {
+		return strings.TrimSuffix(baseURL, "/v1")
+	}
+	return baseURL
+}
+
 // UpdateConfig validates and persists the AI configuration. An empty API key
 // preserves the existing sealed key unless ClearAPIKey is true.
 func (s *Service) UpdateConfig(ctx context.Context, in ConfigInput) (*ConfigView, error) {
@@ -289,10 +330,31 @@ func (s *Service) UpdateConfig(ctx context.Context, in ConfigInput) (*ConfigView
 	if err != nil {
 		return nil, err
 	}
+	provider := existing.Provider
+	if provider == "" {
+		provider = ProviderOpenAI
+	}
+	if rawProvider := strings.ToLower(strings.TrimSpace(in.Provider)); rawProvider != "" {
+		if !validProvider(rawProvider) {
+			return nil, &domain.ValidationError{Fields: []domain.FieldError{{Field: "provider", Message: "select a supported AI provider protocol"}}}
+		}
+		provider = rawProvider
+	}
+	thinking := existing.Thinking
+	if in.Thinking != nil {
+		level := strings.ToLower(strings.TrimSpace(*in.Thinking))
+		if !validThinking(level) {
+			return nil, &domain.ValidationError{Fields: []domain.FieldError{{Field: "thinking", Message: "select a supported thinking level"}}}
+		}
+		thinking = level
+	} else if !validThinking(thinking) {
+		thinking = ""
+	}
 	baseURL, err := validateBaseURL(in.BaseURL)
 	if err != nil {
 		return nil, err
 	}
+	baseURL = normalizeBaseURL(baseURL, provider)
 	modelName := strings.TrimSpace(in.Model)
 	if len(modelName) > 200 || hasControl(modelName) {
 		return nil, &domain.ValidationError{Fields: []domain.FieldError{{Field: "model", Message: "enter a valid model name"}}}
@@ -326,6 +388,8 @@ func (s *Service) UpdateConfig(ctx context.Context, in ConfigInput) (*ConfigView
 		BaseURL:       baseURL,
 		APIKeyCipher:  cipherText,
 		Model:         modelName,
+		Provider:      provider,
+		Thinking:      thinking,
 		SummaryPrompt: summaryPrompt,
 		UpdatedAt:     now,
 	}
@@ -336,15 +400,6 @@ func (s *Service) UpdateConfig(ctx context.Context, in ConfigInput) (*ConfigView
 		s.cfg.Events.Publish("ai-config-changed", map[string]any{})
 	}
 	return configView(next), nil
-}
-
-func messageKey(messageID, promptHash string) string {
-	return messageID + "\x00" + promptHash
-}
-
-func sourceHash(text string) string {
-	sum := sha256.Sum256([]byte(text))
-	return hex.EncodeToString(sum[:])
 }
 
 func (s *Service) providerConfig(ctx context.Context, uiLocale string) (*providerConfig, error) {
@@ -372,20 +427,22 @@ func (s *Service) providerConfig(ctx context.Context, uiLocale string) (*provide
 		apiKey = string(plain)
 	}
 	return &providerConfig{
+		Provider:     view.Provider,
 		BaseURL:      cfg.BaseURL,
 		APIKey:       apiKey,
 		Model:        cfg.Model,
+		Thinking:     cfg.Thinking,
 		SystemPrompt: finalPrompt,
-		PromptHash:   sourceHash(finalPrompt),
 	}, nil
 }
 
 type providerConfig struct {
+	Provider     string
 	BaseURL      string
 	APIKey       string
 	Model        string
+	Thinking     string
 	SystemPrompt string
-	PromptHash   string
 }
 
 func (s *Service) summaryRepo() (domain.AISummaryRepo, error) {
@@ -395,60 +452,28 @@ func (s *Service) summaryRepo() (domain.AISummaryRepo, error) {
 	return s.cfg.Store.AISummaries(), nil
 }
 
-// GetSummary returns the authoritative summary state for messageID under the
-// summary variant selected by the caller's interface language.
-func (s *Service) GetSummary(ctx context.Context, messageID, uiLocale string) (*SummaryView, error) {
-	if err := validateUILocale(uiLocale); err != nil {
-		return nil, err
-	}
-	cfg, err := s.loadConfig(ctx)
-	if err != nil {
-		return nil, err
-	}
-	view := configView(cfg)
-	if !view.Configured {
-		return &SummaryView{State: SummaryStateIdle, Available: false}, nil
-	}
-	finalPrompt, err := renderSummaryPrompt(effectiveSummaryPrompt(cfg.SummaryPrompt), uiLocale)
-	if err != nil {
-		return nil, err
-	}
-	promptHash := sourceHash(finalPrompt)
-	if s.cfg.Reader == nil {
-		return nil, domain.Errorf(domain.ErrUnavailable, "message reader is unavailable")
-	}
+// GetSummary returns the stored summary for messageID. The summary is bound to
+// the message ID alone: provider settings, prompt text and interface language
+// never hide or invalidate it. Availability is false only when no summary has
+// been generated yet and the model provider is not configured.
+func (s *Service) GetSummary(ctx context.Context, messageID string) (*SummaryView, error) {
 	repo, err := s.summaryRepo()
 	if err != nil {
 		return nil, err
 	}
-	content, err := s.cfg.Reader.PlainContent(ctx, messageID)
-	if err != nil {
-		return nil, err
-	}
-	hash := sourceHash(content.Text)
-
-	var stored *domain.AISummary
-	row, err := repo.GetAISummary(ctx, messageID, promptHash)
+	row, err := repo.GetAISummary(ctx, messageID)
 	if err != nil && !errors.Is(err, domain.ErrNotFound) {
 		return nil, err
 	}
-	if row != nil && row.SourceHash == hash {
-		stored = row
-	}
 
-	key := messageKey(messageID, promptHash)
 	s.mu.Lock()
-	job := s.jobs[key]
-	failure := s.failures[key]
+	job := s.jobs[messageID]
+	failure := s.failures[messageID]
 	s.mu.Unlock()
 
 	out := &SummaryView{Available: true, Error: failure}
-	if stored != nil {
-		out.Summary = &SummaryResult{
-			Text:      stored.Summary,
-			Model:     stored.Model,
-			UpdatedAt: stored.UpdatedAt,
-		}
+	if row != nil {
+		out.Summary = &SummaryResult{Text: row.Summary, Model: row.Model, UpdatedAt: row.UpdatedAt}
 	}
 	if job != nil {
 		out.State = SummaryStateRunning
@@ -456,22 +481,69 @@ func (s *Service) GetSummary(ctx context.Context, messageID, uiLocale string) (*
 		out.StartedAt = &started
 		return out, nil
 	}
-	if stored != nil {
+	if row != nil {
 		out.State = SummaryStateReady
 		return out, nil
 	}
+	if failure != "" {
+		// A failed generation proves a provider was configured; keep the error
+		// visible even if the configuration was later cleared.
+		out.State = SummaryStateIdle
+		return out, nil
+	}
+	// Without a stored summary there is no reason to accept unknown IDs as a
+	// valid empty summary state.
+	if s.cfg.Reader == nil {
+		return nil, domain.Errorf(domain.ErrUnavailable, "message reader is unavailable")
+	}
+	if _, err := s.cfg.Reader.PlainContent(ctx, messageID); err != nil {
+		return nil, err
+	}
+	cfg, err := s.loadConfig(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out.Available = configView(cfg).Configured
 	out.State = SummaryStateIdle
 	return out, nil
 }
 
 // StartSummary starts (or joins the in-flight) summary generation for one
-// message. It returns immediately with the running or ready state.
+// message. Without force, an existing stored summary is returned as-is. With
+// force, a new generation replaces the stored summary on success; a failure
+// keeps the previous summary in place.
 func (s *Service) StartSummary(ctx context.Context, messageID, uiLocale string, force bool) (*SummaryView, error) {
-	provider, err := s.providerConfig(ctx, uiLocale)
+	repo, err := s.summaryRepo()
 	if err != nil {
 		return nil, err
 	}
-	repo, err := s.summaryRepo()
+	row, err := repo.GetAISummary(ctx, messageID)
+	if err != nil && !errors.Is(err, domain.ErrNotFound) {
+		return nil, err
+	}
+
+	view := &SummaryView{Available: true}
+	if row != nil {
+		view.Summary = &SummaryResult{Text: row.Summary, Model: row.Model, UpdatedAt: row.UpdatedAt}
+	}
+
+	s.mu.Lock()
+	job := s.jobs[messageID]
+	failure := s.failures[messageID]
+	s.mu.Unlock()
+	if job != nil {
+		view.State = SummaryStateRunning
+		started := job.startedAt
+		view.StartedAt = &started
+		return view, nil
+	}
+	if !force && row != nil {
+		view.State = SummaryStateReady
+		view.Error = failure
+		return view, nil
+	}
+
+	provider, err := s.providerConfig(ctx, uiLocale)
 	if err != nil {
 		return nil, err
 	}
@@ -485,49 +557,28 @@ func (s *Service) StartSummary(ctx context.Context, messageID, uiLocale string, 
 	if strings.TrimSpace(content.Text) == "" {
 		return nil, ErrNoContent
 	}
-	hash := sourceHash(content.Text)
-	promptHash := provider.PromptHash
-	key := messageKey(messageID, promptHash)
-
-	var valid *domain.AISummary
-	row, err := repo.GetAISummary(ctx, messageID, promptHash)
-	if err != nil && !errors.Is(err, domain.ErrNotFound) {
-		return nil, err
-	}
-	if row != nil && row.SourceHash == hash {
-		valid = row
-	}
 
 	now := s.now().UTC()
-	view := &SummaryView{Available: true}
-	if valid != nil {
-		view.Summary = &SummaryResult{Text: valid.Summary, Model: valid.Model, UpdatedAt: valid.UpdatedAt}
-	}
-
 	s.mu.Lock()
-	if job := s.jobs[key]; job != nil {
+	if job := s.jobs[messageID]; job != nil {
 		started := job.startedAt
 		s.mu.Unlock()
 		view.State = SummaryStateRunning
 		view.StartedAt = &started
 		return view, nil
 	}
-	if !force && valid != nil {
-		s.mu.Unlock()
-		view.State = SummaryStateReady
-		return view, nil
-	}
 	started := now
-	s.jobs[key] = &summaryJob{startedAt: started}
-	delete(s.failures, key)
+	s.jobs[messageID] = &summaryJob{startedAt: started}
+	delete(s.failures, messageID)
 	s.mu.Unlock()
 
 	view.State = SummaryStateRunning
+	view.Error = ""
 	view.StartedAt = &started
 	s.publish(messageID, SummaryStateRunning)
 
 	contentCopy := *content
-	go s.runSummary(key, messageID, promptHash, provider, contentCopy, hash)
+	go s.runSummary(messageID, provider, contentCopy)
 	return view, nil
 }
 
@@ -541,8 +592,12 @@ func (s *Service) publish(messageID, state string) {
 	})
 }
 
-func (s *Service) runSummary(key, messageID, promptHash string, provider *providerConfig, content reader.PlainContent, hash string) {
-	ctx, cancel := context.WithTimeout(context.Background(), s.cfg.Timeout)
+func (s *Service) runSummary(messageID string, provider *providerConfig, content reader.PlainContent) {
+	timeout := s.cfg.Timeout
+	if provider.Thinking != "" && s.defaultTimeout && timeout < thinkingTimeout {
+		timeout = thinkingTimeout
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
 	text, code := s.generateSummary(ctx, provider, &content)
@@ -551,14 +606,12 @@ func (s *Service) runSummary(key, messageID, promptHash string, provider *provid
 		repo := s.cfg.Store.AISummaries()
 		saveCtx, cancelSave := context.WithTimeout(context.Background(), 5*time.Second)
 		err := repo.PutAISummary(saveCtx, &domain.AISummary{
-			MailboxID:  content.MailboxID,
-			MessageID:  messageID,
-			PromptHash: promptHash,
-			SourceHash: hash,
-			Model:      provider.Model,
-			Summary:    text,
-			CreatedAt:  now,
-			UpdatedAt:  now,
+			MailboxID: content.MailboxID,
+			MessageID: messageID,
+			Model:     provider.Model,
+			Summary:   text,
+			CreatedAt: now,
+			UpdatedAt: now,
 		})
 		cancelSave()
 		if err != nil {
@@ -566,11 +619,11 @@ func (s *Service) runSummary(key, messageID, promptHash string, provider *provid
 		}
 	}
 	s.mu.Lock()
-	delete(s.jobs, key)
+	delete(s.jobs, messageID)
 	if code == "" {
-		delete(s.failures, key)
+		delete(s.failures, messageID)
 	} else {
-		s.failures[key] = code
+		s.failures[messageID] = code
 	}
 	s.mu.Unlock()
 	if code == "" {
@@ -604,7 +657,7 @@ func cleanField(s string) string {
 	return s
 }
 
-func buildSummaryMessages(provider *providerConfig, content *reader.PlainContent) ([]chatMessage, error) {
+func buildSummaryPrompt(provider *providerConfig, content *reader.PlainContent) summaryPrompt {
 	system := strings.TrimSpace(provider.SystemPrompt)
 	if system == "" {
 		system = defaultSummaryPrompt
@@ -630,8 +683,5 @@ func buildSummaryMessages(provider *providerConfig, content *reader.PlainContent
 	user.WriteString("\n<<<EMAIL_BODY\n")
 	user.WriteString(body)
 	user.WriteString("\nEMAIL_BODY>>>\n")
-	return []chatMessage{
-		{Role: "system", Content: system},
-		{Role: "user", Content: user.String()},
-	}, nil
+	return summaryPrompt{System: system, User: user.String()}
 }

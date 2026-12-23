@@ -1,7 +1,7 @@
 package store
 
 // SchemaVersion is the latest schema version known to this binary.
-const SchemaVersion int64 = 11
+const SchemaVersion int64 = 12
 
 type migration struct {
 	Version    int64
@@ -463,6 +463,33 @@ var migrations = []migration{
 				SELECT id, base_url, api_key_cipher, model, summary_prompt, updated_at FROM ai_config`,
 			`DROP TABLE ai_config`,
 			`ALTER TABLE ai_config_v2 RENAME TO ai_config`,
+		},
+	},
+	{
+		Version: 12,
+		Statements: []string{
+			`CREATE TABLE ai_summaries_v3 (
+				mailbox_id TEXT NOT NULL,
+				message_id TEXT NOT NULL,
+				model TEXT NOT NULL,
+				summary TEXT NOT NULL,
+				created_at BIGINT NOT NULL,
+				updated_at BIGINT NOT NULL,
+				PRIMARY KEY (message_id)
+			)`,
+			`INSERT INTO ai_summaries_v3 (mailbox_id, message_id, model, summary, created_at, updated_at)
+				SELECT mailbox_id, message_id, model, summary, created_at, updated_at
+				FROM (
+					SELECT mailbox_id, message_id, model, summary, created_at, updated_at,
+						ROW_NUMBER() OVER (PARTITION BY message_id ORDER BY updated_at DESC, prompt_hash DESC) AS rn
+					FROM ai_summaries
+				) ranked
+				WHERE rn = 1`,
+			`DROP TABLE ai_summaries`,
+			`ALTER TABLE ai_summaries_v3 RENAME TO ai_summaries`,
+			`CREATE INDEX idx_ai_summaries_mailbox ON ai_summaries(mailbox_id)`,
+			`ALTER TABLE ai_config ADD COLUMN provider TEXT NOT NULL DEFAULT 'openai'`,
+			`ALTER TABLE ai_config ADD COLUMN thinking TEXT NOT NULL DEFAULT ''`,
 		},
 	},
 }

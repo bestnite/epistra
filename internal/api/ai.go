@@ -68,9 +68,8 @@ func (s *Server) handleAIConfigPut(ctx context.Context, in *aiConfigPutInput) (*
 }
 
 type messageSummaryGetInput struct {
-	Session  string `cookie:"mail_session"`
-	ID       string `path:"id"`
-	UILocale string `query:"uiLocale"`
+	Session string `cookie:"mail_session"`
+	ID      string `path:"id"`
 }
 
 type messageSummaryOutput struct {
@@ -85,7 +84,7 @@ func (s *Server) handleMessageSummaryGet(ctx context.Context, in *messageSummary
 	if core.AI == nil {
 		return nil, APIError(http.StatusServiceUnavailable, "unavailable", "AI service is unavailable")
 	}
-	view, err := core.AI.GetSummary(ctx, in.ID, in.UILocale)
+	view, err := core.AI.GetSummary(ctx, in.ID)
 	if err != nil {
 		return nil, mapAIError(err)
 	}
@@ -132,7 +131,7 @@ func init() {
 			OperationID: "ai-config-put",
 			Method:      http.MethodPut,
 			Path:        "/api/ai/config",
-			Summary:     "Update the OpenAI-compatible provider configuration",
+			Summary:     "Update the AI provider configuration",
 			Tags:        []string{"ai"},
 			Errors:      []int{400, 401, 403, 422, 503},
 		}), s.handleAIConfigPut)

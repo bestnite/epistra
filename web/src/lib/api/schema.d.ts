@@ -13,7 +13,7 @@ export interface paths {
         };
         /** Read the AI provider configuration without secrets */
         get: operations["ai-config-get"];
-        /** Update the OpenAI-compatible provider configuration */
+        /** Update the AI provider configuration */
         put: operations["ai-config-put"];
         post?: never;
         delete?: never;
@@ -2190,14 +2190,18 @@ export interface components {
             baseUrl: string;
             clearApiKey?: boolean;
             model: string;
+            provider?: string;
             systemPrompt?: string;
+            thinking?: string;
         };
         ConfigView: {
             apiKeyConfigured: boolean;
             baseUrl: string;
             configured: boolean;
             model: string;
+            provider: string;
             systemPrompt: string;
+            thinking: string;
         };
         ConfirmResult: {
             attempt: components["schemas"]["UnsubscribeAttempt"];
@@ -11007,9 +11011,7 @@ export interface operations {
     };
     "message-summary-get": {
         parameters: {
-            query?: {
-                uiLocale?: string;
-            };
+            query?: never;
             header?: never;
             path: {
                 id: string;

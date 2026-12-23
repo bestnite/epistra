@@ -1,52 +1,67 @@
 package ai
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/anthropics/anthropic-sdk-go"
+	"github.com/anthropics/anthropic-sdk-go/option"
+	"github.com/openai/openai-go/v3"
+	openaioption "github.com/openai/openai-go/v3/option"
+	"github.com/openai/openai-go/v3/shared"
 
 	"mail/internal/reader"
 )
 
-const maxUpstreamResponseBytes = 1 << 20
+const anthropicSummaryMaxTokens = 8192
 
-type chatMessage struct {
-	Role    string `json:"role"`
-	Content string `json:"content"`
+// summaryPrompt is the protocol-neutral prompt handed to a provider adapter.
+type summaryPrompt struct {
+	System string
+	User   string
 }
 
-type chatRequest struct {
-	Model       string        `json:"model"`
-	Messages    []chatMessage `json:"messages"`
-	Temperature float64       `json:"temperature"`
-	Stream      bool          `json:"stream"`
-}
-
-type chatResponse struct {
-	Choices []struct {
-		Message struct {
-			Content string `json:"content"`
-		} `json:"message"`
-	} `json:"choices"`
-}
-
-func classifyError(ctx context.Context, err error) string {
+func classifyProviderError(ctx context.Context, err error, resp *http.Response) string {
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return "timeout"
 	}
 	if errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
 		return "unavailable"
 	}
-	var netErr interface{ Timeout() bool }
+	var netErr net.Error
 	if errors.As(err, &netErr) && netErr.Timeout() {
 		return "timeout"
 	}
-	return "upstream"
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		return "upstream"
+	}
+	var openaiErr *openai.Error
+	if errors.As(err, &openaiErr) {
+		return "upstream"
+	}
+	var anthropicErr *anthropic.Error
+	if errors.As(err, &anthropicErr) {
+		return "upstream"
+	}
+	if resp != nil && resp.StatusCode >= 400 {
+		return "upstream"
+	}
+	var syntaxErr *json.SyntaxError
+	if errors.As(err, &syntaxErr) {
+		return "invalid_response"
+	}
+	var typeErr *json.UnmarshalTypeError
+	if errors.As(err, &typeErr) {
+		return "invalid_response"
+	}
+	return "invalid_response"
 }
 
 func cleanSummaryText(raw string) string {
@@ -67,55 +82,90 @@ func cleanSummaryText(raw string) string {
 	return strings.TrimSpace(text)
 }
 
-// generateSummary calls the configured OpenAI-compatible chat completions
-// endpoint and returns (summary, empty) on success or ("", errorCode) on
-// failure. errorCode is safe to expose to the client and never contains the
-// upstream response body or credentials.
+// generateSummary calls the configured model provider and returns
+// (summary, empty) on success or ("", errorCode) on failure. errorCode is safe
+// to expose to the client and never contains the upstream body or credentials.
 func (s *Service) generateSummary(ctx context.Context, provider *providerConfig, content *reader.PlainContent) (string, string) {
-	messages, err := buildSummaryMessages(provider, content)
+	prompt := buildSummaryPrompt(provider, content)
+	if provider.Provider == ProviderAnthropic {
+		return s.generateAnthropicSummary(ctx, provider, prompt)
+	}
+	return s.generateOpenAISummary(ctx, provider, prompt)
+}
+
+func (s *Service) generateOpenAISummary(ctx context.Context, provider *providerConfig, prompt summaryPrompt) (string, string) {
+	var httpResp *http.Response
+	client := openai.NewClient(
+		openaioption.WithBaseURL(provider.BaseURL),
+		openaioption.WithHTTPClient(s.client),
+		openaioption.WithMaxRetries(0),
+		openaioption.WithAPIKey(provider.APIKey),
+		openaioption.WithResponseInto(&httpResp),
+	)
+	params := openai.ChatCompletionNewParams{
+		Model: openai.ChatModel(provider.Model),
+		Messages: []openai.ChatCompletionMessageParamUnion{
+			openai.SystemMessage(prompt.System),
+			openai.UserMessage(prompt.User),
+		},
+	}
+	if provider.Thinking != "" {
+		params.ReasoningEffort = shared.ReasoningEffort(provider.Thinking)
+	}
+	completion, err := client.Chat.Completions.New(ctx, params)
 	if err != nil {
-		return "", "invalid"
+		return "", classifyProviderError(ctx, err, httpResp)
 	}
-	payload, err := json.Marshal(chatRequest{
-		Model:       provider.Model,
-		Messages:    messages,
-		Temperature: 0,
-		Stream:      false,
-	})
-	if err != nil {
-		return "", "invalid"
-	}
-	endpoint := strings.TrimRight(provider.BaseURL, "/") + "/chat/completions"
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
-	if err != nil {
-		return "", "upstream"
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json")
-	if provider.APIKey != "" {
-		req.Header.Set("Authorization", "Bearer "+provider.APIKey)
-	}
-	resp, err := s.client.Do(req)
-	if err != nil {
-		return "", classifyError(ctx, err)
-	}
-	defer resp.Body.Close()
-	limited := io.LimitReader(resp.Body, maxUpstreamResponseBytes)
-	body, readErr := io.ReadAll(limited)
-	if readErr != nil {
-		return "", classifyError(ctx, readErr)
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", "upstream"
-	}
-	var parsed chatResponse
-	if err := json.Unmarshal(body, &parsed); err != nil {
+	if completion == nil || len(completion.Choices) == 0 {
 		return "", "invalid_response"
 	}
-	if len(parsed.Choices) == 0 {
+	text := cleanSummaryText(completion.Choices[0].Message.Content)
+	if text == "" || !utf8.ValidString(text) {
 		return "", "invalid_response"
 	}
-	text := cleanSummaryText(parsed.Choices[0].Message.Content)
+	return text, ""
+}
+
+func (s *Service) generateAnthropicSummary(ctx context.Context, provider *providerConfig, prompt summaryPrompt) (string, string) {
+	var httpResp *http.Response
+	client := anthropic.NewClient(
+		option.WithoutEnvironmentDefaults(),
+		option.WithBaseURL(provider.BaseURL),
+		option.WithHTTPClient(s.client),
+		option.WithMaxRetries(0),
+		option.WithAPIKey(provider.APIKey),
+		option.WithResponseInto(&httpResp),
+	)
+	params := anthropic.MessageNewParams{
+		Model:     anthropic.Model(provider.Model),
+		MaxTokens: anthropicSummaryMaxTokens,
+		System:    []anthropic.TextBlockParam{{Text: prompt.System}},
+		Messages: []anthropic.MessageParam{
+			anthropic.NewUserMessage(anthropic.NewTextBlock(prompt.User)),
+		},
+	}
+	if provider.Thinking != "" {
+		params.Thinking = anthropic.ThinkingConfigParamUnion{
+			OfAdaptive: &anthropic.ThinkingConfigAdaptiveParam{},
+		}
+		params.OutputConfig = anthropic.OutputConfigParam{
+			Effort: anthropic.OutputConfigEffort(provider.Thinking),
+		}
+	}
+	message, err := client.Messages.New(ctx, params)
+	if err != nil {
+		return "", classifyProviderError(ctx, err, httpResp)
+	}
+	if message == nil {
+		return "", "invalid_response"
+	}
+	var parts []string
+	for _, block := range message.Content {
+		if block.Type == "text" && block.Text != "" {
+			parts = append(parts, block.Text)
+		}
+	}
+	text := cleanSummaryText(strings.Join(parts, "\n"))
 	if text == "" || !utf8.ValidString(text) {
 		return "", "invalid_response"
 	}

@@ -46,7 +46,7 @@ internal/realtime/    IMAP/Gmail watchers and Microsoft Graph subscription manag
 internal/notifications/ rule evaluation, privacy filtering, ntfy/webhook jobs and worker
 internal/compose/     drafts, autosave versions, uploads, reply/forward drafts, MIME build, send attempts
 internal/reader/      sanitization, remote-content policy, links, shortcuts, unsubscribe, receipts
-internal/ai/          OpenAI-compatible summary provider, encrypted AI config, summary job state
+internal/ai/          OpenAI-compatible and Anthropic summary providers, encrypted AI config, summary job state
 internal/app/         composition root, services wiring, maintenance, key rotation, listener manager
 internal/api/         chi + Huma operations, built-in /mcp endpoint, middleware, error mapping, embedded SPA handler
 web/                  Svelte 5 + Vite SPA; web/embed.go embeds web/dist
@@ -605,18 +605,22 @@ API key is never returned or exported with preferences.
   created_at, last_used_at). Schema migration 6 adds this table. Raw bearer
   tokens are shown once at creation and never persisted; only SHA-256 hashes and
   a short non-secret prefix are stored.
-- `ai_summaries` (mailbox_id, message_id, prompt_hash, source_hash, model, summary,
-  created_at, updated_at; PK(message_id, prompt_hash); index on mailbox_id). Schema
-  migration 9 adds this table and migration 11 rebuilds it keyed by the hash of
-  the effective system prompt instead of the language code. No foreign key:
+- `ai_summaries` (mailbox_id, message_id, model, summary, created_at, updated_at;
+  PK(message_id); index on mailbox_id). Schema migration 9 adds this table;
+  migration 11 switches the key from language code to prompt hash; migration 12
+  rebuilds it with one row per message ID (keeping the newest row when older
+  prompt variants exist) and drops prompt_hash and source_hash. No foreign key:
   summaries may exist for an uncached provider message opened from search.
-  Message and mailbox deletion remove matching rows explicitly; a row is valid
-  only while source_hash matches the current plain-text body hash.
-- `ai_config` (singleton row id=1: base_url, api_key_cipher, model,
-  summary_prompt, updated_at). Schema migration 9 adds this table; migration 10
-  adds `summary_prompt` (empty means the built-in prompt); migration 11 drops the
-  former `summary_language` column. The API key is sealed with AAD
-  `"ai:api-key"`; the API layer never returns it.
+  Message and mailbox deletion remove matching rows explicitly. A stored row is
+  never invalidated by provider settings, prompt, language or body changes; only
+  an explicit regeneration overwrites it.
+- `ai_config` (singleton row id=1: provider, base_url, api_key_cipher, model,
+  thinking, summary_prompt, updated_at). Schema migration 9 adds this table;
+  migration 10 adds `summary_prompt` (empty means the built-in prompt);
+  migration 11 drops the former `summary_language` column; migration 12 adds
+  `provider` (`openai` default or `anthropic`) and `thinking` (empty means
+  unset, otherwise `low`, `medium`, `high` or `max`). The API key is sealed with
+  AAD `"ai:api-key"`; the API layer never returns it.
 
 Timestamps are stored as integer Unix milliseconds (or portable TEXT RFC3339) —
 pick one and keep it consistent; adapters convert to `time.Time`. Booleans as
@@ -740,10 +744,10 @@ opaque notification token and redirect to a validated local SPA route
 
 ### AI summary endpoints
 
-- `GET /api/ai/config` → `{baseUrl, model, systemPrompt, apiKeyConfigured, configured}`. Never returns the key. `systemPrompt` is the prompt template currently in use, including the built-in prompt when no custom prompt is saved. `configured` is base URL and model non-empty.
-- `PUT /api/ai/config` `{baseUrl, model, systemPrompt?, apiKey?, clearApiKey?}` → same view. Validation errors are 422 field errors for `baseUrl`, `model`, `systemPrompt` or `apiKey`. Omitting `systemPrompt` preserves the saved prompt; a string value replaces it, and an empty value restores the built-in prompt. A value equal to the built-in prompt is stored as empty. At generation time the literal `{{language}}` placeholder is replaced with the caller's interface language; prompts without it are sent unchanged and no language instruction is added. Empty/omitted `apiKey` keeps the stored key; `clearApiKey:true` clears it. Config is installation-wide and emits the SSE hint `ai-config-changed`.
-- `GET /api/messages/{id}/summary?uiLocale=<locale>` → `{state:"idle"|"running"|"ready", available, summary?:{text, model, updatedAt}, startedAt?, error?}`. `uiLocale` must be one of the interface locales the web app offers (same list as the UI language selector); missing or unknown values return 422 with field `uiLocale`. `available` is true only when the provider is configured. `summary` appears only for a valid current body hash and effective prompt hash. `error` is a short failure code (`timeout`, `upstream`, `invalid_response`, `unavailable`, `invalid`) from the last attempt for the current message and prompt variant. This endpoint never calls the provider.
-- `POST /api/messages/{id}/summary` `{force?:bool, uiLocale?:<locale>}` → same shape; `uiLocale` is required and validated the same way. It returns `ready` for a valid cached summary unless `force` is true, `running` when it starts or joins an in-flight job, and never starts a second job for the same message and effective prompt hash. Processing runs in a service-owned goroutine independent of the HTTP request timeout; success is written to `ai_summaries` before the `summary-changed` SSE hint (`running`/`ready`/`failed`) is published. Events carry no summary text. Error responses: 409 `ai_not_configured`/`ai_config_invalid`, 422 `message_no_content` or a `uiLocale` field error. The in-flight table is process-local; restarting drops running jobs and nothing partial is persisted.
+- `GET /api/ai/config` → `{provider, baseUrl, model, thinking, systemPrompt, apiKeyConfigured, configured}`. Never returns the key. `provider` is `openai` (default) or `anthropic`; `thinking` is empty or `low`/`medium`/`high`/`max`. `systemPrompt` is the prompt template currently in use, including the built-in prompt when no custom prompt is saved. `configured` is base URL and model non-empty.
+- `PUT /api/ai/config` `{provider?, baseUrl, model, thinking?, systemPrompt?, apiKey?, clearApiKey?}` → same view. Validation errors are 422 field errors for `provider`, `baseUrl`, `model`, `thinking`, `systemPrompt` or `apiKey`. Omitting `provider` preserves the saved provider (default `openai`); omitting `thinking` preserves the saved level. For Anthropic, a trailing `/v1` on `baseUrl` is removed because the SDK appends `v1/messages`; OpenAI-compatible URLs keep their path. Omitting `systemPrompt` preserves the saved prompt; a string value replaces it, and an empty value restores the built-in prompt. A value equal to the built-in prompt is stored as empty. At generation time the literal `{{language}}` placeholder is replaced with the caller's interface language; prompts without it are sent unchanged and no language instruction is added. Empty/omitted `apiKey` keeps the stored key; `clearApiKey:true` clears it. Config is installation-wide and emits the SSE hint `ai-config-changed`; changing it never invalidates stored summaries.
+- `GET /api/messages/{id}/summary` → `{state:"idle"|"running"|"ready", available, summary?:{text, model, updatedAt}, startedAt?, error?}`. The summary is looked up by message ID alone; no locale or config input participates. A stored summary is returned as `ready` with `available:true` even if the provider is now unconfigured. Without a stored summary the message must exist (404 otherwise) and `available` is true only when a provider is configured. `error` is a short failure code (`timeout`, `upstream`, `invalid_response`, `unavailable`, `invalid`) from the last attempt for that message. This endpoint never calls the provider.
+- `POST /api/messages/{id}/summary` `{force?:bool, uiLocale?:<locale>}` → same shape. Without `force`, an existing stored summary is returned as `ready` without validation of `uiLocale` or provider config. Otherwise `uiLocale` is required (one of the interface locales, 422 field `uiLocale` when missing/unknown) and selects the language for this new generation only. The call returns `running` when it starts or joins an in-flight job, and never starts a second job for the same message ID. Processing runs in a service-owned goroutine independent of the HTTP request timeout; success overwrites the message's single row in `ai_summaries` before the `summary-changed` SSE hint (`running`/`ready`/`failed`) is published. A failed regeneration keeps the previous stored summary and records the failure code. Events carry no summary text. Error responses: 409 `ai_not_configured`/`ai_config_invalid`, 422 `message_no_content` or a `uiLocale` field error. The in-flight table is process-local; restarting drops running jobs and nothing partial is persisted.
 
 ### 6.4 Drafts, uploads, sends
 
@@ -849,7 +853,7 @@ opaque notification token and redirect to a validated local SPA route
 
 ## 7. Package behavior requirements (summary)
 
-`internal/ai` owns the OpenAI-compatible provider call, config validation and sealing, prompt construction, body truncation, source hashing and the in-process summary job registry. It reads message text only through `reader.Service.PlainContent` (sanitized plain text, no attachments or remote content). The configured system prompt (or the built-in prompt when empty) has its `{{language}}` placeholder replaced with the caller's interface language and is sent as the system message; a prompt without the placeholder is sent unchanged. Summary generation is one non-streaming `POST {base_url}/chat/completions` with temperature 0; only success writes a row, and stored output is bounded client-side. Request and upstream body contents are not logged or stored. The event broker carries only identifiers and state categories, never summary text.
+`internal/ai` owns the provider calls, config validation and sealing, prompt construction, body truncation and the in-process summary job registry. It uses the official OpenAI Go SDK for OpenAI-compatible endpoints (`Chat.Completions.New` at `{base_url}/chat/completions`) and the official Anthropic Go SDK (`Messages.New` at `{base_url}/v1/messages`), with SDK retries disabled and the Service HTTP client supplied explicitly. Thinking effort maps to OpenAI `reasoning_effort` and to Anthropic `output_config.effort` plus adaptive thinking; when unset neither field is sent. Requests omit `temperature` for compatibility with reasoning models. Anthropic requests set a bounded `max_tokens`; only text content blocks are collected from the response. It reads message text only through `reader.Service.PlainContent` (sanitized plain text, no attachments or remote content). The configured system prompt (or the built-in prompt when empty) has its `{{language}}` placeholder replaced with the caller's interface language and is sent as the system message; a prompt without the placeholder is sent unchanged. Generation is one non-streaming request; only success writes the message's single summary row, and stored output is bounded client-side. Request and upstream body contents are not logged or stored. The event broker carries only identifiers and state categories, never summary text.
 
 - **settings**: registry covers every key above; one typed source of truth. `Snapshot`
   reports effective value and source (`default|global|mailbox`). Changing
