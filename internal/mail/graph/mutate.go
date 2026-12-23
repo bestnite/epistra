@@ -69,9 +69,6 @@ func (p *Provider) Mutate(ctx context.Context, providerID string, m domain.Mutat
 	default:
 		return fmt.Errorf("%w: unsupported graph mutation", domain.ErrInvalid)
 	}
-	if err == nil {
-		p.invalidateFolderCache()
-	}
 	return err
 }
 

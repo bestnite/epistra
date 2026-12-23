@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -250,7 +251,8 @@ func TestMutateBatchTopLevelFailureFallsBack(t *testing.T) {
 		status int
 		body   string
 	}{
-		{name: "http error", status: http.StatusBadGateway, body: `{"error":{"code":"BadGateway","message":"down"}}`},
+		{name: "400 bad request", status: http.StatusBadRequest, body: `{"error":{"code":"BadRequest","message":"bad"}}`},
+		{name: "404 not found", status: http.StatusNotFound, body: `{"error":{"code":"ErrorItemNotFound","message":"missing"}}`},
 		{name: "invalid json", status: http.StatusOK, body: `not-json`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -295,6 +297,360 @@ func TestMutateBatchTopLevelFailureFallsBack(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestMutateBatchTopLevelFailureDoesNotAmplify(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		want   error
+	}{
+		{name: "429 rate limited", status: http.StatusTooManyRequests, want: domain.ErrRateLimited},
+		{name: "500 server error", status: http.StatusInternalServerError, want: domain.ErrUnavailable},
+		{name: "502 bad gateway", status: http.StatusBadGateway, want: domain.ErrUnavailable},
+		{name: "503 unavailable", status: http.StatusServiceUnavailable, want: domain.ErrUnavailable},
+		{name: "408 request timeout", status: http.StatusRequestTimeout, want: domain.ErrUnavailable},
+		{name: "401 unauthorized", status: http.StatusUnauthorized, want: domain.ErrUnauthorized},
+		{name: "403 forbidden", status: http.StatusForbidden, want: domain.ErrForbidden},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := newGraphTestServer(t)
+			batchCalls, singleCalls := 0, 0
+			srv.setHandler(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPost && r.URL.Path == "/v1.0/$batch" {
+					batchCalls++
+					jsonReply(tc.status, `{"error":{"code":"Classified","message":"fails"}}`)(w, r)
+					return
+				}
+				if strings.HasPrefix(r.URL.Path, "/v1.0/me/messages/") {
+					singleCalls++
+				}
+				t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+				http.NotFound(w, r)
+			})
+			p := srv.provider(time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC))
+			results, err := p.MutateBatch(context.Background(), []string{"m1", "m2", "m3"}, domain.Mutation{Op: "read"})
+			if err != nil {
+				t.Fatalf("MutateBatch: %v", err)
+			}
+			if batchCalls != 1 || singleCalls != 0 {
+				t.Fatalf("batch calls = %d, single calls = %d, want 1 and 0", batchCalls, singleCalls)
+			}
+			if len(results) != 3 {
+				t.Fatalf("results = %v", results)
+			}
+			for i, result := range results {
+				if !errors.Is(result, tc.want) {
+					t.Fatalf("result[%d] = %v, want %v", i, result, tc.want)
+				}
+				var apiErr *APIError
+				if !errors.As(result, &apiErr) || apiErr.StatusCode != tc.status {
+					t.Fatalf("result[%d] = %#v, want API status %d preserved", i, result, tc.status)
+				}
+			}
+			if n := len(srv.requests()); n != 1 {
+				t.Fatalf("requests = %d, want 1 batch request", n)
+			}
+		})
+	}
+}
+
+func TestMutateBatchTopLevelFallbackBudgetAndChunks(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		want   error
+	}{
+		{name: "400 bad request", status: http.StatusBadRequest, want: domain.ErrInvalid},
+		{name: "404 not found", status: http.StatusNotFound, want: domain.ErrNotFound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := newGraphTestServer(t)
+			batchCalls, singleCalls := 0, 0
+			srv.setHandler(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPost && r.URL.Path == "/v1.0/$batch" {
+					batchCalls++
+					jsonReply(tc.status, `{"error":{"code":"Rejected","message":"rejected"}}`)(w, r)
+					return
+				}
+				if r.Method == http.MethodPatch && strings.HasPrefix(r.URL.Path, "/v1.0/me/messages/") {
+					singleCalls++
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = io.WriteString(w, `{"id":"ok"}`)
+					return
+				}
+				t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+				http.NotFound(w, r)
+			})
+			ids := make([]string, graphBatchMax+1)
+			for i := range ids {
+				ids[i] = fmt.Sprintf("m%d", i)
+			}
+			p := srv.provider(time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC))
+			results, err := p.MutateBatch(context.Background(), ids, domain.Mutation{Op: "read"})
+			if err != nil {
+				t.Fatalf("MutateBatch: %v", err)
+			}
+			if len(results) != len(ids) {
+				t.Fatalf("results len = %d, want %d", len(results), len(ids))
+			}
+			if batchCalls != 2 {
+				t.Fatalf("batch calls = %d, want 2 chunks", batchCalls)
+			}
+			if singleCalls != graphBatchFallbackMax {
+				t.Fatalf("single fallback calls = %d, want budget %d", singleCalls, graphBatchFallbackMax)
+			}
+			if n := len(srv.requests()); n != 2+graphBatchFallbackMax {
+				t.Fatalf("requests = %d, want %d", n, 2+graphBatchFallbackMax)
+			}
+			for i := 0; i < graphBatchFallbackMax; i++ {
+				if results[i] != nil {
+					t.Fatalf("result[%d] = %v, want nil from fallback", i, results[i])
+				}
+			}
+			last := results[len(results)-1]
+			if !errors.Is(last, tc.want) {
+				t.Fatalf("last result = %v, want %v", last, tc.want)
+			}
+			var apiErr *APIError
+			if !errors.As(last, &apiErr) || apiErr.StatusCode != tc.status {
+				t.Fatalf("last result = %#v, want preserved API status %d", last, tc.status)
+			}
+		})
+	}
+}
+
+func TestMutateBatchTopLevelFailureIsIsolatedPerChunk(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		status     int
+		wantErr    error
+		wantSingle int
+		wantResult error
+	}{
+		{name: "404 falls back only failed chunk", status: http.StatusNotFound, wantErr: domain.ErrNotFound, wantSingle: 1},
+		{name: "429 never falls back", status: http.StatusTooManyRequests, wantErr: domain.ErrRateLimited, wantSingle: 0, wantResult: domain.ErrRateLimited},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := newGraphTestServer(t)
+			batchCalls, singleCalls := 0, 0
+			srv.setHandler(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPost && r.URL.Path == "/v1.0/$batch" {
+					batchCalls++
+					if batchCalls == 1 {
+						body, _ := io.ReadAll(r.Body)
+						var shape graphBatchRequestShape
+						if err := json.Unmarshal(body, &shape); err != nil {
+							t.Errorf("batch body: %v", err)
+							http.Error(w, "bad batch", http.StatusBadRequest)
+							return
+						}
+						responses := make([]map[string]any, 0, len(shape.Requests))
+						for _, sub := range shape.Requests {
+							responses = append(responses, map[string]any{"id": sub.ID, "status": http.StatusOK})
+						}
+						writeGraphBatchResponses(t, w, responses)
+						return
+					}
+					jsonReply(tc.status, `{"error":{"code":"Classified","message":"fails"}}`)(w, r)
+					return
+				}
+				if r.Method == http.MethodPatch && strings.HasPrefix(r.URL.Path, "/v1.0/me/messages/") {
+					singleCalls++
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = io.WriteString(w, `{"id":"ok"}`)
+					return
+				}
+				t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+				http.NotFound(w, r)
+			})
+			ids := make([]string, graphBatchMax+1)
+			for i := range ids {
+				ids[i] = fmt.Sprintf("m%d", i)
+			}
+			p := srv.provider(time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC))
+			results, err := p.MutateBatch(context.Background(), ids, domain.Mutation{Op: "read"})
+			if err != nil {
+				t.Fatalf("MutateBatch: %v", err)
+			}
+			if batchCalls != 2 || singleCalls != tc.wantSingle {
+				t.Fatalf("batch calls = %d, single calls = %d, want 2 and %d", batchCalls, singleCalls, tc.wantSingle)
+			}
+			if n := len(srv.requests()); n != 2+tc.wantSingle {
+				t.Fatalf("requests = %d, want %d", n, 2+tc.wantSingle)
+			}
+			for i := 0; i < graphBatchMax; i++ {
+				if results[i] != nil {
+					t.Fatalf("successful chunk result[%d] = %v, want nil", i, results[i])
+				}
+			}
+			last := results[graphBatchMax]
+			if tc.wantSingle == 1 {
+				if last != nil {
+					t.Fatalf("fallback chunk result = %v, want nil", last)
+				}
+			} else if !errors.Is(last, tc.wantResult) {
+				t.Fatalf("failed chunk result = %v, want %v", last, tc.wantResult)
+			}
+		})
+	}
+}
+
+func TestMutateBatchMissingResponsesRespectBudgetAndSkipSuccesses(t *testing.T) {
+	srv := newGraphTestServer(t)
+	batchCalls := 0
+	var singlePaths []string
+	srv.setHandler(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/v1.0/$batch" {
+			body, _ := io.ReadAll(r.Body)
+			var shape graphBatchRequestShape
+			if err := json.Unmarshal(body, &shape); err != nil {
+				t.Errorf("batch body: %v", err)
+				http.Error(w, "bad batch", http.StatusBadRequest)
+				return
+			}
+			batchCalls++
+			responses := make([]map[string]any, 0, len(shape.Requests))
+			if batchCalls == 1 {
+				// Every item in the first chunk is missing a subresponse.
+				responses = append(responses, map[string]any{"id": shape.Requests[0].ID, "status": 0})
+			} else {
+				// The first two items succeeded and must not be replayed; only
+				// the third item is missing.
+				for _, sub := range shape.Requests[:2] {
+					responses = append(responses, map[string]any{"id": sub.ID, "status": http.StatusOK})
+				}
+			}
+			writeGraphBatchResponses(t, w, responses)
+			return
+		}
+		if r.Method == http.MethodPatch && strings.HasPrefix(r.URL.Path, "/v1.0/me/messages/") {
+			singlePaths = append(singlePaths, r.URL.Path)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"id":"ok"}`)
+			return
+		}
+		t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+		http.NotFound(w, r)
+	})
+	p := srv.provider(time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC))
+	ids := make([]string, graphBatchMax+3)
+	for i := range ids {
+		ids[i] = fmt.Sprintf("m%d", i)
+	}
+	results, err := p.MutateBatch(context.Background(), ids, domain.Mutation{Op: "read"})
+	if err != nil {
+		t.Fatalf("MutateBatch: %v", err)
+	}
+	if batchCalls != 2 {
+		t.Fatalf("batch calls = %d, want 2 chunks", batchCalls)
+	}
+	if len(singlePaths) != graphBatchFallbackMax {
+		t.Fatalf("single fallback calls = %d, want budget %d", len(singlePaths), graphBatchFallbackMax)
+	}
+	for i := 0; i < graphBatchFallbackMax; i++ {
+		if results[i] != nil {
+			t.Fatalf("result[%d] = %v, want nil", i, results[i])
+		}
+	}
+	if results[graphBatchMax] != nil || results[graphBatchMax+1] != nil {
+		t.Fatalf("successful second-chunk results = %v, %v, want nil", results[graphBatchMax], results[graphBatchMax+1])
+	}
+	if !errors.Is(results[graphBatchMax+2], domain.ErrUnavailable) {
+		t.Fatalf("missing response over budget = %v, want ErrUnavailable", results[graphBatchMax+2])
+	}
+	for _, path := range singlePaths {
+		for i := graphBatchMax; i < graphBatchMax+2; i++ {
+			if strings.HasSuffix(path, "/"+ids[i]) {
+				t.Fatalf("successful item %s was replayed via %s", ids[i], path)
+			}
+		}
+	}
+}
+
+func TestMutateBatchCanceledContextDoesNotFallBack(t *testing.T) {
+	srv := newGraphTestServer(t)
+	srv.setHandler(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+		http.NotFound(w, r)
+	})
+	p := srv.provider(time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC))
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	results, err := p.MutateBatch(ctx, []string{"m1", "m2"}, domain.Mutation{Op: "read"})
+	if err != nil {
+		t.Fatalf("MutateBatch: %v", err)
+	}
+	if len(results) != 2 {
+		t.Fatalf("results = %v", results)
+	}
+	for i, result := range results {
+		if !errors.Is(result, context.Canceled) {
+			t.Fatalf("result[%d] = %v, want context.Canceled", i, result)
+		}
+	}
+	if n := len(srv.requests()); n != 0 {
+		t.Fatalf("requests = %d, want 0", n)
+	}
+}
+
+func TestMutateBatchTopLevelTimeoutDoesNotFallBack(t *testing.T) {
+	srv := newGraphTestServer(t)
+	var batchCalls, singleCalls atomic.Int32
+	srv.setHandler(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/v1.0/$batch" {
+			batchCalls.Add(1)
+			<-r.Context().Done()
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, "/v1.0/me/messages/") {
+			singleCalls.Add(1)
+		}
+		http.NotFound(w, r)
+	})
+	p := srv.provider(time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC))
+	p.client.Timeout = 30 * time.Millisecond
+	results, err := p.MutateBatch(context.Background(), []string{"m1", "m2"}, domain.Mutation{Op: "read"})
+	if err != nil {
+		t.Fatalf("MutateBatch: %v", err)
+	}
+	if gotBatch, gotSingle := batchCalls.Load(), singleCalls.Load(); gotBatch != 1 || gotSingle != 0 {
+		t.Fatalf("batch calls = %d, single calls = %d, want 1 and 0", gotBatch, gotSingle)
+	}
+	if len(results) != 2 {
+		t.Fatalf("results = %v", results)
+	}
+	for i, result := range results {
+		if !errors.Is(result, context.DeadlineExceeded) {
+			t.Fatalf("result[%d] = %v, want context.DeadlineExceeded", i, result)
+		}
+	}
+}
+
+func TestGraphBatchFallbackPolicyClassifiesTransportErrors(t *testing.T) {
+	for _, err := range []error{
+		context.Canceled,
+		context.DeadlineExceeded,
+		&transportError{timeout: true},
+		classifyTransportError(context.DeadlineExceeded),
+		&APIError{StatusCode: http.StatusTooManyRequests},
+		&APIError{StatusCode: http.StatusBadGateway},
+		&APIError{StatusCode: http.StatusUnauthorized},
+		&APIError{StatusCode: http.StatusForbidden},
+	} {
+		if graphBatchFallbackAllowed(err) {
+			t.Fatalf("graphBatchFallbackAllowed(%v) = true, want false", err)
+		}
+	}
+	for _, err := range []error{
+		&APIError{StatusCode: http.StatusBadRequest},
+		&APIError{StatusCode: http.StatusNotFound},
+		&APIError{StatusCode: http.StatusUnprocessableEntity},
+	} {
+		if !graphBatchFallbackAllowed(err) {
+			t.Fatalf("graphBatchFallbackAllowed(%v) = false, want true", err)
+		}
 	}
 }
 
