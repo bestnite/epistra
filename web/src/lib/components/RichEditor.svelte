@@ -19,6 +19,7 @@
   import Dialog from '$lib/components/ui/Dialog.svelte';
   import Input from '$lib/components/ui/Input.svelte';
   import FormField from '$lib/components/FormField.svelte';
+  import { registerEditableController } from '$lib/editable-context';
   import {
     Undo2, Redo2, Bold, Italic, Underline as UnderlineIcon, Strikethrough, List, ListOrdered,
     Quote, IndentIncrease, IndentDecrease, AlignLeft, AlignCenter, AlignRight, AlignJustify,
@@ -217,8 +218,33 @@
     });
     mounted = true;
     isEmpty = editor.isEmpty;
+    const unregisterContextMenu = registerEditableController(editor.view.dom as HTMLElement, {
+      readOnly: () => !editor?.isEditable,
+      selectionText: () => {
+        const ed = editor;
+        if (!ed) return '';
+        const { from, to } = ed.state.selection;
+        return from === to ? '' : ed.state.doc.textBetween(from, to, ' ', ' ');
+      },
+      focus: () => {
+        editor?.commands.focus();
+      },
+      insertText: (text: string) => {
+        const ed = editor;
+        if (!ed) return;
+        ed.commands.focus();
+        ed.view.pasteText(text);
+      },
+      deleteSelection: () => {
+        editor?.chain().focus().deleteSelection().run();
+      },
+      selectAll: () => {
+        editor?.chain().focus().selectAll().run();
+      }
+    });
     editorEl.addEventListener('paste', handleEditorPaste, true);
     return () => {
+      unregisterContextMenu();
       editorEl?.removeEventListener('paste', handleEditorPaste, true);
       editor?.destroy();
       editor = null;
