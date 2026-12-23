@@ -3,6 +3,13 @@ import { currentLocale, localizeApiErrorWithCode, localizeError, t } from '$lib/
 import { isLiveConnected, onLiveConnection, onLiveEvent, type LiveEvent } from '$lib/live';
 
 const POLL_INTERVAL_MS = 1500;
+const MAX_OFFLINE_POLL_MS = 30_000;
+const ACTIVE_WINDOW_MS = 120_000;
+const POLL_ACTIVE_LIMIT = 4;
+const FOCUS_REFRESH_LIMIT = 3;
+const ENTRY_TTL_MS = 10 * 60_000;
+const MAX_KNOWN_ENTRIES = 100;
+const PROTECTED_RECENT = 5;
 
 export interface SummaryEntry {
   loaded: boolean;
@@ -57,7 +64,10 @@ class SummaryStore {
   private refreshing = new Map<string, Promise<void>>();
   private refreshAgain = new Set<string>();
   private starting = new Set<string>();
-  private pollTimer: ReturnType<typeof setInterval> | null = null;
+  private pollTimer: ReturnType<typeof setTimeout> | null = null;
+  private scheduledPollDelay: number | null = null;
+  private offlineDelay = POLL_INTERVAL_MS;
+  private lastActivity = new Map<string, number>();
   private detachEvent: (() => void) | null = null;
   private detachConnection: (() => void) | null = null;
 
@@ -74,6 +84,60 @@ class SummaryStore {
     const next = (this.seq.get(id) ?? 0) + 1;
     this.seq.set(id, next);
     return next;
+  }
+
+  private noteActivity(id: string): void {
+    this.lastActivity.set(id, Date.now());
+    this.offlineDelay = POLL_INTERVAL_MS;
+    this.pruneEntries();
+  }
+
+  private runningIds(): string[] {
+    return Object.keys(this.entries).filter((id) => this.entries[id]?.state === 'running');
+  }
+
+  private recentIds(limit: number): string[] {
+    return Object.keys(this.entries)
+      .sort((a, b) => (this.lastActivity.get(b) ?? 0) - (this.lastActivity.get(a) ?? 0))
+      .slice(0, limit);
+  }
+
+  private activePollIds(): string[] {
+    const cutoff = Date.now() - ACTIVE_WINDOW_MS;
+    return Object.keys(this.entries)
+      .filter((id) => (this.lastActivity.get(id) ?? 0) >= cutoff)
+      .sort((a, b) => (this.lastActivity.get(b) ?? 0) - (this.lastActivity.get(a) ?? 0))
+      .slice(0, POLL_ACTIVE_LIMIT);
+  }
+
+  private pruneEntries(): void {
+    const ids = Object.keys(this.entries);
+    if (ids.length === 0) return;
+    const protectedIds = new Set<string>([
+      ...this.runningIds(),
+      ...this.starting,
+      ...this.refreshing.keys(),
+      ...this.recentIds(PROTECTED_RECENT)
+    ]);
+    const now = Date.now();
+    const remove = (id: string): void => {
+      delete this.entries[id];
+      this.lastActivity.delete(id);
+      this.seq.delete(id);
+      this.applied.delete(id);
+      this.refreshAgain.delete(id);
+    };
+    for (const id of ids) {
+      if (protectedIds.has(id)) continue;
+      if (now - (this.lastActivity.get(id) ?? 0) > ENTRY_TTL_MS) remove(id);
+    }
+    const remaining = Object.keys(this.entries);
+    if (remaining.length > MAX_KNOWN_ENTRIES) {
+      const candidates = remaining
+        .filter((id) => !protectedIds.has(id))
+        .sort((a, b) => (this.lastActivity.get(a) ?? 0) - (this.lastActivity.get(b) ?? 0));
+      for (const id of candidates.slice(0, remaining.length - MAX_KNOWN_ENTRIES)) remove(id);
+    }
   }
 
   private apply(id: string, res: SummaryStateResponse): void {
@@ -97,8 +161,13 @@ class SummaryStore {
    * share one request loop and schedule a follow-up fetch instead of racing.
    */
   refresh(id: string): Promise<void> {
+    return this.requestRefresh(id, true);
+  }
+
+  private requestRefresh(id: string, touch: boolean): Promise<void> {
     if (!id) return Promise.resolve();
     this.ensure(id);
+    if (touch) this.noteActivity(id);
     const existing = this.refreshing.get(id);
     if (existing) {
       this.refreshAgain.add(id);
@@ -137,7 +206,11 @@ class SummaryStore {
   async start(id: string, force: boolean): Promise<SummaryStartOutcome> {
     if (!id) return 'failed';
     const entry = this.ensure(id);
-    if (entry.state === 'running' || entry.starting || this.starting.has(id)) return 'started';
+    this.noteActivity(id);
+    if (entry.state === 'running' || entry.starting || this.starting.has(id)) {
+      this.reconcilePolling();
+      return 'started';
+    }
     this.starting.add(id);
     this.patch(id, { starting: true, requestError: undefined });
     const gen = this.nextSeq(id);
@@ -174,68 +247,89 @@ class SummaryStore {
     if (this.entries[id]?.requestError) this.patch(id, { requestError: undefined });
   }
 
-  private refreshKnown(): void {
-    for (const id of Object.keys(this.entries)) {
-      void this.refresh(id);
-    }
-  }
-
   private stopPolling(): void {
     if (this.pollTimer !== null) {
-      clearInterval(this.pollTimer);
+      clearTimeout(this.pollTimer);
       this.pollTimer = null;
     }
+    this.scheduledPollDelay = null;
+  }
+
+  private isHidden(): boolean {
+    return typeof document !== 'undefined' && document.visibilityState === 'hidden';
+  }
+
+  private schedulePoll(delay: number): void {
+    if (this.pollTimer !== null) {
+      if (this.scheduledPollDelay !== null && this.scheduledPollDelay <= delay) return;
+      this.stopPolling();
+    }
+    this.scheduledPollDelay = delay;
+    this.pollTimer = setTimeout(this.pollOnce, delay);
   }
 
   private reconcilePolling(): void {
-    if (this.refCount === 0) {
+    if (this.refCount === 0 || this.isHidden()) {
       this.stopPolling();
       return;
     }
-    const anyRunning = Object.values(this.entries).some((entry) => entry.state === 'running');
+    const running = this.runningIds();
+    const offline = !isLiveConnected();
+    const background = offline && running.length === 0 ? this.activePollIds() : [];
     // While SSE is connected only running entries need polling as a safety net.
-    // Without SSE, also poll known entries so another page's start is noticed.
-    const needsPoll = anyRunning || !isLiveConnected();
-    if (!needsPoll) {
+    // Without SSE, poll only running or recently active entries with backoff.
+    if (running.length === 0 && background.length === 0) {
       this.stopPolling();
       return;
     }
-    if (this.pollTimer !== null) return;
-    this.pollTimer = setInterval(() => {
-      if (this.refCount === 0) {
-        this.stopPolling();
-        return;
-      }
-      if (!isLiveConnected()) {
-        this.refreshKnown();
-      } else {
-        const ids = Object.entries(this.entries)
-          .filter(([, entry]) => entry.state === 'running')
-          .map(([id]) => id);
-        if (ids.length === 0) {
-          this.stopPolling();
-          return;
-        }
-        for (const id of ids) void this.refresh(id);
-      }
-    }, POLL_INTERVAL_MS);
+    this.schedulePoll(running.length > 0 ? POLL_INTERVAL_MS : this.offlineDelay);
+  }
+
+  private pollOnce = (): void => {
+    this.pollTimer = null;
+    this.scheduledPollDelay = null;
+    if (this.refCount === 0 || this.isHidden()) return;
+    const connected = isLiveConnected();
+    const running = this.runningIds();
+    let targets: string[] = running;
+    if (!connected && running.length === 0) {
+      targets = this.activePollIds();
+      this.offlineDelay = Math.min(MAX_OFFLINE_POLL_MS, this.offlineDelay * 2);
+    }
+    this.pruneEntries();
+    for (const id of targets) void this.requestRefresh(id, false);
+    this.reconcilePolling();
+  };
+
+  private refreshNecessary(): void {
+    const ids = new Set<string>([...this.runningIds(), ...this.recentIds(FOCUS_REFRESH_LIMIT)]);
+    for (const id of ids) void this.requestRefresh(id, false);
   }
 
   private onVisibility = (): void => {
-    if (typeof document !== 'undefined' && document.visibilityState === 'visible') this.refreshKnown();
+    if (this.isHidden()) {
+      this.stopPolling();
+      return;
+    }
+    this.offlineDelay = POLL_INTERVAL_MS;
+    this.refreshNecessary();
+    this.reconcilePolling();
   };
 
   private onFocus = (): void => {
-    this.refreshKnown();
+    if (this.isHidden()) return;
+    this.offlineDelay = POLL_INTERVAL_MS;
+    this.refreshNecessary();
+    this.reconcilePolling();
   };
 
   private handleLiveEvent = (event: LiveEvent): void => {
     if (event.kind === 'summary-changed') {
       const raw = event.messageId;
       const id = typeof raw === 'string' ? raw : typeof raw === 'number' ? String(raw) : '';
-      if (id && this.entries[id]) void this.refresh(id);
+      if (id && this.entries[id]) void this.requestRefresh(id, false);
     } else if (event.kind === 'ai-config-changed') {
-      this.refreshKnown();
+      this.refreshNecessary();
     }
   };
 
@@ -248,7 +342,8 @@ class SummaryStore {
     if (this.refCount === 1) {
       this.detachEvent = onLiveEvent(this.handleLiveEvent);
       this.detachConnection = onLiveConnection((state) => {
-        if (state.reconnected) this.refreshKnown();
+        this.offlineDelay = POLL_INTERVAL_MS;
+        if (state.reconnected) this.refreshNecessary();
         this.reconcilePolling();
       });
       if (typeof document !== 'undefined') document.addEventListener('visibilitychange', this.onVisibility);
@@ -268,6 +363,8 @@ class SummaryStore {
         if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', this.onVisibility);
         if (typeof window !== 'undefined') window.removeEventListener('focus', this.onFocus);
         this.stopPolling();
+        this.offlineDelay = POLL_INTERVAL_MS;
+        this.pruneEntries();
       }
     };
   }
