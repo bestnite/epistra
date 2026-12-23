@@ -591,11 +591,17 @@ func (r *messageRepo) RemoveFromFolder(ctx context.Context, mailboxID, folderID 
 }
 
 func (r *messageRepo) DeleteMessage(ctx context.Context, id string) error {
+	if _, err := r.s.exec(ctx, `DELETE FROM ai_summaries WHERE message_id = ?`, id); err != nil {
+		return err
+	}
 	_, err := r.s.exec(ctx, `DELETE FROM messages WHERE id = ?`, id)
 	return err
 }
 
 func (r *messageRepo) DeleteMessagesByMailbox(ctx context.Context, mailboxID string) error {
+	if _, err := r.s.exec(ctx, `DELETE FROM ai_summaries WHERE mailbox_id = ?`, mailboxID); err != nil {
+		return err
+	}
 	_, err := r.s.exec(ctx, `DELETE FROM messages WHERE mailbox_id = ?`, mailboxID)
 	return err
 }
@@ -612,6 +618,16 @@ func (r *messageRepo) PruneMessages(ctx context.Context, mailboxID string, cutof
 		res, err = r.s.exec(ctx, `DELETE FROM messages WHERE mailbox_id = ? AND received_ms < ?
 			AND NOT EXISTS (SELECT 1 FROM content_jobs cj
 				WHERE cj.message_id = messages.id AND cj.source = 'archive')`, mailboxID, cutoffMS)
+	}
+	if err != nil {
+		return 0, err
+	}
+	// Pruned messages can carry summaries; remove rows whose message is gone so
+	// stale AI output does not outlive the retention window.
+	if mailboxID == "" {
+		_, err = r.s.exec(ctx, `DELETE FROM ai_summaries WHERE message_id NOT IN (SELECT id FROM messages)`)
+	} else {
+		_, err = r.s.exec(ctx, `DELETE FROM ai_summaries WHERE mailbox_id = ? AND message_id NOT IN (SELECT id FROM messages)`, mailboxID)
 	}
 	if err != nil {
 		return 0, err

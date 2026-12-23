@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, tick } from 'svelte';
+  import { onDestroy, tick, untrack } from 'svelte';
   import DOMPurify from 'dompurify';
   import {
     api, ApiError,
@@ -26,6 +26,8 @@
   import { senderSearchHref } from '$lib/mail-search';
   import { cn, copyText, downloadBlob, extractDomain, safeOpenExternal, isHttpUrl, formatBytes, formatDate, formatMessageDate, formatSenderLine } from '$lib/utils';
   import { clock } from '$lib/clock.svelte';
+  import { summaryStore } from '$lib/summary.svelte';
+  import SummaryCard from '$lib/components/SummaryCard.svelte';
   import Button from '$lib/components/ui/Button.svelte';
   import IconButton from '$lib/components/ui/IconButton.svelte';
   import Dialog from '$lib/components/ui/Dialog.svelte';
@@ -184,6 +186,11 @@
   const receiptButtonVisible = $derived(Boolean(
     receipt && receipt.requested && eff.receiptPolicy === 'ask' && !junkBlocked && !receipt.alreadySent && caps.readReceipts
   ));
+  const summaryEntry = $derived(detail ? summaryStore.entries[detail.message.id] : undefined);
+  const summaryActionVisible = $derived(Boolean(
+    summaryEntry && summaryEntry.loaded && summaryEntry.available && summaryEntry.state !== 'ready'
+  ));
+  const summaryBusy = $derived(Boolean(summaryEntry && (summaryEntry.state === 'running' || summaryEntry.starting)));
   const senderActionsVisible = $derived(Boolean(detail && eff.showSender && !junkBlocked));
   const replyToDiffers = $derived(Boolean(
     detail && detail.message.replyTo && detail.message.replyTo.toLowerCase() !== detail.message.fromAddress.toLowerCase()
@@ -775,6 +782,21 @@
   });
 
   $effect(() => resources.subscribe(onResourceEvent));
+
+  // Keep the shared summary store attached while a reader is mounted.
+  $effect(() => untrack(() => summaryStore.attach()));
+
+  let summaryRefreshedId: string | null = null;
+  $effect(() => {
+    const id = detail?.message.id ?? null;
+    if (!id) {
+      summaryRefreshedId = null;
+      return;
+    }
+    if (id === summaryRefreshedId) return;
+    summaryRefreshedId = id;
+    untrack(() => { void summaryStore.refresh(id); });
+  });
 
   onDestroy(() => {
     destroyed = true;
@@ -2179,6 +2201,20 @@ hr{border:0;border-top:1px solid ${border};margin:1em 0;}
               <Receipt class="size-3.5" aria-hidden="true" /> {t('receipt.action')}
             </Button>
           {/if}
+          {#if summaryActionVisible}
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={summaryBusy}
+              onclick={() => { if (detail) void summaryStore.start(detail.message.id, false); }}
+            >
+              {#if summaryBusy}
+                <LoaderCircle class="size-3.5 animate-spin" aria-hidden="true" /> {t('summary.generating')}
+              {:else}
+                <Sparkles class="size-3.5" aria-hidden="true" /> {t('summary.action')}
+              {/if}
+            </Button>
+          {/if}
           {#if replyToDiffers && detail.message.replyTo}
             <Badge variant="warning" className="h-auto whitespace-normal py-1 text-left">
               <Info class="size-3 shrink-0" aria-hidden="true" /> {t('reader.replyToNotice', { address: detail.message.replyTo })}
@@ -2286,6 +2322,8 @@ hr{border:0;border-top:1px solid ${border};margin:1em 0;}
             </div>
           </div>
         {/if}
+
+        <SummaryCard messageId={detail.message.id} />
 
         {#if contentMode === 'text'}
           <pre class="mail-prose whitespace-pre-wrap break-words font-sans leading-relaxed">{detail.viewer.plainText || ''}</pre>

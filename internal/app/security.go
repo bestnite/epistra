@@ -152,6 +152,25 @@ func (r *Runtime) RotateMasterKey(ctx context.Context, mode, importedKey string)
 		destUpdates = append(destUpdates, &cp)
 	}
 
+	var aiConfigUpdate *domain.AIConfig
+	aiCfg, err := st.AIConfig().GetAIConfig(ctx)
+	if err != nil && !errors.Is(err, domain.ErrNotFound) {
+		return "", fmt.Errorf("app: load ai config: %w", err)
+	}
+	if aiCfg != nil && aiCfg.APIKeyCipher != "" {
+		plain, err := oldCipher.Open(aiCfg.APIKeyCipher, domain.AIAPIKeyAAD)
+		if err != nil {
+			return "", fmt.Errorf("app: master key rotation failed: ai_secret_decryption_failed")
+		}
+		sealed, err := newCipher.Seal(plain, domain.AIAPIKeyAAD)
+		if err != nil {
+			return "", fmt.Errorf("app: master key rotation failed: ai_secret_encryption_failed")
+		}
+		cp := *aiCfg
+		cp.APIKeyCipher = sealed
+		aiConfigUpdate = &cp
+	}
+
 	oldPG := oldProfile.Database.Postgres.PasswordCipher
 	newPG := ""
 	if oldPG != "" {
@@ -211,6 +230,11 @@ func (r *Runtime) RotateMasterKey(ctx context.Context, mode, importedKey string)
 		}
 		for _, du := range destUpdates {
 			if err := tx.Destinations().UpdateDestination(ctx, du); err != nil {
+				return err
+			}
+		}
+		if aiConfigUpdate != nil {
+			if err := tx.AIConfig().PutAIConfig(ctx, aiConfigUpdate); err != nil {
 				return err
 			}
 		}

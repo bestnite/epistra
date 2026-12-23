@@ -24,18 +24,19 @@
   import ConnectionsSection from '$lib/components/settings/ConnectionsSection.svelte';
   import MCPSection from '$lib/components/settings/MCPSection.svelte';
   import MaintenanceSection from '$lib/components/settings/MaintenanceSection.svelte';
+  import AISection from '$lib/components/settings/AISection.svelte';
   import AboutSection from '$lib/components/settings/AboutSection.svelte';
   import HintTip from '$lib/components/ui/HintTip.svelte';
   import Banner from '$lib/components/ui/Banner.svelte';
   import {
     ArrowLeft, SlidersHorizontal, RefreshCw, BookOpen, Shield, PencilLine, AtSign, BellRing,
-    ListOrdered, Gauge, LockKeyhole, Server, Database, Plug, Activity, Info, KeyRound
+    ListOrdered, Gauge, LockKeyhole, Server, Database, Plug, Activity, Info, KeyRound, Sparkles
   } from '@lucide/svelte';
 
   type SectionKey =
     | 'appearance' | 'background' | 'reading' | 'privacy' | 'composition' | 'identity'
     | 'notifications' | 'routing' | 'limits' | 'security' | 'server' | 'database'
-    | 'connections' | 'mcp' | 'maintenance' | 'about';
+    | 'connections' | 'mcp' | 'maintenance' | 'ai' | 'about';
 
   const SECTIONS: { key: SectionKey; icon: any }[] = [
     { key: 'appearance', icon: SlidersHorizontal },
@@ -53,6 +54,7 @@
     { key: 'connections', icon: Plug },
     { key: 'mcp', icon: KeyRound },
     { key: 'maintenance', icon: Activity },
+    { key: 'ai', icon: Sparkles },
     { key: 'about', icon: Info }
   ];
 
@@ -396,6 +398,8 @@
             <MCPSection />
           {:else if section === 'maintenance'}
             <MaintenanceSection {mailboxes} onNavigate={openServerFromMaintenance} />
+          {:else if section === 'ai'}
+            <AISection bind:dirty={sectionDirty} />
           {:else if section === 'about'}
             <AboutSection />
           {/if}

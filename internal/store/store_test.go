@@ -111,7 +111,8 @@ func openTestPostgres(t *testing.T) *Store {
 		schema_migrations, meta, mailboxes, mailbox_credentials, folders, messages, message_folders,
 		sync_states, arrivals, settings, drafts, uploads, send_attempts,
 		destinations, rules, notification_jobs, notify_links, sessions,
-		oauth_states, unsubscribe_attempts, receipts, mcp_tokens
+		oauth_states, unsubscribe_attempts, receipts, mcp_tokens,
+		ai_summaries, ai_config
 		CASCADE`)
 	noErr(t, err)
 	noErr(t, s.Migrate(ctx))

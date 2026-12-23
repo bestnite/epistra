@@ -38,6 +38,8 @@ type Store interface {
 	Receipts() ReceiptRepo
 	Stats() StatsRepo
 	MCPTokens() MCPTokenRepo
+	AISummaries() AISummaryRepo
+	AIConfig() AIConfigRepo
 }
 
 type MetaRepo interface {

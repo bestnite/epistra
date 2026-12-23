@@ -1092,3 +1092,42 @@ export interface MCPToken {
   createdAt: string;
   lastUsedAt?: string;
 }
+
+export interface AIConfig {
+  baseUrl: string;
+  model: string;
+  summaryLanguage: string;
+  apiKeyConfigured: boolean;
+  configured: boolean;
+}
+
+export interface AIConfigInput {
+  baseUrl: string;
+  model: string;
+  summaryLanguage: string;
+  apiKey?: string;
+  clearApiKey?: boolean;
+}
+
+export type SummaryState = 'idle' | 'running' | 'ready';
+
+export type SummaryErrorCode = 'timeout' | 'upstream' | 'invalid_response' | 'unavailable' | 'invalid';
+
+export interface SummaryResult {
+  text: string;
+  language: string;
+  model: string;
+  updatedAt: string;
+}
+
+export interface SummaryStateResponse {
+  state: SummaryState;
+  available: boolean;
+  summary?: SummaryResult;
+  startedAt?: string;
+  error?: SummaryErrorCode | string;
+}
+
+export interface SummarizeInput {
+  force?: boolean;
+}

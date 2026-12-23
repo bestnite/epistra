@@ -1,0 +1,335 @@
+package ai_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"mail/internal/ai"
+	"mail/internal/crypto"
+	"mail/internal/domain"
+	"mail/internal/events"
+	"mail/internal/reader"
+	"mail/internal/store"
+)
+
+type fakeReader struct {
+	mu       sync.Mutex
+	contents map[string]string
+}
+
+func (f *fakeReader) PlainContent(ctx context.Context, messageID string) (*reader.PlainContent, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	text, ok := f.contents[messageID]
+	if !ok {
+		return nil, domain.Errorf(domain.ErrNotFound, "message not found")
+	}
+	return &reader.PlainContent{
+		MailboxID: "mb1", MessageID: messageID, Subject: "Quarterly report",
+		FromName: "Alice", FromAddress: "alice@example.test",
+		Date: time.Date(2026, 3, 1, 9, 0, 0, 0, time.UTC), Text: text,
+	}, nil
+}
+
+type testService struct {
+	svc    *ai.Service
+	store  domain.Store
+	broker *events.Broker
+	reader *fakeReader
+}
+
+func newTestService(t *testing.T) *testService {
+	t.Helper()
+	ctx := context.Background()
+	st, err := store.OpenSQLite(ctx, filepath.Join(t.TempDir(), "mail.db"), 2)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	if err := st.Migrate(ctx); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	cipher, err := crypto.NewCipher(bytes.Repeat([]byte{7}, 32))
+	if err != nil {
+		t.Fatalf("cipher: %v", err)
+	}
+	broker := events.New()
+	fr := &fakeReader{contents: map[string]string{"m_one": "Body for m_one", "m_second": "Different body"}}
+	svc := ai.New(ai.Config{Store: st, Reader: fr, Cipher: cipher, Events: broker})
+	return &testService{svc: svc, store: st, broker: broker, reader: fr}
+}
+
+func waitSummary(t *testing.T, svc *ai.Service, id string, want func(*ai.SummaryView) bool) *ai.SummaryView {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	var last *ai.SummaryView
+	var lastErr error
+	for time.Now().Before(deadline) {
+		last, lastErr = svc.GetSummary(context.Background(), id)
+		if lastErr == nil && want(last) {
+			return last
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("summary did not reach expected state: last=%+v err=%v", last, lastErr)
+	return nil
+}
+
+func TestConfigValidationAndSecrecy(t *testing.T) {
+	ts := newTestService(t)
+	ctx := context.Background()
+
+	view, err := ts.svc.GetConfig(ctx)
+	if err != nil {
+		t.Fatalf("get config: %v", err)
+	}
+	if view.Configured || view.APIKeyConfigured || view.SummaryLanguage != "zh-CN" {
+		t.Fatalf("unexpected default view: %+v", view)
+	}
+	if _, err := ts.svc.UpdateConfig(ctx, ai.ConfigInput{BaseURL: "ftp://bad.test", Model: "m", SummaryLanguage: "zh-CN"}); err == nil {
+		t.Fatal("expected invalid base URL error")
+	} else {
+		var ve *domain.ValidationError
+		if !errors.As(err, &ve) || len(ve.Fields) == 0 || ve.Fields[0].Field != "baseUrl" {
+			t.Fatalf("unexpected error: %v", err)
+		}
+	}
+	if _, err := ts.svc.UpdateConfig(ctx, ai.ConfigInput{BaseURL: "https://api.example.test/v1/", Model: "model-a", SummaryLanguage: "xx"}); err == nil {
+		t.Fatal("expected invalid language error")
+	}
+	view, err = ts.svc.UpdateConfig(ctx, ai.ConfigInput{
+		BaseURL: "https://api.example.test/v1/", Model: "model-a", SummaryLanguage: "zh-CN", APIKey: "sk-secret",
+	})
+	if err != nil {
+		t.Fatalf("update config: %v", err)
+	}
+	if view.BaseURL != "https://api.example.test/v1" || !view.Configured || !view.APIKeyConfigured {
+		t.Fatalf("unexpected view: %+v", view)
+	}
+	raw, err := ts.store.AIConfig().GetAIConfig(ctx)
+	if err != nil {
+		t.Fatalf("load config row: %v", err)
+	}
+	if raw.APIKeyCipher == "" || strings.Contains(raw.APIKeyCipher, "sk-secret") {
+		t.Fatalf("api key must be stored encrypted, got %q", raw.APIKeyCipher)
+	}
+	// Leaving the key empty preserves the stored ciphertext.
+	if _, err := ts.svc.UpdateConfig(ctx, ai.ConfigInput{BaseURL: "https://api.example.test/v1", Model: "model-b", SummaryLanguage: "en"}); err != nil {
+		t.Fatalf("update without key: %v", err)
+	}
+	raw, _ = ts.store.AIConfig().GetAIConfig(ctx)
+	if raw.APIKeyCipher == "" {
+		t.Fatal("key was not preserved")
+	}
+	view, err = ts.svc.UpdateConfig(ctx, ai.ConfigInput{BaseURL: "https://api.example.test/v1", Model: "model-b", SummaryLanguage: "en", ClearAPIKey: true})
+	if err != nil {
+		t.Fatalf("clear key: %v", err)
+	}
+	if view.APIKeyConfigured {
+		t.Fatal("key should be cleared")
+	}
+}
+
+func TestSummaryLifecycleAndCaching(t *testing.T) {
+	ts := newTestService(t)
+	ctx := context.Background()
+	var calls atomic.Int32
+	var gotAuth, gotModel, gotBody atomic.Value
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.URL.Path != "/v1/chat/completions" {
+			http.NotFound(w, r)
+			return
+		}
+		gotAuth.Store(r.Header.Get("Authorization"))
+		var payload struct {
+			Model    string `json:"model"`
+			Messages []struct {
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			http.Error(w, "bad body", http.StatusBadRequest)
+			return
+		}
+		gotModel.Store(payload.Model)
+		if len(payload.Messages) > 0 {
+			gotBody.Store(payload.Messages[len(payload.Messages)-1].Content)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprint(w, `{"choices":[{"message":{"content":"- first point\n- second point"}}]}`)
+	}))
+	defer srv.Close()
+	if _, err := ts.svc.UpdateConfig(ctx, ai.ConfigInput{
+		BaseURL: srv.URL + "/v1", Model: "model-a", SummaryLanguage: "zh-CN", APIKey: "sk-secret",
+	}); err != nil {
+		t.Fatalf("config: %v", err)
+	}
+
+	view, err := ts.svc.StartSummary(ctx, "m_one", false)
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	if view.State != ai.SummaryStateRunning {
+		t.Fatalf("start state = %q, want running", view.State)
+	}
+	ready := waitSummary(t, ts.svc, "m_one", func(v *ai.SummaryView) bool { return v.State == ai.SummaryStateReady })
+	if ready.Summary == nil || ready.Summary.Text != "- first point\n- second point" || ready.Summary.Model != "model-a" {
+		t.Fatalf("unexpected ready view: %+v", ready)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("calls = %d, want 1", calls.Load())
+	}
+	if auth, _ := gotAuth.Load().(string); auth != "Bearer sk-secret" {
+		t.Fatalf("authorization = %q", auth)
+	}
+	if model, _ := gotModel.Load().(string); model != "model-a" {
+		t.Fatalf("model = %q", model)
+	}
+	if body, _ := gotBody.Load().(string); !strings.Contains(body, "Body for m_one") || !strings.Contains(body, "Quarterly report") {
+		t.Fatalf("prompt missing message content: %q", body)
+	}
+
+	// Cached valid summary is returned without calling upstream again.
+	view, err = ts.svc.StartSummary(ctx, "m_one", false)
+	if err != nil {
+		t.Fatalf("cached start: %v", err)
+	}
+	if view.State != ai.SummaryStateReady || calls.Load() != 1 {
+		t.Fatalf("cache not honored: state=%q calls=%d", view.State, calls.Load())
+	}
+
+	// Force regeneration calls upstream again.
+	view, err = ts.svc.StartSummary(ctx, "m_one", true)
+	if err != nil {
+		t.Fatalf("regenerate: %v", err)
+	}
+	if view.State != ai.SummaryStateRunning {
+		t.Fatalf("regenerate state = %q", view.State)
+	}
+	waitSummary(t, ts.svc, "m_one", func(v *ai.SummaryView) bool { return v.State == ai.SummaryStateReady })
+	if calls.Load() != 2 {
+		t.Fatalf("calls after regenerate = %d, want 2", calls.Load())
+	}
+
+	// Changed body invalidates the old cached summary.
+	ts.reader.mu.Lock()
+	ts.reader.contents["m_one"] = "Changed body"
+	ts.reader.mu.Unlock()
+	view, err = ts.svc.GetSummary(ctx, "m_one")
+	if err != nil {
+		t.Fatalf("get after change: %v", err)
+	}
+	if view.State != ai.SummaryStateIdle || view.Summary != nil {
+		t.Fatalf("stale summary still visible: %+v", view)
+	}
+}
+
+func TestSummaryFailureAndNotConfigured(t *testing.T) {
+	ts := newTestService(t)
+	ctx := context.Background()
+
+	view, err := ts.svc.GetSummary(ctx, "m_one")
+	if err != nil {
+		t.Fatalf("get unconfigured: %v", err)
+	}
+	if view.State != ai.SummaryStateIdle || view.Available {
+		t.Fatalf("unexpected unconfigured view: %+v", view)
+	}
+	if _, err := ts.svc.StartSummary(ctx, "m_one", false); !errors.Is(err, ai.ErrNotConfigured) {
+		t.Fatalf("start unconfigured err = %v, want ErrNotConfigured", err)
+	}
+
+	var status atomic.Int32
+	status.Store(http.StatusInternalServerError)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "upstream secret body", int(status.Load()))
+	}))
+	defer srv.Close()
+	if _, err := ts.svc.UpdateConfig(ctx, ai.ConfigInput{BaseURL: srv.URL, Model: "model-a", SummaryLanguage: "zh-CN"}); err != nil {
+		t.Fatalf("config: %v", err)
+	}
+	if _, err := ts.svc.StartSummary(ctx, "m_one", false); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	failed := waitSummary(t, ts.svc, "m_one", func(v *ai.SummaryView) bool {
+		return v.State == ai.SummaryStateIdle && v.Error != ""
+	})
+	if failed.Error != "upstream" {
+		t.Fatalf("failure code = %q, want upstream", failed.Error)
+	}
+	if failed.Summary != nil {
+		t.Fatalf("failed summary should be empty: %+v", failed)
+	}
+
+	// Empty body is rejected before contacting upstream.
+	ts.reader.mu.Lock()
+	ts.reader.contents["m_empty"] = "   "
+	ts.reader.mu.Unlock()
+	if _, err := ts.svc.StartSummary(ctx, "m_empty", false); !errors.Is(err, ai.ErrNoContent) {
+		t.Fatalf("empty body err = %v, want ErrNoContent", err)
+	}
+}
+
+func TestSummaryDeduplicatesConcurrentStarts(t *testing.T) {
+	ts := newTestService(t)
+	ctx := context.Background()
+	var calls atomic.Int32
+	entered := make(chan struct{}, 1)
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		entered <- struct{}{}
+		<-release
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprint(w, `{"choices":[{"message":{"content":"- one"}}]}`)
+	}))
+	defer srv.Close()
+	if _, err := ts.svc.UpdateConfig(ctx, ai.ConfigInput{
+		BaseURL: srv.URL, Model: "model-a", SummaryLanguage: "zh-CN",
+	}); err != nil {
+		t.Fatalf("config: %v", err)
+	}
+	first, err := ts.svc.StartSummary(ctx, "m_one", false)
+	if err != nil || first.State != ai.SummaryStateRunning {
+		t.Fatalf("first start: view=%+v err=%v", first, err)
+	}
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("upstream call did not start")
+	}
+	// Another page starting or forcing the same summary joins the running job
+	// instead of issuing a second upstream request.
+	for _, force := range []bool{false, true} {
+		again, err := ts.svc.StartSummary(ctx, "m_one", force)
+		if err != nil {
+			t.Fatalf("joined start force=%v: %v", force, err)
+		}
+		if again.State != ai.SummaryStateRunning {
+			t.Fatalf("joined start state = %q, want running", again.State)
+		}
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("upstream calls = %d, want 1", calls.Load())
+	}
+	close(release)
+	ready := waitSummary(t, ts.svc, "m_one", func(v *ai.SummaryView) bool { return v.State == ai.SummaryStateReady })
+	if ready.Summary == nil || ready.Summary.Text != "- one" {
+		t.Fatalf("unexpected ready view: %+v", ready)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("upstream calls after completion = %d, want 1", calls.Load())
+	}
+}
