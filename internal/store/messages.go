@@ -462,6 +462,11 @@ func (r *messageRepo) ListMessages(ctx context.Context, q domain.MessageQuery) (
 		if ftsQuery, ok := r.messageSearchCandidate(ctx, q.Search, baseWhere, baseArgs); ok {
 			searchFTSQuery = ftsQuery
 		}
+		if searchFTSQuery == "" && r.s.postgresSearchReady() && postgresSearchQueryable(q.Search) &&
+			r.postgresSearchCandidate(ctx, q.Search, baseWhere, baseArgs) {
+			where = append(where, `(`+messageSearchPostgresExpr("m")+` LIKE ?)`)
+			args = append(args, postgresLikeContains(q.Search))
+		}
 	}
 	query := `SELECT ` + messageCols
 	queryArgs := args

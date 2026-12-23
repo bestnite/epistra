@@ -60,6 +60,7 @@ type Store struct {
 	engine              string
 	tx                  *sql.Tx
 	searchIndexDisabled *atomic.Bool
+	pgSearchIndexReady  *atomic.Bool
 }
 
 var _ domain.Store = (*Store)(nil)
@@ -135,6 +136,7 @@ func OpenPostgres(ctx context.Context, dsn string, maxConns int) (domain.Store, 
 		dialect:             dialectPostgres,
 		engine:              EnginePostgres,
 		searchIndexDisabled: &atomic.Bool{},
+		pgSearchIndexReady:  &atomic.Bool{},
 	}, nil
 }
 
@@ -218,7 +220,14 @@ func (s *Store) InTx(ctx context.Context, fn func(domain.Store) error) error {
 	if disabled == nil {
 		disabled = &atomic.Bool{}
 	}
-	ts := &Store{db: s.db, dialect: s.dialect, engine: s.engine, tx: tx, searchIndexDisabled: disabled}
+	ts := &Store{
+		db:                  s.db,
+		dialect:             s.dialect,
+		engine:              s.engine,
+		tx:                  tx,
+		searchIndexDisabled: disabled,
+		pgSearchIndexReady:  s.pgSearchIndexReady,
+	}
 	if err := fn(ts); err != nil {
 		return err
 	}
@@ -308,6 +317,11 @@ func (s *Store) Migrate(ctx context.Context) error {
 				// migration when FTS5/trigram is unavailable.
 				ts.ensureMessageSearchIndex(ctx)
 			}
+		}
+		if ts.dialect == dialectPostgres {
+			// The pg_trgm index is optional; absence of the extension or
+			// install privilege keeps the exact LIKE path.
+			ts.ensurePostgresSearchIndex(ctx)
 		}
 		var maxApplied sql.NullInt64
 		if err := ts.queryRow(ctx, `SELECT MAX(version) FROM schema_migrations`).Scan(&maxApplied); err != nil {

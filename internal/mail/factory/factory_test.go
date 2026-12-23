@@ -902,6 +902,68 @@ func TestFactoryCachesFreshAccessTokenWithoutStoreReads(t *testing.T) {
 	}
 }
 
+func TestFactoryCachedAccessTokenWindowRevalidatesCredential(t *testing.T) {
+	env := newFactoryEnv(t)
+	fake := newFakeFactoryServer(t)
+	var tokenCalls, profileCalls atomic.Int32
+	fake.setHandle(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/token/gmail":
+			tokenCalls.Add(1)
+			http.Error(w, "unexpected refresh", http.StatusInternalServerError)
+		case "/gmail/v1/users/me/profile":
+			profileCalls.Add(1)
+			if got := r.Header.Get("Authorization"); got != "Bearer cached-access" {
+				t.Errorf("profile Authorization = %q", got)
+			}
+			_, _ = w.Write([]byte(`{"emailAddress":"owner@example.com","historyId":"7"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	mb := env.createOAuthMailbox(t, domain.ProviderGmail, "owner@example.com", domain.OAuthSecret{
+		AccessToken: "cached-access", RefreshToken: "cached-refresh", ExpiresAt: env.now.Add(2 * time.Hour),
+	})
+	stores := &countingMailboxStore{Store: env.st}
+	f := New(Deps{
+		Store: stores, Cipher: env.cipher, Bootstrap: env.bs, HTTPClient: fake.server.Client(),
+		GmailBaseURL: fake.server.URL + "/gmail/v1", GmailTokenURL: fake.server.URL + "/token/gmail",
+		Now: func() time.Time { return env.now },
+	})
+	ctx := context.Background()
+	first, err := f.ForMailbox(ctx, mb)
+	if err != nil {
+		t.Fatalf("first ForMailbox: %v", err)
+	}
+	if stores.credentialReads.Load() != 1 {
+		t.Fatalf("initial credential reads = %d, want 1", stores.credentialReads.Load())
+	}
+	if _, err := first.CaptureBoundary(ctx, "INBOX"); err != nil {
+		t.Fatalf("first CaptureBoundary: %v", err)
+	}
+	if err := first.Close(); err != nil {
+		t.Fatalf("first Close: %v", err)
+	}
+	env.now = env.now.Add(accessTokenCacheMaxAge + time.Second)
+	second, err := f.ForMailbox(ctx, mb)
+	if err != nil {
+		t.Fatalf("second ForMailbox: %v", err)
+	}
+	defer func() { _ = second.Close() }()
+	if got := stores.credentialReads.Load(); got != 2 {
+		t.Fatalf("credential reads after cache window = %d, want 2", got)
+	}
+	if _, err := second.CaptureBoundary(ctx, "INBOX"); err != nil {
+		t.Fatalf("second CaptureBoundary: %v", err)
+	}
+	if tokenCalls.Load() != 0 {
+		t.Fatalf("token calls = %d, want 0", tokenCalls.Load())
+	}
+	if profileCalls.Load() != 2 {
+		t.Fatalf("profile calls = %d, want 2", profileCalls.Load())
+	}
+}
+
 func TestFactoryCachedTokenRefreshesAtExpirySkewBoundary(t *testing.T) {
 	env := newFactoryEnv(t)
 	fake := newFakeFactoryServer(t)
@@ -958,8 +1020,10 @@ func TestFactoryCachedTokenRefreshesAtExpirySkewBoundary(t *testing.T) {
 		t.Fatalf("before-skew CaptureBoundary: %v", err)
 	}
 	_ = prov.Close()
-	if got := stores.credentialReads.Load(); got != 1 {
-		t.Fatalf("credential reads before skew = %d, want 1", got)
+	// The bounded cache age re-reads the stored credential once before the
+	// skew boundary, but still reuses the same stored access token.
+	if got := stores.credentialReads.Load(); got != 2 {
+		t.Fatalf("credential reads before skew = %d, want 2", got)
 	}
 	if got := tokenCalls.Load(); got != 0 {
 		t.Fatalf("token calls before skew = %d, want 0", got)
@@ -975,8 +1039,8 @@ func TestFactoryCachedTokenRefreshesAtExpirySkewBoundary(t *testing.T) {
 	if _, err := prov.CaptureBoundary(ctx, "INBOX"); err != nil {
 		t.Fatalf("boundary CaptureBoundary: %v", err)
 	}
-	if got := stores.credentialReads.Load(); got != 2 {
-		t.Fatalf("credential reads at boundary = %d, want 2", got)
+	if got := stores.credentialReads.Load(); got != 3 {
+		t.Fatalf("credential reads at boundary = %d, want 3", got)
 	}
 	if got := tokenCalls.Load(); got != 1 {
 		t.Fatalf("token calls at boundary = %d, want 1", got)

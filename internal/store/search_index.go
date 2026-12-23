@@ -13,6 +13,9 @@ const (
 	messageSearchFTSUpdate      = "messages_search_fts_au"
 	messageSearchSavepoint      = "mail_message_search_index"
 	messageSearchCandidateLimit = 1024
+
+	pgMessageSearchIndex     = "idx_messages_search_trgm"
+	pgMessageSearchSavepoint = "mail_message_search_index_pg"
 )
 
 // messageSearchFields are the raw message columns covered by the optional
@@ -30,6 +33,120 @@ var messageSearchFields = []string{
 	"list_id",
 	"rfc_message_id",
 	"snippet",
+}
+
+// messageSearchPostgresExpr builds the combined lower-case search text used
+// by the optional PostgreSQL pg_trgm expression index. It mirrors the fields
+// and JSON normalization of the exact LIKE predicates. The candidate only
+// needs to be a superset; callers always re-check the original predicates.
+func messageSearchPostgresExpr(alias string) string {
+	p := ""
+	if alias != "" {
+		p = alias + "."
+	}
+	return `LOWER(` +
+		`COALESCE(` + p + `subject, '') || ' ' || ` +
+		`COALESCE(` + p + `from_name, '') || ' ' || ` +
+		`COALESCE(` + p + `from_address, '') || ' ' || ` +
+		`REPLACE(REPLACE(COALESCE(` + p + `to_json, ''), '"email":', ''), '"name":', '') || ' ' || ` +
+		`REPLACE(REPLACE(COALESCE(` + p + `cc_json, ''), '"email":', ''), '"name":', '') || ' ' || ` +
+		`COALESCE(` + p + `reply_to, '') || ' ' || ` +
+		`COALESCE(` + p + `list_id, '') || ' ' || ` +
+		`COALESCE(` + p + `rfc_message_id, '') || ' ' || ` +
+		`COALESCE(` + p + `snippet, '')` +
+		`)`
+}
+
+// postgresLikeContains builds a lower-case contains pattern using
+// PostgreSQL's default backslash LIKE escape. It deliberately does not use
+// ESCAPE in the SQL expression because that wraps the parameter in
+// like_escape() and prevents the planner from using a pg_trgm index.
+func postgresLikeContains(s string) string {
+	escaped := strings.ToLower(s)
+	escaped = strings.ReplaceAll(escaped, `\`, `\\`)
+	escaped = strings.ReplaceAll(escaped, `%`, `\%`)
+	escaped = strings.ReplaceAll(escaped, `_`, `\_`)
+	return "%" + escaped + "%"
+}
+
+// ensurePostgresSearchIndex creates the optional pg_trgm expression index
+// when the extension is available. PostgreSQL lacking the extension or the
+// privilege to install it simply keeps the exact LIKE path.
+func (s *Store) ensurePostgresSearchIndex(ctx context.Context) bool {
+	if s == nil || s.dialect != dialectPostgres || s.pgSearchIndexReady == nil {
+		return false
+	}
+	if s.pgSearchIndexReady.Load() {
+		return true
+	}
+	ready := false
+	_ = s.withTx(ctx, func(ts *Store) error {
+		if _, err := ts.exec(ctx, `SAVEPOINT `+pgMessageSearchSavepoint); err != nil {
+			return err
+		}
+		rollback := func() error {
+			_, _ = ts.exec(ctx, `ROLLBACK TO SAVEPOINT `+pgMessageSearchSavepoint)
+			_, _ = ts.exec(ctx, `RELEASE SAVEPOINT `+pgMessageSearchSavepoint)
+			return nil
+		}
+		if _, err := ts.exec(ctx, `CREATE EXTENSION IF NOT EXISTS pg_trgm`); err != nil {
+			return rollback()
+		}
+		// GiST lets the planner stop probing common patterns early and fall
+		// back to the ordered LIKE scan, while still serving sparse patterns
+		// through the trigram index without a separate selectivity probe.
+		stmt := `CREATE INDEX IF NOT EXISTS ` + pgMessageSearchIndex +
+			` ON messages USING gist ((` + messageSearchPostgresExpr("") + `) gist_trgm_ops)`
+		if _, err := ts.exec(ctx, stmt); err != nil {
+			return rollback()
+		}
+		if _, err := ts.exec(ctx, `RELEASE SAVEPOINT `+pgMessageSearchSavepoint); err != nil {
+			return err
+		}
+		ready = true
+		return nil
+	})
+	if ready {
+		s.pgSearchIndexReady.Store(true)
+	}
+	return ready
+}
+
+func (s *Store) postgresSearchReady() bool {
+	return s != nil && s.dialect == dialectPostgres &&
+		s.pgSearchIndexReady != nil && s.pgSearchIndexReady.Load()
+}
+
+func postgresSearchQueryable(search string) bool {
+	if !utf8.ValidString(search) || utf8.RuneCountInString(search) < 3 {
+		return false
+	}
+	return !strings.ContainsRune(search, 0)
+}
+
+// postgresSearchCandidate bounds the pg_trgm candidate set before adding the
+// indexed expression to the real query. GiST can stop after the threshold
+// common terms, so common searches keep the ordered LIKE fallback while sparse
+// searches still use the trigram index.
+func (r *messageRepo) postgresSearchCandidate(ctx context.Context, search string, baseWhere []string, baseArgs []any) bool {
+	where := append([]string(nil), baseWhere...)
+	where = append(where, `(`+messageSearchPostgresExpr("m")+` LIKE ?)`)
+	args := append([]any(nil), baseArgs...)
+	args = append(args, postgresLikeContains(search), messageSearchCandidateLimit+1)
+	query := `SELECT 1 FROM messages m WHERE ` + strings.Join(where, ` AND `) + ` LIMIT ?`
+	rows, err := r.s.query(ctx, query, args...)
+	if err != nil {
+		return false
+	}
+	defer rows.Close()
+	count := 0
+	for rows.Next() {
+		count++
+		if count > messageSearchCandidateLimit {
+			return false
+		}
+	}
+	return rows.Err() == nil
 }
 
 // ensureMessageSearchIndex creates the optional SQLite FTS5 trigram index

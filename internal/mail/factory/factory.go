@@ -81,6 +81,12 @@ type Factory struct {
 	gmailQuotas map[string]*gmail.QuotaLimiter
 }
 
+// accessTokenCacheMaxAge bounds how long a cached access token can outlive an
+// out-of-band credential change that bypassed mailbox UpdatedAt and
+// InvalidateToken. Re-reading the stored credential once per window still
+// removes the per-call decrypt cost while keeping revocation latency bounded.
+const accessTokenCacheMaxAge = 5 * time.Minute
+
 // accessTokenCacheEntry retains only a reusable access token and the metadata
 // needed to decide whether it still belongs to the current mailbox and OAuth
 // client configuration. Refresh tokens and mailbox credentials are never kept
@@ -91,6 +97,7 @@ type accessTokenCacheEntry struct {
 	accessToken       string
 	expiresAt         time.Time
 	mailboxUpdatedAt  time.Time
+	cachedAt          time.Time
 }
 
 // New constructs a Factory with the given dependencies.
@@ -195,6 +202,10 @@ func (f *Factory) cachedAccessToken(
 		delete(f.tokenCache, mailboxID)
 		return "", false
 	}
+	if !entry.cachedAt.IsZero() && now.Sub(entry.cachedAt) >= accessTokenCacheMaxAge {
+		delete(f.tokenCache, mailboxID)
+		return "", false
+	}
 	return entry.accessToken, true
 }
 
@@ -221,6 +232,7 @@ func (f *Factory) rememberAccessToken(
 		accessToken:       accessToken,
 		expiresAt:         expiresAt,
 		mailboxUpdatedAt:  mailboxUpdatedAt,
+		cachedAt:          f.now(),
 	}
 }
 
