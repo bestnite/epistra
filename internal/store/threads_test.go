@@ -252,3 +252,72 @@ func TestSQLiteUpgradeV4ToV5BackfillsThreadKeys(t *testing.T) {
 		t.Fatalf("migrated threads = %+v", threads)
 	}
 }
+
+func TestListThreadsTieBreakPaginationAndFilteredRepresentative(t *testing.T) {
+	ctx := testCtx(t)
+	s := openTestSQLite(t)
+
+	// Two messages in the same provider thread share a timestamp; the higher
+	// id is the newest representative. A second thread ties across threads.
+	older := threadMessage("m_t1_a", "mb_a", "t1-a", 100, func(m *domain.MessageMeta) {
+		m.ThreadID = "thread-1"
+		m.Subject = "special match"
+	})
+	newer := threadMessage("m_t1_z", "mb_a", "t1-z", 100, func(m *domain.MessageMeta) {
+		m.ThreadID = "thread-1"
+		m.Subject = "plain"
+	})
+	t2 := threadMessage("m_t2_mid", "mb_a", "t2", 100, func(m *domain.MessageMeta) {
+		m.ThreadID = "thread-2"
+		m.Subject = "other"
+	})
+	noErr(t, s.Messages().UpsertMessages(ctx, []domain.MessageMeta{older, newer, t2}))
+
+	page1, err := s.Messages().ListThreads(ctx, domain.MessageQuery{MailboxID: "mb_a", Limit: 1})
+	noErr(t, err)
+	if len(page1) != 1 || page1[0].LatestID != "m_t2_mid" {
+		t.Fatalf("tie page1 = %+v", page1)
+	}
+	page2, err := s.Messages().ListThreads(ctx, domain.MessageQuery{
+		MailboxID: "mb_a", Limit: 1,
+		BeforeTime: page1[0].LatestAt, BeforeID: page1[0].LatestID,
+	})
+	noErr(t, err)
+	if len(page2) != 1 || page2[0].LatestID != "m_t1_z" || len(page2[0].Messages) != 2 {
+		t.Fatalf("tie page2 = %+v", page2)
+	}
+	page3, err := s.Messages().ListThreads(ctx, domain.MessageQuery{
+		MailboxID: "mb_a", Limit: 1,
+		BeforeTime: page2[0].LatestAt, BeforeID: page2[0].LatestID,
+	})
+	noErr(t, err)
+	if len(page3) != 0 {
+		t.Fatalf("tie page3 = %+v", page3)
+	}
+
+	// Search filters select the newest *matching* message as representative
+	// while every member in the folder scope is still returned.
+	matched, err := s.Messages().ListThreads(ctx, domain.MessageQuery{
+		MailboxID: "mb_a", Search: "special", Limit: 10,
+	})
+	noErr(t, err)
+	if len(matched) != 1 || matched[0].LatestID != "m_t1_a" || len(matched[0].Messages) != 2 {
+		t.Fatalf("filtered thread = %+v", matched)
+	}
+}
+
+func TestListThreadsEmptyStoredKeyJoinsEffectiveThread(t *testing.T) {
+	ctx := testCtx(t)
+	s := openTestSQLite(t)
+	_, err := s.exec(ctx, `INSERT INTO messages (id, mailbox_id, provider_id, thread_key, subject, received_ms, cached_at) VALUES
+		('x', 'mb_a', 'p_x', '', 'legacy key row', ?, ?),
+		('m_other', 'mb_a', 'p_other', 'm:x', 'stored key row', ?, ?)`,
+		ms(at(300)), ms(at(300)), ms(at(200)), ms(at(200)))
+	noErr(t, err)
+	threads, err := s.Messages().ListThreads(ctx, domain.MessageQuery{MailboxID: "mb_a", Limit: 10})
+	noErr(t, err)
+	if len(threads) != 1 || threads[0].ThreadKey != "m:x" || threads[0].LatestID != "x" ||
+		len(threads[0].Messages) != 2 || threads[0].Messages[0].ID != "m_other" || threads[0].Messages[1].ID != "x" {
+		t.Fatalf("effective fallback threads = %+v", threads)
+	}
+}

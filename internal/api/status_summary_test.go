@@ -205,6 +205,13 @@ func TestStatusSummaryContractAndEditableCounts(t *testing.T) {
 	if summaryByID["mb_b"]["initialSync"] != true {
 		t.Fatalf("mb_b should report initial sync: %#v", summaryByID["mb_b"])
 	}
+	mbBHeaderIndex, ok := summaryByID["mb_b"]["headerIndex"].(map[string]any)
+	if !ok || mbBHeaderIndex["status"] != "not_started" {
+		t.Fatalf("mb_b headerIndex without state = %#v", summaryByID["mb_b"]["headerIndex"])
+	}
+	if _, ok := summaryByID["mb_b"]["archive"]; ok {
+		t.Fatalf("mb_b archive without state = %#v", summaryByID["mb_b"]["archive"])
+	}
 
 	// Summary archive keeps aggregate counters/errors but not folder/failure details.
 	summaryArchive := mailTestObj(t, "summary archive", smA["archive"])
