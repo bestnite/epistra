@@ -462,6 +462,9 @@ func TestWriteOwnedEndpoints(t *testing.T) {
 		if doc["mode"] != "plain" || doc["mailboxId"] != env.mailboxID {
 			t.Fatalf("new draft from message = %#v", doc)
 		}
+		if uploads, ok := doc["uploads"].([]any); !ok || len(uploads) != 0 {
+			t.Fatalf("new draft from message uploads = %#v, want an empty array", doc["uploads"])
+		}
 		newID := wrTestString(t, doc, "id")
 		resp, doc = env.jsonCall(http.MethodDelete, "/api/drafts/"+newID, nil, true, env.csrf)
 		wrTestWantStatus(t, resp, doc, http.StatusOK)

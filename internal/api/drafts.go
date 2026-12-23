@@ -347,7 +347,7 @@ type wrFromMessageInput struct {
 	Body    wrFromMessageBody
 }
 
-func (s *Server) handleMessageDraftCreate(ctx context.Context, in *wrFromMessageInput) (*wrDraftOutput, error) {
+func (s *Server) handleMessageDraftCreate(ctx context.Context, in *wrFromMessageInput) (*wrDraftCreateOutput, error) {
 	_, core, err := s.authWeb(ctx, in.Session, in.CSRF, true)
 	if err != nil {
 		return nil, err
@@ -367,7 +367,9 @@ func (s *Server) handleMessageDraftCreate(ctx context.Context, in *wrFromMessage
 	if nd == nil {
 		return nil, APIError(http.StatusInternalServerError, "internal_error", "internal server error")
 	}
-	return &wrDraftOutput{Body: *nd}, nil
+	body := wrDraftCreateBody{Draft: *nd}
+	enrichDraftCreate(ctx, core, &body)
+	return &wrDraftCreateOutput{Body: body}, nil
 }
 
 func init() {

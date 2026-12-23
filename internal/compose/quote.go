@@ -111,20 +111,9 @@ func (s *Service) CreateFromMessage(ctx context.Context, mailboxID, messageID, a
 	)
 
 	if action != ActionNew {
-		if s.providers == nil {
-			return nil, fmt.Errorf("compose providers unavailable: %w", domain.ErrUnavailable)
-		}
-		prov, perr := s.providers.ForMailbox(ctx, mb)
-		if perr != nil {
-			return nil, xerr("provider", perr)
-		}
-		if prov == nil {
-			return nil, fmt.Errorf("compose provider unavailable: %w", domain.ErrUnavailable)
-		}
-		raw, ferr := prov.FetchRaw(ctx, providerID)
-		_ = prov.Close()
-		if ferr != nil {
-			return nil, xerr("fetch message", ferr)
+		raw, rerr := s.incomingRaw(ctx, mb, messageID, providerID, action)
+		if rerr != nil {
+			return nil, rerr
 		}
 		in, parseErr := parseIncomingMessage(raw)
 		if parseErr != nil {
@@ -213,6 +202,47 @@ func (s *Service) CreateFromMessage(ctx context.Context, mailboxID, messageID, a
 		return nil, err
 	}
 	return d, nil
+}
+
+// incomingRaw resolves the MIME bytes used to prefill a draft. Reply and
+// reply-all only need display content, so they reuse the reader body cache or
+// a body-only provider fetch and never download ordinary attachments. Forward
+// needs the complete original and falls back to the provider when the cached
+// bytes omit attachments.
+func (s *Service) incomingRaw(ctx context.Context, mb *domain.Mailbox, messageID, providerID, action string) ([]byte, error) {
+	if s.content != nil {
+		raw, partial, ok, cerr := s.content.CachedRaw(ctx, messageID)
+		if cerr == nil && ok && len(raw) > 0 && (action != ActionForward || !partial) {
+			return raw, nil
+		}
+	}
+	if s.providers == nil {
+		return nil, fmt.Errorf("compose providers unavailable: %w", domain.ErrUnavailable)
+	}
+	prov, perr := s.providers.ForMailbox(ctx, mb)
+	if perr != nil {
+		return nil, xerr("provider", perr)
+	}
+	if prov == nil {
+		return nil, fmt.Errorf("compose provider unavailable: %w", domain.ErrUnavailable)
+	}
+	defer prov.Close()
+	if action != ActionForward {
+		if bf, ok := prov.(domain.BodyFetcher); ok {
+			bc, berr := bf.FetchBody(ctx, providerID)
+			if berr == nil && len(bc.Raw) > 0 {
+				return bc.Raw, nil
+			}
+			if berr != nil && !errors.Is(berr, domain.ErrUnsupported) {
+				return nil, xerr("fetch message", berr)
+			}
+		}
+	}
+	raw, ferr := prov.FetchRaw(ctx, providerID)
+	if ferr != nil {
+		return nil, xerr("fetch message", ferr)
+	}
+	return raw, nil
 }
 
 func (s *Service) cleanupUploads(ctx context.Context, uploads []*domain.Upload) {

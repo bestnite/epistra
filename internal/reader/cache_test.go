@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"mail/internal/domain"
 	"mail/internal/files"
 	"mail/internal/settings"
 )
@@ -120,6 +121,35 @@ func TestDetailPersistsBodyCacheAcrossServiceRestart(t *testing.T) {
 	e.detail("html")
 	if e.provider.fetches != 1 {
 		t.Fatalf("provider fetches after clear = %d, want 1", e.provider.fetches)
+	}
+}
+
+func TestCachedRawReturnsReaderCacheWithoutProviderFetch(t *testing.T) {
+	raw := htmlMessage("", `<p>Hello</p>`)
+	e := newTestEnv(t, raw, baseCaps())
+	attachPersistentCache(t, e)
+	e.detail("html")
+	if e.provider.fetches != 1 {
+		t.Fatalf("initial fetch = %d, want 1", e.provider.fetches)
+	}
+	cached, partial, ok, err := e.svc.CachedRaw(context.Background(), e.msgID)
+	if err != nil || !ok || partial {
+		t.Fatalf("CachedRaw = ok=%v partial=%v err=%v, want ok full hit", ok, partial, err)
+	}
+	if string(cached) != string(raw) {
+		t.Fatalf("CachedRaw returned %d bytes, want %d", len(cached), len(raw))
+	}
+	// A restarted service reads the durable cache without calling the provider.
+	e.svc = NewService(e.svc.cfg)
+	cached, partial, ok, err = e.svc.CachedRaw(context.Background(), e.msgID)
+	if err != nil || !ok || partial || string(cached) != string(raw) {
+		t.Fatalf("durable CachedRaw = ok=%v partial=%v err=%v len=%d, want full hit", ok, partial, err, len(cached))
+	}
+	if e.provider.fetches != 1 {
+		t.Fatalf("provider fetches after CachedRaw = %d, want 1", e.provider.fetches)
+	}
+	if _, _, ok, err = e.svc.CachedRaw(context.Background(), domain.MessageID("mb1", "missing")); err != nil || ok {
+		t.Fatalf("cache miss = ok=%v err=%v, want false nil", ok, err)
 	}
 }
 

@@ -138,6 +138,11 @@ export interface Draft {
   updatedAt: string;
 }
 
+export interface DraftCreateResult extends Draft {
+  uploads?: Upload[];
+  signature?: { html: string; text: string };
+}
+
 export interface DraftMoveResult {
   draft: Draft;
   uploads: Upload[];

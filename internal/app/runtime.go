@@ -308,6 +308,7 @@ func (r *Runtime) assembleCore(profile *bootstrap.Profile, st domain.Store, ciph
 		ImageFiles:     readerCacheFiles,
 		ImageClient:    r.policy.PublicHTTPSClient(r.timeout),
 	})
+	composeSvc.SetContentCache(readerSvc)
 	vapid := notifications.NewVAPIDKeyManager(
 		st.Meta(),
 		func(plaintext []byte, aad string) (string, error) { return cipher.Seal(plaintext, aad) },
