@@ -1097,6 +1097,7 @@ export interface AIConfig {
   baseUrl: string;
   model: string;
   summaryLanguage: string;
+  systemPrompt: string;
   apiKeyConfigured: boolean;
   configured: boolean;
 }
@@ -1105,6 +1106,7 @@ export interface AIConfigInput {
   baseUrl: string;
   model: string;
   summaryLanguage: string;
+  systemPrompt?: string;
   apiKey?: string;
   clearApiKey?: boolean;
 }

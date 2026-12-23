@@ -2191,6 +2191,7 @@ export interface components {
             clearApiKey?: boolean;
             model: string;
             summaryLanguage: string;
+            systemPrompt?: string;
         };
         ConfigView: {
             apiKeyConfigured: boolean;
@@ -2198,6 +2199,7 @@ export interface components {
             configured: boolean;
             model: string;
             summaryLanguage: string;
+            systemPrompt: string;
         };
         ConfirmResult: {
             attempt: components["schemas"]["UnsubscribeAttempt"];

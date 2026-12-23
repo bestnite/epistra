@@ -45,19 +45,19 @@ func TestAISummaryAndConfigRepos(t *testing.T) {
 
 	noErr(t, s.AIConfig().PutAIConfig(ctx, &domain.AIConfig{
 		BaseURL: "https://example.test/v1", APIKeyCipher: "v1:secret", Model: "model-a",
-		SummaryLanguage: "en", UpdatedAt: now,
+		SummaryLanguage: "en", SummaryPrompt: "Custom prompt", UpdatedAt: now,
 	}))
 	cfg, err := s.AIConfig().GetAIConfig(ctx)
 	noErr(t, err)
-	if cfg.BaseURL != "https://example.test/v1" || cfg.APIKeyCipher != "v1:secret" || cfg.Model != "model-a" || cfg.SummaryLanguage != "en" {
+	if cfg.BaseURL != "https://example.test/v1" || cfg.APIKeyCipher != "v1:secret" || cfg.Model != "model-a" || cfg.SummaryLanguage != "en" || cfg.SummaryPrompt != "Custom prompt" {
 		t.Fatalf("unexpected config: %+v", cfg)
 	}
 	noErr(t, s.AIConfig().PutAIConfig(ctx, &domain.AIConfig{
-		BaseURL: "", Model: "model-b", SummaryLanguage: "ja", UpdatedAt: later,
+		BaseURL: "", Model: "model-b", SummaryLanguage: "ja", SummaryPrompt: "", UpdatedAt: later,
 	}))
 	cfg, err = s.AIConfig().GetAIConfig(ctx)
 	noErr(t, err)
-	if cfg.BaseURL != "" || cfg.Model != "model-b" || cfg.SummaryLanguage != "ja" || cfg.APIKeyCipher != "" {
+	if cfg.BaseURL != "" || cfg.Model != "model-b" || cfg.SummaryLanguage != "ja" || cfg.APIKeyCipher != "" || cfg.SummaryPrompt != "" {
 		t.Fatalf("unexpected updated config: %+v", cfg)
 	}
 }

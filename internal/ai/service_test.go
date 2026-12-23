@@ -97,6 +97,9 @@ func TestConfigValidationAndSecrecy(t *testing.T) {
 	if view.Configured || view.APIKeyConfigured || view.SummaryLanguage != "zh-CN" {
 		t.Fatalf("unexpected default view: %+v", view)
 	}
+	if !strings.Contains(view.SystemPrompt, "untrusted data") || !strings.Contains(view.SystemPrompt, `Each bullet must start with "- "`) {
+		t.Fatalf("default system prompt missing from view: %+v", view)
+	}
 	if _, err := ts.svc.UpdateConfig(ctx, ai.ConfigInput{BaseURL: "ftp://bad.test", Model: "m", SummaryLanguage: "zh-CN"}); err == nil {
 		t.Fatal("expected invalid base URL error")
 	} else {
@@ -107,6 +110,15 @@ func TestConfigValidationAndSecrecy(t *testing.T) {
 	}
 	if _, err := ts.svc.UpdateConfig(ctx, ai.ConfigInput{BaseURL: "https://api.example.test/v1/", Model: "model-a", SummaryLanguage: "xx"}); err == nil {
 		t.Fatal("expected invalid language error")
+	}
+	longPrompt := strings.Repeat("a", 8001)
+	if _, err := ts.svc.UpdateConfig(ctx, ai.ConfigInput{BaseURL: "https://api.example.test/v1/", Model: "model-a", SummaryLanguage: "zh-CN", SystemPrompt: &longPrompt}); err == nil {
+		t.Fatal("expected invalid system prompt error")
+	} else {
+		var ve *domain.ValidationError
+		if !errors.As(err, &ve) || len(ve.Fields) == 0 || ve.Fields[0].Field != "systemPrompt" {
+			t.Fatalf("unexpected system prompt error: %v", err)
+		}
 	}
 	view, err = ts.svc.UpdateConfig(ctx, ai.ConfigInput{
 		BaseURL: "https://api.example.test/v1/", Model: "model-a", SummaryLanguage: "zh-CN", APIKey: "sk-secret",
@@ -138,6 +150,87 @@ func TestConfigValidationAndSecrecy(t *testing.T) {
 	}
 	if view.APIKeyConfigured {
 		t.Fatal("key should be cleared")
+	}
+
+	customPrompt := "Reply with exactly one sentence."
+	view, err = ts.svc.UpdateConfig(ctx, ai.ConfigInput{
+		BaseURL: "https://api.example.test/v1", Model: "model-b", SummaryLanguage: "en", SystemPrompt: &customPrompt,
+	})
+	if err != nil {
+		t.Fatalf("update custom prompt: %v", err)
+	}
+	if view.SystemPrompt != customPrompt {
+		t.Fatalf("system prompt = %q, want %q", view.SystemPrompt, customPrompt)
+	}
+	raw, _ = ts.store.AIConfig().GetAIConfig(ctx)
+	if raw.SummaryPrompt != customPrompt {
+		t.Fatalf("stored system prompt = %q, want %q", raw.SummaryPrompt, customPrompt)
+	}
+	// Omitting the field preserves the saved prompt.
+	view, err = ts.svc.UpdateConfig(ctx, ai.ConfigInput{BaseURL: "https://api.example.test/v1", Model: "model-b", SummaryLanguage: "en"})
+	if err != nil {
+		t.Fatalf("update without prompt: %v", err)
+	}
+	if view.SystemPrompt != customPrompt {
+		t.Fatalf("omitted field replaced system prompt: %q", view.SystemPrompt)
+	}
+	// An empty value restores the built-in prompt.
+	emptyPrompt := ""
+	view, err = ts.svc.UpdateConfig(ctx, ai.ConfigInput{BaseURL: "https://api.example.test/v1", Model: "model-b", SummaryLanguage: "en", SystemPrompt: &emptyPrompt})
+	if err != nil {
+		t.Fatalf("reset system prompt: %v", err)
+	}
+	if !strings.Contains(view.SystemPrompt, "untrusted data") {
+		t.Fatalf("system prompt was not reset: %q", view.SystemPrompt)
+	}
+	raw, _ = ts.store.AIConfig().GetAIConfig(ctx)
+	if raw.SummaryPrompt != "" {
+		t.Fatalf("reset did not store an empty override: %q", raw.SummaryPrompt)
+	}
+}
+
+func TestCustomSummaryPromptIsUsedForGeneration(t *testing.T) {
+	ts := newTestService(t)
+	ctx := context.Background()
+	var gotSystem atomic.Value
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload struct {
+			Messages []struct {
+				Role    string `json:"role"`
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			http.Error(w, "bad body", http.StatusBadRequest)
+			return
+		}
+		if len(payload.Messages) > 0 {
+			gotSystem.Store(payload.Messages[0].Content)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprint(w, `{"choices":[{"message":{"content":"- one point"}}]}`)
+	}))
+	defer srv.Close()
+
+	customPrompt := "Summarize the email for a busy engineer. Preserve every deadline."
+	if _, err := ts.svc.UpdateConfig(ctx, ai.ConfigInput{
+		BaseURL: srv.URL, Model: "model-a", SummaryLanguage: "ja", SystemPrompt: &customPrompt,
+	}); err != nil {
+		t.Fatalf("config: %v", err)
+	}
+	if _, err := ts.svc.StartSummary(ctx, "m_one", false); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	waitSummary(t, ts.svc, "m_one", func(v *ai.SummaryView) bool { return v.State == ai.SummaryStateReady })
+	system, _ := gotSystem.Load().(string)
+	if !strings.HasPrefix(system, customPrompt) {
+		t.Fatalf("custom system prompt not sent: %q", system)
+	}
+	if strings.Contains(system, "untrusted data") {
+		t.Fatalf("default system prompt leaked into custom prompt: %q", system)
+	}
+	if !strings.HasSuffix(system, "Write the summary in Japanese.") {
+		t.Fatalf("summary language instruction missing: %q", system)
 	}
 }
 
