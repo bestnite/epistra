@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, type Snippet } from 'svelte';
   import { Editor, Node, mergeAttributes } from '@tiptap/core';
   import StarterKit from '@tiptap/starter-kit';
   import Underline from '@tiptap/extension-underline';
@@ -38,7 +38,8 @@
     ariaLabel = '',
     compact = false,
     imageUrls = {},
-    onPickImage
+    onPickImage,
+    toolbarEnd
   }: {
     value?: string;
     placeholder?: string;
@@ -46,6 +47,7 @@
     compact?: boolean;
     imageUrls?: Record<string, string>;
     onPickImage?: (file: File, pos: number) => void;
+    toolbarEnd?: Snippet;
   } = $props();
 
   const SignatureBlock = Node.create({
@@ -846,10 +848,16 @@
       </IconButton>
     </div>
 
-    <div class="ml-auto md:hidden">
-      <DropdownMenu items={moreItems} triggerLabel={t('compose.toolbar.more')} triggerTitle={t('compose.toolbar.more')} triggerClass="icon-btn icon-btn-sm">
-        {#snippet trigger()}<Ellipsis class="size-4" aria-hidden="true" />{/snippet}
-      </DropdownMenu>
+    <div class="ml-auto flex items-center gap-0.5">
+      {#if toolbarEnd}
+        <span class="mx-0.5 h-4 w-px bg-border" aria-hidden="true"></span>
+        {@render toolbarEnd()}
+      {/if}
+      <div class="md:hidden">
+        <DropdownMenu items={moreItems} triggerLabel={t('compose.toolbar.more')} triggerTitle={t('compose.toolbar.more')} triggerClass="icon-btn icon-btn-sm">
+          {#snippet trigger()}<Ellipsis class="size-4" aria-hidden="true" />{/snippet}
+        </DropdownMenu>
+      </div>
     </div>
   </div>
 

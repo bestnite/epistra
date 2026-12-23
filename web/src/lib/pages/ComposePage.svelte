@@ -2463,31 +2463,37 @@
 
           <!-- Editor -->
           <div class="panel p-0">
-            <ComposeAI
-              disabled={!ready || sending || senderSwitching || Boolean(convert.busy) || Boolean(convert.preparing)}
-              getWriteContext={aiWriteContext}
-              getPolishTarget={aiPolishTarget}
-              applyPolish={aiApplyPolish}
-              insertWrite={aiInsertWrite}
-              replaceWrite={aiReplaceWrite}
-            />
+            {#snippet aiControl()}
+              <ComposeAI
+                disabled={!ready || sending || senderSwitching || Boolean(convert.busy) || Boolean(convert.preparing)}
+                getWriteContext={aiWriteContext}
+                getPolishTarget={aiPolishTarget}
+                applyPolish={aiApplyPolish}
+                insertWrite={aiInsertWrite}
+                replaceWrite={aiReplaceWrite}
+              />
+            {/snippet}
             {#if mode === 'rich'}
               <div bind:this={bodyWrap}>
                 <RichEditor
                   bind:this={richEditor}
                   bind:value={bodyHtml}
                   {imageUrls}
+                  toolbarEnd={aiControl}
                   placeholder={t('compose.editorPlaceholder')}
                   ariaLabel={t('compose.richAria')}
                   onPickImage={handleInlinePick}
                 />
               </div>
             {:else}
-              <div class="flex flex-col">
+              <div class="relative flex flex-col">
+                <div class="absolute right-1.5 top-1.5 z-10">
+                  {@render aiControl()}
+                </div>
                 <Textarea
                   bind:this={plainTextarea}
                   id="compose-plain-body"
-                  className="min-h-[18rem] resize-y rounded-none border-0 bg-transparent px-4 py-3 text-base focus-visible:outline-offset-[-2px]"
+                  className="min-h-[18rem] resize-y rounded-none border-0 bg-transparent py-3 pl-4 pr-11 text-base focus-visible:outline-offset-[-2px]"
                   rows={14}
                   bind:value={bodyText}
                   placeholder={t('compose.plainPlaceholder')}

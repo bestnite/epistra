@@ -314,15 +314,16 @@
   }
 </script>
 
-<div class="flex flex-wrap items-center gap-2 border-b border-border px-3 py-2">
-  <DropdownMenu items={menuItems} triggerLabel={t('compose.ai.menu')} triggerClass="inline-flex h-7 items-center gap-1.5 rounded-md border border-border bg-background px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50">
-    {#snippet trigger()}
-      <Sparkles class="size-3.5" aria-hidden="true" />
-      <span>{t('compose.ai.menu')}</span>
-    {/snippet}
-  </DropdownMenu>
-  <span class="text-xs text-muted-foreground">{t('compose.ai.toolbarHint')}</span>
-</div>
+<DropdownMenu
+  items={menuItems}
+  triggerLabel={t('compose.ai.menu')}
+  triggerTitle={t('compose.ai.toolbarHint')}
+  triggerClass="icon-btn icon-btn-sm"
+>
+  {#snippet trigger()}
+    <Sparkles class="size-3.5" aria-hidden="true" />
+  {/snippet}
+</DropdownMenu>
 
 <Dialog bind:open title={dialogTitle} description={dialogDescription} size="lg" closeOnOutsideClick={false} onOpenChange={onOpenChange}>
   {#if stage === 'input'}
