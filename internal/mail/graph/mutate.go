@@ -37,23 +37,24 @@ func (p *Provider) Mutate(ctx context.Context, providerID string, m domain.Mutat
 	if id == "" {
 		return fmt.Errorf("%w: graph message id is required", domain.ErrInvalid)
 	}
+	var err error
 	switch m.Op {
 	case "read":
-		return p.sendJSON(ctx, http.MethodPatch, graphMessagePath(id, ""), patchRequest{IsRead: boolPtr(true)}, nil)
+		err = p.sendJSON(ctx, http.MethodPatch, graphMessagePath(id, ""), patchRequest{IsRead: boolPtr(true)}, nil)
 	case "unread":
-		return p.sendJSON(ctx, http.MethodPatch, graphMessagePath(id, ""), patchRequest{IsRead: boolPtr(false)}, nil)
+		err = p.sendJSON(ctx, http.MethodPatch, graphMessagePath(id, ""), patchRequest{IsRead: boolPtr(false)}, nil)
 	case "flag":
-		return p.sendJSON(ctx, http.MethodPatch, graphMessagePath(id, ""), patchRequest{Flag: &flagUpdate{FlagStatus: "flagged"}}, nil)
+		err = p.sendJSON(ctx, http.MethodPatch, graphMessagePath(id, ""), patchRequest{Flag: &flagUpdate{FlagStatus: "flagged"}}, nil)
 	case "unflag":
-		return p.sendJSON(ctx, http.MethodPatch, graphMessagePath(id, ""), patchRequest{Flag: &flagUpdate{FlagStatus: "notFlagged"}}, nil)
+		err = p.sendJSON(ctx, http.MethodPatch, graphMessagePath(id, ""), patchRequest{Flag: &flagUpdate{FlagStatus: "notFlagged"}}, nil)
 	case "archive":
-		return p.sendJSON(ctx, http.MethodPost, graphMessagePath(id, "/move"), moveRequest{DestinationID: "archive"}, nil)
+		err = p.sendJSON(ctx, http.MethodPost, graphMessagePath(id, "/move"), moveRequest{DestinationID: "archive"}, nil)
 	case "trash":
-		return p.sendJSON(ctx, http.MethodPost, graphMessagePath(id, "/move"), moveRequest{DestinationID: "deleteditems"}, nil)
+		err = p.sendJSON(ctx, http.MethodPost, graphMessagePath(id, "/move"), moveRequest{DestinationID: "deleteditems"}, nil)
 	case "junk":
-		return p.sendJSON(ctx, http.MethodPost, graphMessagePath(id, "/move"), moveRequest{DestinationID: "junkemail"}, nil)
+		err = p.sendJSON(ctx, http.MethodPost, graphMessagePath(id, "/move"), moveRequest{DestinationID: "junkemail"}, nil)
 	case "not_junk":
-		return p.sendJSON(ctx, http.MethodPost, graphMessagePath(id, "/move"), moveRequest{DestinationID: "inbox"}, nil)
+		err = p.sendJSON(ctx, http.MethodPost, graphMessagePath(id, "/move"), moveRequest{DestinationID: "inbox"}, nil)
 	case "move":
 		if strings.TrimSpace(m.FolderID) == "" {
 			return fmt.Errorf("%w: move requires a destination folder", domain.ErrInvalid)
@@ -62,12 +63,16 @@ func (p *Provider) Mutate(ctx context.Context, providerID string, m domain.Mutat
 		if err != nil {
 			return err
 		}
-		return p.sendJSON(ctx, http.MethodPost, graphMessagePath(id, "/move"), moveRequest{DestinationID: dest}, nil)
+		err = p.sendJSON(ctx, http.MethodPost, graphMessagePath(id, "/move"), moveRequest{DestinationID: dest}, nil)
 	case "add_label", "remove_label":
 		return fmt.Errorf("%w: Microsoft Graph does not support labels", domain.ErrUnsupported)
 	default:
 		return fmt.Errorf("%w: unsupported graph mutation", domain.ErrInvalid)
 	}
+	if err == nil {
+		p.invalidateFolderCache()
+	}
+	return err
 }
 
 // FetchRaw downloads the original MIME content from /messages/{id}/$value. It

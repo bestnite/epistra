@@ -96,6 +96,38 @@ func (q *QuotaLimiter) Wait(ctx context.Context, units int) error {
 	}
 }
 
+// waitTime reports how long Wait would block for units without consuming
+// tokens. Callers use it to avoid starting a request that cannot fit inside
+// the remaining context deadline.
+func (q *QuotaLimiter) waitTime(units int) time.Duration {
+	if q == nil {
+		return 0
+	}
+	if units < 1 {
+		units = 1
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	now := time.Now()
+	tokens := q.tokens
+	if !q.last.IsZero() {
+		if elapsed := now.Sub(q.last); elapsed > 0 {
+			tokens = math.Min(q.capacity, tokens+elapsed.Seconds()*q.rate)
+		}
+	}
+	if tokens >= float64(units) {
+		return 0
+	}
+	if q.rate <= 0 {
+		return time.Duration(math.MaxInt64)
+	}
+	wait := time.Duration((float64(units) - tokens) / q.rate * float64(time.Second))
+	if wait < time.Millisecond {
+		wait = time.Millisecond
+	}
+	return wait
+}
+
 // gmailRequestCost estimates the query-cost units of one Gmail REST request.
 // Undocumented or rare methods use a conservative 20-unit charge.
 func gmailRequestCost(method, path string, query url.Values) int {

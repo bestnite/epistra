@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 
 	"mail/internal/domain"
 )
@@ -20,6 +21,8 @@ type graphDeltaResponse struct {
 	NextLink  string         `json:"@odata.nextLink"`
 	DeltaLink string         `json:"@odata.deltaLink"`
 }
+
+const deltaBackfillConcurrency = 4
 
 func parseHeaderDeltaCursor(raw json.RawMessage) headerDeltaCursor {
 	var cursor headerDeltaCursor
@@ -67,8 +70,15 @@ func (p *Provider) syncHeaderDelta(ctx context.Context, req domain.SyncPageReque
 		}
 		return domain.SyncPageResult{}, err
 	}
+	type deltaSlot struct {
+		remove     bool
+		providerID string
+		id         string
+		meta       *domain.MessageMeta
+	}
 	seen := make(map[string]bool, len(resp.Value))
-	events := make([]domain.SyncEvent, 0, len(resp.Value))
+	slots := make([]deltaSlot, 0, len(resp.Value))
+	pending := make([]int, 0)
 	for i := range resp.Value {
 		m := &resp.Value[i]
 		id := strings.TrimSpace(m.ID)
@@ -77,12 +87,7 @@ func (p *Provider) syncHeaderDelta(ctx context.Context, req domain.SyncPageReque
 		}
 		seen[id] = true
 		if m.Removed != nil {
-			events = append(events, domain.SyncEvent{
-				Kind:       domain.SyncEventRemove,
-				ProviderID: id,
-				FolderIDs:  []string{folderID},
-				Reason:     "delta_removed",
-			})
+			slots = append(slots, deltaSlot{remove: true, providerID: id})
 			continue
 		}
 		meta, ok := p.toMessageMeta(m, folderID)
@@ -92,20 +97,74 @@ func (p *Provider) syncHeaderDelta(ctx context.Context, req domain.SyncPageReque
 		if !ok || partial {
 			// A delta update can carry only the changed properties. Fetch the
 			// selected message instead of upserting incomplete metadata.
-			q := url.Values{}
-			q.Set("$select", messageSelect)
-			var fetched graphMessage
-			if err := p.getJSON(ctx, graphMessagePath(id, ""), q, &fetched); err != nil {
-				return domain.SyncPageResult{}, err
-			}
-			meta, ok = p.toMessageMeta(&fetched, folderID)
+			pending = append(pending, len(slots))
+			slots = append(slots, deltaSlot{id: id})
+			continue
 		}
-		if !ok {
+		slots = append(slots, deltaSlot{id: id, meta: meta})
+	}
+	if len(pending) > 0 {
+		cctx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		sem := make(chan struct{}, deltaBackfillConcurrency)
+		var wg sync.WaitGroup
+		var failOnce sync.Once
+		var firstErr error
+		fail := func(err error) {
+			failOnce.Do(func() {
+				firstErr = err
+				cancel()
+			})
+		}
+		for _, idx := range pending {
+			wg.Add(1)
+			go func(idx int) {
+				defer wg.Done()
+				select {
+				case sem <- struct{}{}:
+				case <-cctx.Done():
+					return
+				}
+				defer func() { <-sem }()
+				q := url.Values{}
+				q.Set("$select", messageSelect)
+				var fetched graphMessage
+				if err := p.getJSON(cctx, graphMessagePath(slots[idx].id, ""), q, &fetched); err != nil {
+					fail(err)
+					return
+				}
+				meta, ok := p.toMessageMeta(&fetched, folderID)
+				if !ok {
+					return
+				}
+				slots[idx].meta = meta
+			}(idx)
+		}
+		wg.Wait()
+		if err := ctx.Err(); err != nil {
+			return domain.SyncPageResult{}, err
+		}
+		if firstErr != nil {
+			return domain.SyncPageResult{}, firstErr
+		}
+	}
+	events := make([]domain.SyncEvent, 0, len(slots))
+	for _, slot := range slots {
+		if slot.remove {
+			events = append(events, domain.SyncEvent{
+				Kind:       domain.SyncEventRemove,
+				ProviderID: slot.providerID,
+				FolderIDs:  []string{folderID},
+				Reason:     "delta_removed",
+			})
+			continue
+		}
+		if slot.meta == nil {
 			continue
 		}
 		events = append(events, domain.SyncEvent{
 			Kind:    domain.SyncEventUpdate,
-			Message: meta,
+			Message: slot.meta,
 			Reason:  "delta",
 		})
 	}

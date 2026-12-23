@@ -9,6 +9,7 @@ import (
 	"net/mail"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"mail/internal/domain"
@@ -32,6 +33,8 @@ type graphAttachment struct {
 type graphAttachmentList struct {
 	Value []graphAttachment `json:"value"`
 }
+
+const attachmentFetchConcurrency = 4
 
 type graphMessageBody struct {
 	graphMessage
@@ -82,6 +85,42 @@ func (p *Provider) fetchAttachment(ctx context.Context, messageID, attachmentID 
 		return nil, err
 	}
 	return data, nil
+}
+
+type graphInlineResult struct {
+	data []byte
+	ok   bool
+}
+
+func (p *Provider) fetchInlineAttachments(ctx context.Context, messageID string, attachments []graphAttachment) []graphInlineResult {
+	results := make([]graphInlineResult, len(attachments))
+	if len(attachments) == 0 {
+		return results
+	}
+	sem := make(chan struct{}, attachmentFetchConcurrency)
+	var wg sync.WaitGroup
+	for i, att := range attachments {
+		wg.Add(1)
+		go func(i int, att graphAttachment) {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+			case <-ctx.Done():
+				return
+			}
+			defer func() { <-sem }()
+			if ctx.Err() != nil {
+				return
+			}
+			data, err := p.fetchAttachment(ctx, messageID, att.ID)
+			if err != nil {
+				return
+			}
+			results[i] = graphInlineResult{data: data, ok: true}
+		}(i, att)
+	}
+	wg.Wait()
+	return results
 }
 
 func graphCidSet(html string) map[string]bool {
@@ -210,15 +249,20 @@ func (p *Provider) FetchBody(ctx context.Context, providerID string) (domain.Bod
 		})
 	}
 	if len(embedded) > 0 {
+		fetched := p.fetchInlineAttachments(ctx, id, embedded)
 		entities := [][]byte{bodyEntity}
-		for _, att := range embedded {
-			data, ferr := p.fetchAttachment(ctx, id, att.ID)
-			if ferr != nil {
+		var totalBytes int64
+		for i, att := range embedded {
+			if !fetched[i].ok {
 				continue
 			}
+			if totalBytes+int64(len(fetched[i].data)) > maxRawResponse {
+				continue
+			}
+			totalBytes += int64(len(fetched[i].data))
 			entities = append(entities, bodyfmt.SinglePart(bodyfmt.Part{
 				ContentType: att.ContentType, ContentID: att.ContentID,
-				Disposition: "inline", Filename: att.Name, Data: data, EncodeBase64: true,
+				Disposition: "inline", Filename: att.Name, Data: fetched[i].data, EncodeBase64: true,
 			}))
 		}
 		if len(entities) > 1 {
