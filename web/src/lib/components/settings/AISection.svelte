@@ -5,6 +5,7 @@
   import { app } from '$lib/state.svelte';
   import Button from '$lib/components/ui/Button.svelte';
   import Input from '$lib/components/ui/Input.svelte';
+  import Textarea from '$lib/components/ui/Textarea.svelte';
   import Select from '$lib/components/ui/Select.svelte';
   import Checkbox from '$lib/components/ui/Checkbox.svelte';
   import Banner from '$lib/components/ui/Banner.svelte';
@@ -24,9 +25,10 @@
   let baseUrl = $state('');
   let model = $state('');
   let summaryLanguage = $state('zh-CN');
+  let systemPrompt = $state('');
   let apiKey = $state('');
   let clearKey = $state(false);
-  let baseline = $state({ baseUrl: '', model: '', summaryLanguage: 'zh-CN' });
+  let baseline = $state({ baseUrl: '', model: '', summaryLanguage: 'zh-CN', systemPrompt: '' });
 
   let saving = $state(false);
   let saveError = $state('');
@@ -48,6 +50,7 @@
       baseUrl !== baseline.baseUrl ||
       model !== baseline.model ||
       summaryLanguage !== baseline.summaryLanguage ||
+      systemPrompt !== baseline.systemPrompt ||
       apiKey.trim() !== '' ||
       (clearKey && storedKey)
     );
@@ -62,7 +65,8 @@
     baseUrl = res.baseUrl || '';
     model = res.model || '';
     summaryLanguage = res.summaryLanguage || 'zh-CN';
-    baseline = { baseUrl, model, summaryLanguage };
+    systemPrompt = res.systemPrompt || '';
+    baseline = { baseUrl, model, summaryLanguage, systemPrompt };
     apiKey = '';
     clearKey = false;
     loaded = true;
@@ -89,6 +93,7 @@
       case 'baseUrl': return t('settings.ai.baseUrl.label');
       case 'model': return t('settings.ai.model.label');
       case 'summaryLanguage': return t('settings.ai.language.label');
+      case 'systemPrompt': return t('settings.ai.systemPrompt.label');
       case 'apiKey': return t('settings.ai.apiKey.label');
       default: return field;
     }
@@ -110,7 +115,8 @@
     const input: AIConfigInput = {
       baseUrl: baseUrl.trim(),
       model: model.trim(),
-      summaryLanguage
+      summaryLanguage,
+      systemPrompt: systemPrompt.trim()
     };
     const nextKey = apiKey.trim();
     if (nextKey) input.apiKey = nextKey;
@@ -121,7 +127,8 @@
       baseUrl = res.baseUrl || '';
       model = res.model || '';
       summaryLanguage = res.summaryLanguage || 'zh-CN';
-      baseline = { baseUrl, model, summaryLanguage };
+      systemPrompt = res.systemPrompt || '';
+      baseline = { baseUrl, model, summaryLanguage, systemPrompt };
       apiKey = '';
       clearKey = false;
       dirty = false;
@@ -132,7 +139,7 @@
         const known: Record<string, string> = {};
         const unknown: string[] = [];
         for (const [field, message] of Object.entries(fields)) {
-          if (field === 'baseUrl' || field === 'model' || field === 'summaryLanguage' || field === 'apiKey') {
+          if (field === 'baseUrl' || field === 'model' || field === 'summaryLanguage' || field === 'systemPrompt' || field === 'apiKey') {
             known[field] = message;
           } else {
             unknown.push(message);
@@ -251,6 +258,23 @@
             options={languageOptions}
             ariaLabel={t('settings.ai.language.label')}
             onValueChange={(v) => { summaryLanguage = v; }}
+          />
+        </FormField>
+
+        <FormField
+          label={t('settings.ai.systemPrompt.label')}
+          id="field-systemPrompt"
+          hint={t('settings.ai.systemPrompt.hint')}
+          error={fieldErrors.systemPrompt || ''}
+        >
+          <Textarea
+            id="field-systemPrompt"
+            rows={7}
+            bind:value={systemPrompt}
+            invalid={Boolean(fieldErrors.systemPrompt)}
+            spellcheck="false"
+            className="font-mono text-xs"
+            aria-label={t('settings.ai.systemPrompt.label')}
           />
         </FormField>
 

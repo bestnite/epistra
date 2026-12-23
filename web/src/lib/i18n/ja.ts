@@ -2351,6 +2351,8 @@ export const ja: Record<MessageKey, string> = {
   'settings.ai.apiKey.clearHint': '保存すると保存済みのキーが削除されます。',
   'settings.ai.language.label': '要約の言語',
   'settings.ai.language.hint': '要約の生成に使う言語です。',
+  'settings.ai.systemPrompt.label': 'システムプロンプト',
+  'settings.ai.systemPrompt.hint': '保存すると今後の要約生成に使われます。空欄にすると既定のプロンプトに戻ります。要約の言語は別の指示として末尾に追加されます。',
   'settings.ai.saved': 'AI 要約設定を保存しました',
   'settings.ai.loadFailed': 'AI 設定を読み込めませんでした: {reason}',
 };

@@ -2351,6 +2351,8 @@ export const ptBR: Record<MessageKey, string> = {
   'settings.ai.apiKey.clearHint': 'A chave salva será excluída ao salvar.',
   'settings.ai.language.label': 'Idioma do resumo',
   'settings.ai.language.hint': 'Idioma usado nos resumos gerados.',
+  'settings.ai.systemPrompt.label': 'Prompt do sistema',
+  'settings.ai.systemPrompt.hint': 'Usado nos próximos resumos após salvar. Deixe vazio para restaurar o padrão. O idioma do resumo é acrescentado ao final como uma instrução separada.',
   'settings.ai.saved': 'Configurações de resumo com IA salvas',
   'settings.ai.loadFailed': 'Não foi possível carregar as configurações de IA: {reason}',
 };

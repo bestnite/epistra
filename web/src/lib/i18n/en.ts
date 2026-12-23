@@ -2303,6 +2303,8 @@ export const en: Record<MessageKey, string> = {
   'settings.ai.apiKey.clearHint': 'The stored key will be deleted when you save.',
   'settings.ai.language.label': 'Summary language',
   'settings.ai.language.hint': 'Language used for generated summaries.',
+  'settings.ai.systemPrompt.label': 'System prompt',
+  'settings.ai.systemPrompt.hint': 'Used for future summaries after saving. Clear it to restore the default. The summary language is appended as a separate instruction.',
   'settings.ai.saved': 'AI summary settings saved',
   'settings.ai.loadFailed': 'Could not load AI settings: {reason}',
   ...searchEn,

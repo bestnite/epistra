@@ -33,6 +33,7 @@ type AIConfig struct {
 	APIKeyCipher    string
 	Model           string
 	SummaryLanguage string
+	SummaryPrompt   string
 	UpdatedAt       time.Time
 }
 

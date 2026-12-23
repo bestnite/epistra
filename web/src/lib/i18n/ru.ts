@@ -2351,6 +2351,8 @@ export const ru: Record<MessageKey, string> = {
   'settings.ai.apiKey.clearHint': 'Сохранённый ключ будет удалён при сохранении.',
   'settings.ai.language.label': 'Язык сводки',
   'settings.ai.language.hint': 'Язык создаваемых сводок.',
+  'settings.ai.systemPrompt.label': 'Системный промпт',
+  'settings.ai.systemPrompt.hint': 'Используется для последующих сводок после сохранения. Очистите поле, чтобы восстановить значение по умолчанию. Язык сводки добавляется в конце отдельной инструкцией.',
   'settings.ai.saved': 'Настройки сводок ИИ сохранены',
   'settings.ai.loadFailed': 'Не удалось загрузить настройки ИИ: {reason}',
 };

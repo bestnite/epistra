@@ -1,7 +1,7 @@
 package store
 
 // SchemaVersion is the latest schema version known to this binary.
-const SchemaVersion int64 = 9
+const SchemaVersion int64 = 10
 
 type migration struct {
 	Version    int64
@@ -426,6 +426,12 @@ var migrations = []migration{
 				summary_language TEXT NOT NULL DEFAULT 'zh-CN',
 				updated_at BIGINT NOT NULL DEFAULT 0
 			)`,
+		},
+	},
+	{
+		Version: 10,
+		Statements: []string{
+			`ALTER TABLE ai_config ADD COLUMN summary_prompt TEXT NOT NULL DEFAULT ''`,
 		},
 	},
 }

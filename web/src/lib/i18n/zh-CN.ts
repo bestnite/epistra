@@ -2302,6 +2302,8 @@ export const zhCN = {
   'settings.ai.apiKey.clearHint': '保存后将删除已保存的密钥。',
   'settings.ai.language.label': '摘要语言',
   'settings.ai.language.hint': '生成摘要时使用的语言。',
+  'settings.ai.systemPrompt.label': '系统提示词',
+  'settings.ai.systemPrompt.hint': '修改后会用于后续生成摘要；留空恢复默认。摘要语言会附加在末尾。',
   'settings.ai.saved': 'AI 摘要配置已保存',
   'settings.ai.loadFailed': '加载 AI 配置失败：{reason}',
   ...searchZhCN,

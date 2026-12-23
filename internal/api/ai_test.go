@@ -20,6 +20,9 @@ func TestAIConfigAndSummaryEndpoints(t *testing.T) {
 	if doc["configured"] != false || doc["summaryLanguage"] != "zh-CN" || doc["apiKeyConfigured"] != false {
 		t.Fatalf("unexpected default config: %v", doc)
 	}
+	if prompt, _ := doc["systemPrompt"].(string); !strings.Contains(prompt, "untrusted data") {
+		t.Fatalf("default config missing systemPrompt: %v", doc)
+	}
 
 	status, _, body = env.do(http.MethodPut, "/api/ai/config", map[string]any{
 		"baseUrl": "not a url", "model": "m", "summaryLanguage": "zh-CN",
@@ -50,6 +53,27 @@ func TestAIConfigAndSummaryEndpoints(t *testing.T) {
 	doc = mailTestJSON(t, "config update without key", body)
 	if doc["apiKeyConfigured"] != true || doc["summaryLanguage"] != "en" || doc["model"] != "test-model-2" {
 		t.Fatalf("unexpected updated config: %v", doc)
+	}
+
+	customPrompt := "Summarize this message in two sentences."
+	status, _, body = env.do(http.MethodPut, "/api/ai/config", map[string]any{
+		"baseUrl": "https://api.example.test/v1", "model": "test-model-2", "summaryLanguage": "en",
+		"systemPrompt": customPrompt,
+	}, true, true)
+	mailTestWantStatus(t, "config update system prompt", status, http.StatusOK, body)
+	doc = mailTestJSON(t, "config update system prompt", body)
+	if doc["systemPrompt"] != customPrompt {
+		t.Fatalf("unexpected system prompt: %v", doc)
+	}
+
+	// Omitting systemPrompt preserves the saved prompt.
+	status, _, body = env.do(http.MethodPut, "/api/ai/config", map[string]any{
+		"baseUrl": "https://api.example.test/v1", "model": "test-model-3", "summaryLanguage": "en",
+	}, true, true)
+	mailTestWantStatus(t, "config update without system prompt", status, http.StatusOK, body)
+	doc = mailTestJSON(t, "config update without system prompt", body)
+	if doc["systemPrompt"] != customPrompt {
+		t.Fatalf("system prompt was not preserved: %v", doc)
 	}
 
 	missingID := domain.MessageID("mb_missing", "p1")

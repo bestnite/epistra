@@ -2351,6 +2351,8 @@ export const zhTW: Record<MessageKey, string> = {
   'settings.ai.apiKey.clearHint': '儲存後將刪除已儲存的金鑰。',
   'settings.ai.language.label': '摘要語言',
   'settings.ai.language.hint': '產生摘要時使用的語言。',
+  'settings.ai.systemPrompt.label': '系統提示詞',
+  'settings.ai.systemPrompt.hint': '修改後會用於後續產生摘要；留空恢復預設。摘要語言會附加在末尾。',
   'settings.ai.saved': 'AI 摘要設定已儲存',
   'settings.ai.loadFailed': '載入 AI 設定失敗：{reason}',
 };

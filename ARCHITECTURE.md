@@ -520,7 +520,7 @@ Sync interval note: effective interval per mailbox = resolved `sync.intervalMinu
 When settings change, the scheduler recomputes due times immediately; it does not
 restart or launch overlapping runs.
 
-The AI summary provider (base URL, model, write-only API key, summary language) is
+The AI summary provider (base URL, model, write-only API key, summary language, system prompt) is
 an installation-level secret-bearing configuration managed through
 `/api/ai/config` and the `ai_config` table, not the preference registry, so the
 API key is never returned or exported with preferences.
@@ -612,7 +612,8 @@ API key is never returned or exported with preferences.
   remove matching rows explicitly; a row is valid only while source_hash
   matches the current plain-text body hash.
 - `ai_config` (singleton row id=1: base_url, api_key_cipher, model,
-  summary_language, updated_at). Schema migration 9 adds this table. The API
+  summary_language, summary_prompt, updated_at). Schema migration 9 adds this table;
+  migration 10 adds `summary_prompt` (empty means the built-in prompt). The API
   key is sealed with AAD `"ai:api-key"`; the API layer never returns it.
 
 Timestamps are stored as integer Unix milliseconds (or portable TEXT RFC3339) —
@@ -737,8 +738,8 @@ opaque notification token and redirect to a validated local SPA route
 
 ### AI summary endpoints
 
-- `GET /api/ai/config` → `{baseUrl, model, summaryLanguage, apiKeyConfigured, configured}`. Never returns the key. `configured` is base URL and model non-empty.
-- `PUT /api/ai/config` `{baseUrl, model, summaryLanguage, apiKey?, clearApiKey?}` → same view. Validation errors are 422 field errors for `baseUrl`, `model`, `summaryLanguage` or `apiKey`. Empty/omitted `apiKey` keeps the stored key; `clearApiKey:true` clears it. Config is installation-wide and emits the SSE hint `ai-config-changed`.
+- `GET /api/ai/config` → `{baseUrl, model, summaryLanguage, systemPrompt, apiKeyConfigured, configured}`. Never returns the key. `systemPrompt` is the prompt currently in use, including the built-in prompt when no custom prompt is saved. `configured` is base URL and model non-empty.
+- `PUT /api/ai/config` `{baseUrl, model, summaryLanguage, systemPrompt?, apiKey?, clearApiKey?}` → same view. Validation errors are 422 field errors for `baseUrl`, `model`, `summaryLanguage`, `systemPrompt` or `apiKey`. Omitting `systemPrompt` preserves the saved prompt; a string value replaces it, and an empty value restores the built-in prompt. A value equal to the built-in prompt is stored as empty. The summary language is appended as a separate final system instruction at generation time. Empty/omitted `apiKey` keeps the stored key; `clearApiKey:true` clears it. Config is installation-wide and emits the SSE hint `ai-config-changed`.
 - `GET /api/messages/{id}/summary` → `{state:"idle"|"running"|"ready", available, summary?:{text, language, model, updatedAt}, startedAt?, error?}`. `available` is true only when the provider is configured. `summary` appears only for a valid current body hash and language. `error` is a short failure code (`timeout`, `upstream`, `invalid_response`, `unavailable`, `invalid`) from the last attempt for the current message+language. This endpoint never calls the provider.
 - `POST /api/messages/{id}/summary` `{force?:bool}` → same shape. It returns `ready` for a valid cached summary unless `force` is true, `running` when it starts or joins an in-flight job, and never starts a second job for the same message and language. Processing runs in a service-owned goroutine independent of the HTTP request timeout; success is written to `ai_summaries` before the `summary-changed` SSE hint (`running`/`ready`/`failed`) is published. Events carry no summary text. Error responses: 409 `ai_not_configured`/`ai_config_invalid`, 422 `message_no_content`. The in-flight table is process-local; restarting drops running jobs and nothing partial is persisted.
 
@@ -846,7 +847,7 @@ opaque notification token and redirect to a validated local SPA route
 
 ## 7. Package behavior requirements (summary)
 
-`internal/ai` owns the OpenAI-compatible provider call, config validation and sealing, prompt construction, body truncation, source hashing and the in-process summary job registry. It reads message text only through `reader.Service.PlainContent` (sanitized plain text, no attachments or remote content). Summary generation is one non-streaming `POST {base_url}/chat/completions` with temperature 0; only success writes a row, and stored output is bounded client-side. Request and upstream body contents are not logged or stored. The event broker carries only identifiers and state categories, never summary text.
+`internal/ai` owns the OpenAI-compatible provider call, config validation and sealing, prompt construction, body truncation, source hashing and the in-process summary job registry. It reads message text only through `reader.Service.PlainContent` (sanitized plain text, no attachments or remote content). The configured system prompt (or the built-in prompt when empty) is sent as the system message, followed by a separate instruction for the configured summary language. Summary generation is one non-streaming `POST {base_url}/chat/completions` with temperature 0; only success writes a row, and stored output is bounded client-side. Request and upstream body contents are not logged or stored. The event broker carries only identifiers and state categories, never summary text.
 
 - **settings**: registry covers every key above; one typed source of truth. `Snapshot`
   reports effective value and source (`default|global|mailbox`). Changing
@@ -1200,7 +1201,8 @@ This is getting long; let's continue but avoid overanalyzing inside doc. Worker 
     webhook secret, Web Push per-browser enable/disable, ordered routing rules
     with add/edit/enable, preview/dry-run before enable showing deciding rule,
     skipped targets, redacted payload, higher-priority override, undo mute);
-    AI (summary model service; MCP endpoint URL with copy, token creation with
+    AI (summary model service, summary language, prefilled editable system prompt;
+    MCP endpoint URL with copy, token creation with
     read/triage/compose/send scope selection, one-time token reveal and copy,
     token list with prefix/scopes/created/last-used, revoke confirmation);
     Runtime & maintenance (background check/sync intervals, prefetch, header
