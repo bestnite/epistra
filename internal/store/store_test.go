@@ -19,14 +19,14 @@ func at(offsetMS int64) time.Time {
 	return testBase.Add(time.Duration(offsetMS) * time.Millisecond)
 }
 
-func testCtx(t *testing.T) context.Context {
+func testCtx(t testing.TB) context.Context {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	t.Cleanup(cancel)
 	return ctx
 }
 
-func noErr(t *testing.T, err error) {
+func noErr(t testing.TB, err error) {
 	t.Helper()
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -82,9 +82,9 @@ func strSlicesEqual(a, b []string) bool {
 	return true
 }
 
-type storeOpener func(t *testing.T) *Store
+type storeOpener func(t testing.TB) *Store
 
-func openTestSQLite(t *testing.T) *Store {
+func openTestSQLite(t testing.TB) *Store {
 	t.Helper()
 	st, err := OpenSQLite(testCtx(t), filepath.Join(t.TempDir(), "mail.db"), 4)
 	noErr(t, err)
@@ -94,7 +94,7 @@ func openTestSQLite(t *testing.T) *Store {
 	return sqlite
 }
 
-func openTestPostgres(t *testing.T) *Store {
+func openTestPostgres(t testing.TB) *Store {
 	t.Helper()
 	dsn := os.Getenv("MAIL_TEST_PG_DSN")
 	if dsn == "" {

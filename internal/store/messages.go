@@ -241,6 +241,7 @@ func (r *messageRepo) UpsertMessage(ctx context.Context, m *domain.MessageMeta) 
 		return fmt.Errorf("%w: nil message", domain.ErrInvalid)
 	}
 	return r.s.withTx(ctx, func(ts *Store) error {
+		ts.ensureMessageSearchIndex(ctx)
 		return r.upsertOne(ctx, ts, m)
 	})
 }
@@ -250,6 +251,7 @@ func (r *messageRepo) UpsertMessages(ctx context.Context, msgs []domain.MessageM
 		return nil
 	}
 	return r.s.withTx(ctx, func(ts *Store) error {
+		ts.ensureMessageSearchIndex(ctx)
 		for i := range msgs {
 			if err := r.upsertOne(ctx, ts, &msgs[i]); err != nil {
 				return err
@@ -423,6 +425,23 @@ func (r *messageRepo) ListMessages(ctx context.Context, q domain.MessageQuery) (
 	if q.FlaggedOnly {
 		where = append(where, `m.flagged = 1`)
 	}
+	if !q.BeforeTime.IsZero() || q.BeforeID != "" {
+		switch {
+		case !q.BeforeTime.IsZero() && q.BeforeID != "":
+			where = append(where, `(m.received_ms < ? OR (m.received_ms = ? AND m.id < ?))`)
+			beforeMS := ms(q.BeforeTime)
+			args = append(args, beforeMS, beforeMS, q.BeforeID)
+		case !q.BeforeTime.IsZero():
+			where = append(where, `m.received_ms < ?`)
+			args = append(args, ms(q.BeforeTime))
+		default:
+			where = append(where, `m.id < ?`)
+			args = append(args, q.BeforeID)
+		}
+	}
+	baseWhere := append([]string(nil), where...)
+	baseArgs := append([]any(nil), args...)
+	searchFTSQuery := ""
 	if q.Search != "" {
 		pattern := likeContains(q.Search)
 		clauses := []string{
@@ -440,28 +459,26 @@ func (r *messageRepo) ListMessages(ctx context.Context, q domain.MessageQuery) (
 		for range clauses {
 			args = append(args, pattern)
 		}
-	}
-	if !q.BeforeTime.IsZero() || q.BeforeID != "" {
-		switch {
-		case !q.BeforeTime.IsZero() && q.BeforeID != "":
-			where = append(where, `(m.received_ms < ? OR (m.received_ms = ? AND m.id < ?))`)
-			beforeMS := ms(q.BeforeTime)
-			args = append(args, beforeMS, beforeMS, q.BeforeID)
-		case !q.BeforeTime.IsZero():
-			where = append(where, `m.received_ms < ?`)
-			args = append(args, ms(q.BeforeTime))
-		default:
-			where = append(where, `m.id < ?`)
-			args = append(args, q.BeforeID)
+		if ftsQuery, ok := r.messageSearchCandidate(ctx, q.Search, baseWhere, baseArgs); ok {
+			searchFTSQuery = ftsQuery
 		}
 	}
-	query := `SELECT ` + messageCols + ` FROM messages m`
+	query := `SELECT ` + messageCols
+	queryArgs := args
+	if searchFTSQuery != "" {
+		query += ` FROM (SELECT rowid FROM ` + messageSearchFTSTable +
+			` WHERE ` + messageSearchFTSTable + ` MATCH ?) f
+			CROSS JOIN messages m ON m.rowid = f.rowid`
+		queryArgs = append([]any{searchFTSQuery}, args...)
+	} else {
+		query += ` FROM messages m`
+	}
 	if len(where) > 0 {
 		query += ` WHERE ` + strings.Join(where, ` AND `)
 	}
 	query += ` ORDER BY m.received_ms DESC, m.id DESC LIMIT ?`
-	args = append(args, clampLimit(q.Limit))
-	rows, err := r.s.query(ctx, query, args...)
+	queryArgs = append(queryArgs, clampLimit(q.Limit))
+	rows, err := r.s.query(ctx, query, queryArgs...)
 	if err != nil {
 		return nil, err
 	}

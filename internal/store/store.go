@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -54,10 +55,11 @@ func (e *UniqueError) Unwrap() error { return domain.ErrConflict }
 
 // Store is a root or transaction-scoped domain.Store.
 type Store struct {
-	db      *sql.DB
-	dialect dialect
-	engine  string
-	tx      *sql.Tx
+	db                  *sql.DB
+	dialect             dialect
+	engine              string
+	tx                  *sql.Tx
+	searchIndexDisabled *atomic.Bool
 }
 
 var _ domain.Store = (*Store)(nil)
@@ -101,7 +103,12 @@ func OpenSQLite(ctx context.Context, path string, maxConns int) (domain.Store, e
 		_ = db.Close()
 		return nil, err
 	}
-	return &Store{db: db, dialect: dialectSQLite, engine: EngineSQLite}, nil
+	return &Store{
+		db:                  db,
+		dialect:             dialectSQLite,
+		engine:              EngineSQLite,
+		searchIndexDisabled: &atomic.Bool{},
+	}, nil
 }
 
 // OpenPostgres opens a PostgreSQL database using pgx/v5's pure-Go stdlib
@@ -123,7 +130,12 @@ func OpenPostgres(ctx context.Context, dsn string, maxConns int) (domain.Store, 
 		_ = db.Close()
 		return nil, err
 	}
-	return &Store{db: db, dialect: dialectPostgres, engine: EnginePostgres}, nil
+	return &Store{
+		db:                  db,
+		dialect:             dialectPostgres,
+		engine:              EnginePostgres,
+		searchIndexDisabled: &atomic.Bool{},
+	}, nil
 }
 
 func sqliteDSN(path string) (string, error) {
@@ -202,7 +214,11 @@ func (s *Store) InTx(ctx context.Context, fn func(domain.Store) error) error {
 			_ = tx.Rollback()
 		}
 	}()
-	ts := &Store{db: s.db, dialect: s.dialect, engine: s.engine, tx: tx}
+	disabled := s.searchIndexDisabled
+	if disabled == nil {
+		disabled = &atomic.Bool{}
+	}
+	ts := &Store{db: s.db, dialect: s.dialect, engine: s.engine, tx: tx, searchIndexDisabled: disabled}
 	if err := fn(ts); err != nil {
 		return err
 	}
@@ -281,6 +297,17 @@ func (s *Store) Migrate(ctx context.Context) error {
 				return err
 			}
 			applied[m.Version] = true
+		}
+		if ts.dialect == dialectSQLite {
+			var messageCount int64
+			if err := ts.queryRow(ctx, `SELECT COUNT(*) FROM messages`).Scan(&messageCount); err != nil {
+				return err
+			}
+			if messageCount > 0 {
+				// Search is an optional acceleration path: never fail a
+				// migration when FTS5/trigram is unavailable.
+				ts.ensureMessageSearchIndex(ctx)
+			}
 		}
 		var maxApplied sql.NullInt64
 		if err := ts.queryRow(ctx, `SELECT MAX(version) FROM schema_migrations`).Scan(&maxApplied); err != nil {

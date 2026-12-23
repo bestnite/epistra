@@ -8,9 +8,47 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"mail/internal/domain"
 )
+
+func TestSQLiteInspectionAllowsMessageSearchFTS(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "search.db")
+	st := openTestStore(t, ctx, path, "inst_search_fts")
+	err := st.Messages().UpsertMessage(ctx, &domain.MessageMeta{
+		ID:         "m_search_1",
+		MailboxID:  "mb_search_1",
+		ProviderID: "p_search_1",
+		Subject:    "needle in the haystack",
+		ReceivedAt: time.Now().UTC(),
+	})
+	if err != nil {
+		st.Close()
+		t.Fatalf("UpsertMessage: %v", err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	insp, err := inspectSQLiteFile(ctx, path)
+	if err != nil {
+		t.Fatalf("inspectSQLiteFile: %v", err)
+	}
+	if insp.HasNonAppTable {
+		t.Fatalf("message search FTS tables were reported as foreign: %v", insp.Tables)
+	}
+	found := false
+	for _, name := range insp.Tables {
+		if name == "message_search_fts" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("message search FTS table missing from inspection: %v", insp.Tables)
+	}
+}
 
 func TestDegradedStartupDatabaseTestAndApply(t *testing.T) {
 	ctx := context.Background()

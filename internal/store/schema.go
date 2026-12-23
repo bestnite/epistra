@@ -1,7 +1,7 @@
 package store
 
 // SchemaVersion is the latest schema version known to this binary.
-const SchemaVersion int64 = 14
+const SchemaVersion int64 = 15
 
 type migration struct {
 	Version    int64
@@ -505,5 +505,14 @@ var migrations = []migration{
 			// Covering index for threadCandidateKeys' mailbox_id + thread_id lookup.
 			`CREATE INDEX IF NOT EXISTS idx_messages_mailbox_thread_id ON messages(mailbox_id, thread_id, thread_key)`,
 		},
+	},
+	{
+		// Version 15 reserves the schema version for the optional SQLite FTS5
+		// message search index. The index is created lazily by the SQLite store
+		// so it can be omitted when FTS5/trigram is unavailable and so an empty
+		// fresh database stays limited to the base schema tables. Existing rows
+		// are backfilled by rebuilding the index when it is first created.
+		Version:    15,
+		Statements: []string{},
 	},
 }

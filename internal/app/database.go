@@ -645,6 +645,10 @@ var knownAppTables = map[string]bool{
 	"sessions": true, "oauth_states": true, "unsubscribe_attempts": true,
 	"receipts": true, "content_jobs": true, "mcp_tokens": true, "schema_migrations": true,
 	"ai_summaries": true, "ai_config": true,
+	// SQLite FTS5 search index and its shadow tables are owned by the store;
+	// they must not make an otherwise valid application database look foreign.
+	"message_search_fts": true, "message_search_fts_data": true, "message_search_fts_idx": true,
+	"message_search_fts_content": true, "message_search_fts_docsize": true, "message_search_fts_config": true,
 }
 
 var knownDataTables = []string{
