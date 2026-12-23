@@ -347,7 +347,8 @@ func (r *messageRepo) ListThreads(ctx context.Context, q domain.MessageQuery) ([
 	matchWhere, matchArgs := appendMessageFilters(append([]string(nil), baseWhere...), append([]any(nil), baseArgs...), q, "m")
 	searchFTSQuery := ""
 	if q.Search != "" {
-		if ftsQuery, ok := r.messageSearchCandidate(ctx, q.Search, baseWhere, baseArgs); ok {
+		if ftsQuery, ok := r.messageSearchCandidate(ctx, q.Search, baseWhere, baseArgs,
+			messageSearchCandidateBudget(q, true)); ok {
 			searchFTSQuery = ftsQuery
 		}
 	}
@@ -384,7 +385,8 @@ func (r *messageRepo) ListThreads(ctx context.Context, q domain.MessageQuery) ([
 	args = append(args, existsBaseArgs...)
 	where, args = appendMessageCursor(where, args, q)
 	if searchFTSQuery == "" && q.Search != "" && r.s.postgresSearchReady() && postgresSearchQueryable(q.Search) &&
-		r.postgresSearchCandidate(ctx, q.Search, baseWhere, baseArgs) {
+		r.postgresSearchCandidate(ctx, q.Search, baseWhere, baseArgs,
+			messageSearchCandidateBudget(q, true)) {
 		where = append(where, `(`+messageSearchPostgresExpr("m")+` LIKE ?)`)
 		args = append(args, postgresLikeContains(q.Search))
 	}

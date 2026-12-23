@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"os"
@@ -107,16 +108,27 @@ func openTestPostgres(t testing.TB) *Store {
 	t.Cleanup(func() { _ = s.Close() })
 	// Each subtest gets a fresh schema. The migration test intentionally leaves
 	// a newer schema version row behind, so drop app tables before migrating.
-	_, err = s.db.ExecContext(ctx, `DROP TABLE IF EXISTS
-		schema_migrations, meta, mailboxes, mailbox_credentials, folders, messages, message_folders,
-		sync_states, arrivals, settings, drafts, uploads, send_attempts,
-		destinations, rules, notification_jobs, notify_links, sessions,
-		oauth_states, unsubscribe_attempts, receipts, mcp_tokens,
-		ai_summaries, ai_config
-		CASCADE`)
-	noErr(t, err)
+	noErr(t, dropPostgresTestTables(ctx, s.db))
 	noErr(t, s.Migrate(ctx))
 	return s
+}
+
+var postgresTestTables = []string{
+	"schema_migrations", "meta", "mailboxes", "mailbox_credentials", "folders",
+	"messages", "message_folders", "message_refs", "message_headers",
+	"sync_states", "arrivals", "settings", "drafts", "uploads", "send_attempts",
+	"destinations", "rules", "notification_jobs", "notify_links", "sessions",
+	"oauth_states", "unsubscribe_attempts", "receipts", "content_jobs",
+	"mcp_tokens", "ai_summaries", "ai_config",
+}
+
+func dropPostgresTestTables(ctx context.Context, db *sql.DB) error {
+	quoted := make([]string, len(postgresTestTables))
+	for i, name := range postgresTestTables {
+		quoted[i] = name
+	}
+	_, err := db.ExecContext(ctx, `DROP TABLE IF EXISTS `+strings.Join(quoted, ", ")+` CASCADE`)
+	return err
 }
 
 func runStoreSuite(t *testing.T, open storeOpener) {
