@@ -328,3 +328,58 @@ func TestSenderAuthCacheDoesNotBypassOneClickDKIM(t *testing.T) {
 		t.Fatalf("one-click did not verify DKIM independently: calls=%d", got)
 	}
 }
+
+func TestImageCacheStatsShortTTLAndInvalidation(t *testing.T) {
+	full, reduced := tenImageMessage()
+	e := newTestEnv(t, full, baseCaps())
+	e.cacheMeta(false, false)
+	e.provider.body = &domain.BodyContent{Raw: reduced, Complete: false}
+	store, imageFetches := installCountingImages(t, e)
+	e.settings.setStr("mb1", settings.KeyRemoteDefault, "allow")
+	ctx := context.Background()
+
+	if _, err := e.svc.Prefetch(ctx, "mb1", e.msgID, "prov1"); err != nil {
+		t.Fatalf("Prefetch: %v", err)
+	}
+	stats, err := e.svc.ImageCacheStats(ctx)
+	if err != nil || stats.Messages != 10 || stats.Bytes <= 0 {
+		t.Fatalf("initial ImageCacheStats = %+v, %v; want 10 images", stats, err)
+	}
+
+	// An out-of-band file write is hidden until the short TTL expires.
+	if _, _, err := store.Save(ctx, imageFileKey("mb1", e.msgID, "prov1", 99), bytes.NewReader(testPNG), 5<<20); err != nil {
+		t.Fatalf("direct Save: %v", err)
+	}
+	stats, err = e.svc.ImageCacheStats(ctx)
+	if err != nil || stats.Messages != 10 {
+		t.Fatalf("cached ImageCacheStats = %+v, %v; want cached 10", stats, err)
+	}
+	e.advance(imageStatsTTL)
+	stats, err = e.svc.ImageCacheStats(ctx)
+	if err != nil || stats.Messages != 11 {
+		t.Fatalf("expired ImageCacheStats = %+v, %v; want 11", stats, err)
+	}
+
+	// ClearContentCache invalidates the stats cache immediately.
+	removed, err := e.svc.ClearContentCache(ctx, "mb1")
+	if err != nil || removed != 11 {
+		t.Fatalf("ClearContentCache = %d, %v; want 11", removed, err)
+	}
+	stats, err = e.svc.ImageCacheStats(ctx)
+	if err != nil || stats.Messages != 0 || stats.Bytes != 0 {
+		t.Fatalf("stats after clear = %+v, %v; want empty", stats, err)
+	}
+
+	// Prefetch saves invalidate the cached empty stats immediately.
+	before := imageFetches.Load()
+	if _, err := e.svc.Prefetch(ctx, "mb1", e.msgID, "prov1"); err != nil {
+		t.Fatalf("second Prefetch: %v", err)
+	}
+	if got := imageFetches.Load(); got != before+10 {
+		t.Fatalf("second prefetch fetched %d images, want 10", got-before)
+	}
+	stats, err = e.svc.ImageCacheStats(ctx)
+	if err != nil || stats.Messages != 10 {
+		t.Fatalf("stats after prefetch = %+v, %v; want 10", stats, err)
+	}
+}

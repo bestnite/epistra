@@ -80,33 +80,149 @@ func normalizedSenderEmail(p *mimeparse.Parsed) string {
 	return strings.ToLower(strings.TrimSpace(p.From.Email))
 }
 
-func (s *Service) resolveExceptionDecision(ctx context.Context, mailboxID, typ, value string) string {
-	if s.cfg.Settings == nil || value == "" {
-		return ""
-	}
-	d, _, ok := s.cfg.Settings.ResolveException(ctx, mailboxID, typ, value)
-	if !ok {
-		return ""
-	}
-	d = strings.ToLower(strings.TrimSpace(d))
+// exceptionReader is the bulk read settings.Service exposes for persisted
+// privacy exceptions. Alternate Settings implementations fall back to
+// per-key ResolveException lookups.
+type exceptionReader interface {
+	Exceptions(ctx context.Context, mailboxID string) (domain.PrivacyExceptions, error)
+}
+
+// exceptionSnapshot holds one request's privacy exception decisions. It is
+// built from one read of the global and mailbox privacy exceptions and serves
+// every key from an in-memory map, so a request never re-reads the same rule
+// per image, origin or validation step.
+type exceptionSnapshot struct {
+	settings  Settings
+	mailboxID string
+	decisions map[remoteGrant]string
+	loaded    bool
+	fallback  map[remoteGrant]string
+}
+
+func normalizeExceptionDecision(raw string) string {
+	d := strings.ToLower(strings.TrimSpace(raw))
 	if d != "allow" && d != "block" {
 		return ""
 	}
 	return d
 }
 
+// normalizeExceptionLookup mirrors the settings rules for accepting a query
+// key before consulting the snapshot map.
+func normalizeExceptionLookup(typ, value string) (remoteGrant, bool) {
+	typ = strings.ToLower(strings.TrimSpace(typ))
+	switch typ {
+	case "sender":
+		if value == "" || value != strings.TrimSpace(value) || strings.Count(value, "@") != 1 ||
+			strings.ContainsAny(value, "<>,;\"()[]\\") ||
+			strings.IndexFunc(value, unicode.IsSpace) >= 0 {
+			return remoteGrant{}, false
+		}
+		norm, err := domain.NormalizeEmail(value)
+		if err != nil || strings.Count(norm, "@") != 1 || strings.ContainsAny(norm, "<> \t\r\n") {
+			return remoteGrant{}, false
+		}
+		return remoteGrant{typ: typ, value: norm}, true
+	case "sender_domain":
+		if value == "" || value != strings.TrimSpace(value) || strings.ContainsAny(value, "/@:\\") {
+			return remoteGrant{}, false
+		}
+		norm, err := domain.NormalizeDomain(value)
+		if err != nil || domain.IsPublicSuffix(norm) {
+			return remoteGrant{}, false
+		}
+		return remoteGrant{typ: typ, value: norm}, true
+	case "resource_origin":
+		norm, ok := normalizeOriginTarget(value)
+		if !ok {
+			return remoteGrant{}, false
+		}
+		return remoteGrant{typ: typ, value: norm}, true
+	default:
+		return remoteGrant{}, false
+	}
+}
+
+func exceptionSnapshotDecisions(doc domain.PrivacyExceptions, mailboxID string) map[remoteGrant]string {
+	out := make(map[remoteGrant]string, len(doc.Global)+len(doc.ByMailbox[mailboxID]))
+	// Mailbox-scoped rules replace a global decision for the same key; within
+	// a mailbox list later entries win, matching ResolveException.
+	if mailboxID != "" {
+		for _, ex := range doc.ByMailbox[mailboxID] {
+			out[remoteGrant{typ: ex.Type, value: ex.Value}] = normalizeExceptionDecision(ex.Decision)
+		}
+	}
+	// The global fallback only applies when no mailbox rule matched, and the
+	// first matching global rule wins.
+	for _, ex := range doc.Global {
+		key := remoteGrant{typ: ex.Type, value: ex.Value}
+		if _, exists := out[key]; exists {
+			continue
+		}
+		out[key] = normalizeExceptionDecision(ex.Decision)
+	}
+	return out
+}
+
+func (s *Service) newExceptionSnapshot(ctx context.Context, mailboxID string) *exceptionSnapshot {
+	snap := &exceptionSnapshot{mailboxID: mailboxID}
+	if s == nil || s.cfg.Settings == nil {
+		return snap
+	}
+	snap.settings = s.cfg.Settings
+	if bulk, ok := s.cfg.Settings.(exceptionReader); ok {
+		if doc, err := bulk.Exceptions(ctx, mailboxID); err == nil {
+			snap.decisions = exceptionSnapshotDecisions(doc, mailboxID)
+			snap.loaded = true
+		}
+	}
+	return snap
+}
+
+func (e *exceptionSnapshot) resolve(ctx context.Context, typ, value string) string {
+	if e == nil || value == "" {
+		return ""
+	}
+	key, ok := normalizeExceptionLookup(typ, value)
+	if !ok {
+		return ""
+	}
+	if e.loaded {
+		return e.decisions[key]
+	}
+	if e.settings == nil {
+		return ""
+	}
+	if d, ok := e.fallback[key]; ok {
+		return d
+	}
+	raw, _, found := e.settings.ResolveException(ctx, e.mailboxID, key.typ, key.value)
+	d := ""
+	if found {
+		d = normalizeExceptionDecision(raw)
+	}
+	if e.fallback == nil {
+		e.fallback = map[remoteGrant]string{}
+	}
+	e.fallback[key] = d
+	return d
+}
+
 // senderExceptionDecision resolves the exact sender first, then the sender's
 // domain. Display names and Reply-To are never consulted.
-func (s *Service) senderExceptionDecision(ctx context.Context, lm *loadedMessage) string {
+func (s *Service) senderExceptionDecision(ctx context.Context, lm *loadedMessage, ex *exceptionSnapshot) string {
 	email := normalizedSenderEmail(lm.parsed)
 	if email == "" {
 		return ""
 	}
-	if d := s.resolveExceptionDecision(ctx, lm.mailboxID, "sender", email); d != "" {
+	if ex == nil {
+		ex = s.newExceptionSnapshot(ctx, lm.mailboxID)
+	}
+	if d := ex.resolve(ctx, "sender", email); d != "" {
 		return d
 	}
 	if dom := domain.DomainOfEmail(email); dom != "" {
-		if d := s.resolveExceptionDecision(ctx, lm.mailboxID, "sender_domain", dom); d != "" {
+		if d := ex.resolve(ctx, "sender_domain", dom); d != "" {
 			return d
 		}
 	}
@@ -123,14 +239,21 @@ func (s *Service) senderExceptionDecision(ctx context.Context, lm *loadedMessage
 // DKIM evidence permits the image. Auth evidence is computed lazily only when
 // a sender allow actually needs it.
 func (s *Service) evaluateRemote(ctx context.Context, lm *loadedMessage, images []rawRemoteImage, sessionID, defaultPolicy string) (RemoteView, string) {
-	rv, disabled := s.evaluateRemotePolicy(ctx, lm, images, sessionID, defaultPolicy)
+	return s.evaluateRemoteWith(ctx, lm, images, sessionID, defaultPolicy, s.newExceptionSnapshot(ctx, lm.mailboxID))
+}
+
+func (s *Service) evaluateRemoteWith(ctx context.Context, lm *loadedMessage, images []rawRemoteImage, sessionID, defaultPolicy string, ex *exceptionSnapshot) (RemoteView, string) {
+	rv, disabled := s.evaluateRemotePolicy(ctx, lm, images, sessionID, defaultPolicy, ex)
 	for i, img := range rv.Images {
 		rv.Images[i].Cached = !img.Blocked && s.hasCachedImage(lm, img.ID)
 	}
 	return rv, disabled
 }
 
-func (s *Service) evaluateRemotePolicy(ctx context.Context, lm *loadedMessage, images []rawRemoteImage, sessionID, defaultPolicy string) (RemoteView, string) {
+func (s *Service) evaluateRemotePolicy(ctx context.Context, lm *loadedMessage, images []rawRemoteImage, sessionID, defaultPolicy string, ex *exceptionSnapshot) (RemoteView, string) {
+	if ex == nil {
+		ex = s.newExceptionSnapshot(ctx, lm.mailboxID)
+	}
 	rv := RemoteView{
 		DefaultPolicy: defaultPolicy,
 		Sites:         []RemoteSite{},
@@ -145,7 +268,7 @@ func (s *Service) evaluateRemotePolicy(ctx context.Context, lm *loadedMessage, i
 
 	senderEmail := normalizedSenderEmail(lm.parsed)
 	senderDomain := domain.DomainOfEmail(senderEmail)
-	senderDecision := s.senderExceptionDecision(ctx, lm)
+	senderDecision := s.senderExceptionDecision(ctx, lm, ex)
 	grants := s.snapshotGrants(sessionID, lm.messageID)
 
 	originDecisions := map[string]string{}
@@ -156,7 +279,7 @@ func (s *Service) evaluateRemotePolicy(ctx context.Context, lm *loadedMessage, i
 		if d, ok := originDecisions[origin]; ok {
 			return d
 		}
-		d := s.resolveExceptionDecision(ctx, lm.mailboxID, "resource_origin", origin)
+		d := ex.resolve(ctx, "resource_origin", origin)
 		originDecisions[origin] = d
 		return d
 	}
@@ -403,6 +526,7 @@ func (s *Service) GrantRemote(ctx context.Context, sessionID, messageID string, 
 		san = sanitizeHTML(lm.parsed, lm.raw, s.inlineLimits)
 		lm.san = san
 	}
+	ex := s.newExceptionSnapshot(ctx, lm.mailboxID)
 
 	var norm string
 	switch typ {
@@ -421,8 +545,8 @@ func (s *Service) GrantRemote(ctx context.Context, sessionID, messageID string, 
 		if !relevant {
 			return nil, invalid("target_not_relevant", "origin is not used by this message")
 		}
-		if s.resolveExceptionDecision(ctx, lm.mailboxID, "resource_origin", n) == "block" ||
-			s.senderExceptionDecision(ctx, lm) == "block" {
+		if ex.resolve(ctx, "resource_origin", n) == "block" ||
+			s.senderExceptionDecision(ctx, lm, ex) == "block" {
 			return nil, unsupported("blocked_by_exception", "a block exception applies to this site")
 		}
 		norm = n
@@ -434,7 +558,7 @@ func (s *Service) GrantRemote(ctx context.Context, sessionID, messageID string, 
 		if normalizedSenderEmail(lm.parsed) == "" || ne != normalizedSenderEmail(lm.parsed) {
 			return nil, invalid("target_not_relevant", "sender does not match this message")
 		}
-		if s.senderExceptionDecision(ctx, lm) == "block" {
+		if s.senderExceptionDecision(ctx, lm, ex) == "block" {
 			return nil, unsupported("blocked_by_exception", "a block exception applies to this sender")
 		}
 		if !s.senderAuthEvidence(ctx, lm) {
@@ -453,7 +577,7 @@ func (s *Service) GrantRemote(ctx context.Context, sessionID, messageID string, 
 		if sd == "" || nd != sd {
 			return nil, invalid("target_not_relevant", "sender domain does not match this message")
 		}
-		if s.senderExceptionDecision(ctx, lm) == "block" {
+		if s.senderExceptionDecision(ctx, lm, ex) == "block" {
 			return nil, unsupported("blocked_by_exception", "a block exception applies to this sender domain")
 		}
 		if !s.senderAuthEvidence(ctx, lm) {
@@ -481,7 +605,7 @@ func (s *Service) GrantRemote(ctx context.Context, sessionID, messageID string, 
 
 	s.addGrants(sessionID, messageID, remoteGrants{{typ, norm}: idSet})
 
-	return s.buildDetail(ctx, sessionID, lm, "")
+	return s.buildDetailWith(ctx, sessionID, lm, "", ex)
 }
 
 // GrantRemoteOrigins records one-time grants for every unique origin in
@@ -541,6 +665,7 @@ func (s *Service) GrantRemoteOrigins(ctx context.Context, sessionID, messageID s
 		san = sanitizeHTML(lm.parsed, lm.raw, s.inlineLimits)
 		lm.san = san
 	}
+	ex := s.newExceptionSnapshot(ctx, lm.mailboxID)
 	// One pass over the sanitized images answers relevance for every origin.
 	relevant := make(map[string]bool)
 	for _, img := range san.Images {
@@ -564,9 +689,9 @@ func (s *Service) GrantRemoteOrigins(ctx context.Context, sessionID, messageID s
 		}
 		if !senderChecked {
 			senderChecked = true
-			senderBlocked = s.senderExceptionDecision(ctx, lm) == "block"
+			senderBlocked = s.senderExceptionDecision(ctx, lm, ex) == "block"
 		}
-		if s.resolveExceptionDecision(ctx, lm.mailboxID, "resource_origin", n) == "block" || senderBlocked {
+		if ex.resolve(ctx, "resource_origin", n) == "block" || senderBlocked {
 			failed = append(failed, RemoteGrantFailure{Origin: n, Reason: "blocked_by_exception"})
 			if firstErr == nil {
 				firstErr = unsupported("blocked_by_exception", "a block exception applies to this site")
@@ -584,7 +709,7 @@ func (s *Service) GrantRemoteOrigins(ctx context.Context, sessionID, messageID s
 	}
 	s.addGrants(sessionID, messageID, accepted)
 
-	detail, err := s.buildDetail(ctx, sessionID, lm, "")
+	detail, err := s.buildDetailWith(ctx, sessionID, lm, "", ex)
 	if err != nil {
 		return nil, nil, err
 	}

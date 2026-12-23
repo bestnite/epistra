@@ -3,6 +3,7 @@ package reader
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -33,6 +34,11 @@ type Service struct {
 	imageFiles      ContentFileStore
 	imageClient     *http.Client
 	imageMaxBytes   int64
+
+	imageStatsMu sync.Mutex
+	imageStatsAt time.Time
+	imageStats   ContentCacheStats
+	imageStatsOK bool
 
 	mu               sync.Mutex
 	actions          map[string]*confirmAction
@@ -594,50 +600,138 @@ func (s *Service) Detail(ctx context.Context, sessionID, messageID, mode string)
 	return s.buildDetail(ctx, sessionID, lm, mode)
 }
 
+// settingsSnapshotter is the bulk read settings.Service exposes. Alternate
+// Settings implementations fall back to per-key reads.
+type settingsSnapshotter interface {
+	Snapshot(ctx context.Context, mailboxID string) (*settings.Snapshot, error)
+}
+
+type detailSettings struct {
+	showUnsub        bool
+	showCode         bool
+	codeDetection    bool
+	showSender       bool
+	oneClick         bool
+	remoteDefaultRaw string
+	receiptPolicyRaw string
+	readingModeRaw   string
+}
+
+func decodeDetailSettings(snap *settings.Snapshot) (detailSettings, bool) {
+	var ds detailSettings
+	readBool := func(key string) (bool, bool) {
+		item, ok := snap.Items[key]
+		if !ok || len(item.Value) == 0 {
+			return false, false
+		}
+		var v bool
+		if err := json.Unmarshal(item.Value, &v); err != nil {
+			return false, false
+		}
+		return v, true
+	}
+	readString := func(key string) (string, bool) {
+		item, ok := snap.Items[key]
+		if !ok || len(item.Value) == 0 {
+			return "", false
+		}
+		var v string
+		if err := json.Unmarshal(item.Value, &v); err != nil {
+			return "", false
+		}
+		return v, true
+	}
+	var ok bool
+	if ds.showUnsub, ok = readBool(settings.KeyShowUnsubscribe); !ok {
+		return detailSettings{}, false
+	}
+	if ds.showCode, ok = readBool(settings.KeyShowCodeCopy); !ok {
+		return detailSettings{}, false
+	}
+	if ds.codeDetection, ok = readBool(settings.KeyCodeDetection); !ok {
+		return detailSettings{}, false
+	}
+	if ds.showSender, ok = readBool(settings.KeyShowSenderActions); !ok {
+		return detailSettings{}, false
+	}
+	if ds.oneClick, ok = readBool(settings.KeyOneClickEnabled); !ok {
+		return detailSettings{}, false
+	}
+	if ds.remoteDefaultRaw, ok = readString(settings.KeyRemoteDefault); !ok {
+		return detailSettings{}, false
+	}
+	if ds.receiptPolicyRaw, ok = readString(settings.KeyReceiptPolicy); !ok {
+		return detailSettings{}, false
+	}
+	if ds.readingModeRaw, ok = readString(settings.KeyReadingMode); !ok {
+		return detailSettings{}, false
+	}
+	return ds, true
+}
+
+func (s *Service) loadDetailSettings(ctx context.Context, mailboxID string) (detailSettings, error) {
+	if bulk, ok := s.cfg.Settings.(settingsSnapshotter); ok {
+		if snap, err := bulk.Snapshot(ctx, mailboxID); err == nil && snap != nil {
+			if ds, ok := decodeDetailSettings(snap); ok {
+				return ds, nil
+			}
+		}
+	}
+	var ds detailSettings
+	var err error
+	if ds.showUnsub, err = s.cfg.Settings.Bool(ctx, mailboxID, settings.KeyShowUnsubscribe); err != nil {
+		return detailSettings{}, err
+	}
+	if ds.showCode, err = s.cfg.Settings.Bool(ctx, mailboxID, settings.KeyShowCodeCopy); err != nil {
+		return detailSettings{}, err
+	}
+	if ds.codeDetection, err = s.cfg.Settings.Bool(ctx, mailboxID, settings.KeyCodeDetection); err != nil {
+		return detailSettings{}, err
+	}
+	if ds.showSender, err = s.cfg.Settings.Bool(ctx, mailboxID, settings.KeyShowSenderActions); err != nil {
+		return detailSettings{}, err
+	}
+	if ds.oneClick, err = s.cfg.Settings.Bool(ctx, mailboxID, settings.KeyOneClickEnabled); err != nil {
+		return detailSettings{}, err
+	}
+	if ds.remoteDefaultRaw, err = s.cfg.Settings.String(ctx, mailboxID, settings.KeyRemoteDefault); err != nil {
+		return detailSettings{}, err
+	}
+	if ds.receiptPolicyRaw, err = s.cfg.Settings.String(ctx, mailboxID, settings.KeyReceiptPolicy); err != nil {
+		return detailSettings{}, err
+	}
+	if ds.readingModeRaw, err = s.cfg.Settings.String(ctx, mailboxID, settings.KeyReadingMode); err != nil {
+		return detailSettings{}, err
+	}
+	return ds, nil
+}
+
 func (s *Service) buildDetail(ctx context.Context, sessionID string, lm *loadedMessage, mode string) (*Detail, error) {
+	return s.buildDetailWith(ctx, sessionID, lm, mode, nil)
+}
+
+func (s *Service) buildDetailWith(ctx context.Context, sessionID string, lm *loadedMessage, mode string, ex *exceptionSnapshot) (*Detail, error) {
 	if s.cfg.Settings == nil {
 		return nil, unavailable("settings unavailable")
 	}
-	showUnsub, err := s.cfg.Settings.Bool(ctx, lm.mailboxID, settings.KeyShowUnsubscribe)
+	ds, err := s.loadDetailSettings(ctx, lm.mailboxID)
 	if err != nil {
 		return nil, unavailable("settings read failed")
 	}
-	showCode, err := s.cfg.Settings.Bool(ctx, lm.mailboxID, settings.KeyShowCodeCopy)
-	if err != nil {
-		return nil, unavailable("settings read failed")
-	}
-	codeDetection, err := s.cfg.Settings.Bool(ctx, lm.mailboxID, settings.KeyCodeDetection)
-	if err != nil {
-		return nil, unavailable("settings read failed")
-	}
-	showSender, err := s.cfg.Settings.Bool(ctx, lm.mailboxID, settings.KeyShowSenderActions)
-	if err != nil {
-		return nil, unavailable("settings read failed")
-	}
-	oneClickSetting, err := s.cfg.Settings.Bool(ctx, lm.mailboxID, settings.KeyOneClickEnabled)
-	if err != nil {
-		return nil, unavailable("settings read failed")
-	}
-	remoteDefaultRaw, err := s.cfg.Settings.String(ctx, lm.mailboxID, settings.KeyRemoteDefault)
-	if err != nil {
-		return nil, unavailable("settings read failed")
-	}
+	showUnsub := ds.showUnsub
+	showCode := ds.showCode
+	codeDetection := ds.codeDetection
+	showSender := ds.showSender
+	oneClickSetting := ds.oneClick
 	remoteDefault := "block"
-	if remoteDefaultRaw == "allow" {
+	if ds.remoteDefaultRaw == "allow" {
 		remoteDefault = "allow"
 	}
-	receiptPolicyRaw, err := s.cfg.Settings.String(ctx, lm.mailboxID, settings.KeyReceiptPolicy)
-	if err != nil {
-		return nil, unavailable("settings read failed")
-	}
 	receiptPolicy := "never"
-	if receiptPolicyRaw == "ask" {
+	if ds.receiptPolicyRaw == "ask" {
 		receiptPolicy = "ask"
 	}
-	readingModeRaw, err := s.cfg.Settings.String(ctx, lm.mailboxID, settings.KeyReadingMode)
-	if err != nil {
-		return nil, unavailable("settings read failed")
-	}
+	readingModeRaw := ds.readingModeRaw
 
 	san := lm.san
 	if san == nil {
@@ -648,7 +742,10 @@ func (s *Service) buildDetail(ctx context.Context, sessionID string, lm *loadedM
 		plainText = lm.parsed.Text
 	}
 
-	remoteView, disabledReason := s.evaluateRemote(ctx, lm, san.Images, sessionID, remoteDefault)
+	if ex == nil {
+		ex = s.newExceptionSnapshot(ctx, lm.mailboxID)
+	}
+	remoteView, disabledReason := s.evaluateRemoteWith(ctx, lm, san.Images, sessionID, remoteDefault, ex)
 
 	unsub, err := s.buildUnsubscribeShortcut(ctx, lm, san, showUnsub, oneClickSetting)
 	if err != nil {
