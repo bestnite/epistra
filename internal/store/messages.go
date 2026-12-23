@@ -402,7 +402,7 @@ func (r *messageRepo) ListMessages(ctx context.Context, q domain.MessageQuery) (
 		args = append(args, q.MailboxID)
 	}
 	if q.ThreadKey != "" {
-		where = append(where, threadKeySQL+` = ?`)
+		where = append(where, threadKeyExpr("m")+` = ?`)
 		args = append(args, q.ThreadKey)
 	}
 	if q.FolderID != "" || q.FolderRole != "" {
@@ -644,4 +644,117 @@ func (r *messageRepo) CountMessages(ctx context.Context, mailboxID string) (int6
 		err = r.s.queryRow(ctx, `SELECT COUNT(*) FROM messages WHERE mailbox_id = ?`, mailboxID).Scan(&count)
 	}
 	return count, err
+}
+
+// batchINChunk bounds IN-list parameters for bulk reader queries. Both SQLite
+// and PostgreSQL accept larger lists, but a small fixed chunk keeps statement
+// text and parameter counts predictable.
+const batchINChunk = 200
+
+// CredentialMailboxIDs implements domain.MailboxBatchReader. It selects only
+// mailbox identifiers so credential ciphertext never leaves the database.
+func (s *Store) CredentialMailboxIDs(ctx context.Context, mailboxIDs []string) (map[string]bool, error) {
+	out := make(map[string]bool, len(mailboxIDs))
+	ids := dedupeStrings(mailboxIDs)
+	for start := 0; start < len(ids); start += batchINChunk {
+		end := start + batchINChunk
+		if end > len(ids) {
+			end = len(ids)
+		}
+		chunk := ids[start:end]
+		rows, err := s.query(ctx, `SELECT mailbox_id FROM mailbox_credentials
+			WHERE mailbox_id IN (`+placeholders(len(chunk))+`)`, stringArgs(chunk)...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			out[id] = true
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		_ = rows.Close()
+	}
+	return out, nil
+}
+
+// ListFoldersByMailbox implements domain.MailboxBatchReader.
+func (s *Store) ListFoldersByMailbox(ctx context.Context, mailboxIDs []string) (map[string][]domain.Folder, error) {
+	out := make(map[string][]domain.Folder, len(mailboxIDs))
+	ids := dedupeStrings(mailboxIDs)
+	for start := 0; start < len(ids); start += batchINChunk {
+		end := start + batchINChunk
+		if end > len(ids) {
+			end = len(ids)
+		}
+		chunk := ids[start:end]
+		rows, err := s.query(ctx, `SELECT `+folderCols+` FROM folders
+			WHERE mailbox_id IN (`+placeholders(len(chunk))+`)
+			ORDER BY mailbox_id ASC, sort_order ASC, provider_id ASC, id ASC`, stringArgs(chunk)...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			f, err := scanFolder(rows)
+			if err != nil {
+				rows.Close()
+				return nil, err
+			}
+			out[f.MailboxID] = append(out[f.MailboxID], *f)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		_ = rows.Close()
+	}
+	return out, nil
+}
+
+// MetaKeysByPrefix implements domain.MetaKeyReader. The meta table is small,
+// so one prefix predicate per key with an explicit Go-side prefix check keeps
+// exact case semantics on both SQLite and PostgreSQL.
+func (s *Store) MetaKeysByPrefix(ctx context.Context, prefixes []string) (map[string]bool, error) {
+	out := make(map[string]bool)
+	cleaned := make([]string, 0, len(prefixes))
+	var clauses []string
+	var args []any
+	for _, prefix := range prefixes {
+		if prefix == "" {
+			continue
+		}
+		cleaned = append(cleaned, prefix)
+		clauses = append(clauses, `"key" LIKE ? ESCAPE '!'`)
+		args = append(args, escapeLike(prefix)+"%")
+	}
+	if len(clauses) == 0 {
+		return out, nil
+	}
+	rows, err := s.query(ctx, `SELECT "key" FROM meta WHERE `+strings.Join(clauses, ` OR `), args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var key string
+		if err := rows.Scan(&key); err != nil {
+			return nil, err
+		}
+		for _, prefix := range cleaned {
+			if strings.HasPrefix(key, prefix) {
+				out[key] = true
+				break
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
 }

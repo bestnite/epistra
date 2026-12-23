@@ -1124,3 +1124,64 @@ func TestMailAPIMessagesCacheSearchMutateRawAndProviders(t *testing.T) {
 	mailTestWantStatus(t, "providers search too many", status, http.StatusUnprocessableEntity, body)
 	_ = mA3
 }
+
+func TestMailboxBatchViewsMatchSingleReads(t *testing.T) {
+	e := newMailTestEnv(t)
+	now := time.Now().UTC()
+	e.insertMailbox("mb_batch_a", "imap", domain.MailboxActive, domain.ProviderConfig{})
+	e.insertMailbox("mb_batch_b", "gmail", domain.MailboxActive, domain.ProviderConfig{SentPolicy: "provider"})
+	e.insertMailbox("mb_batch_c", "imap", domain.MailboxActive, domain.ProviderConfig{})
+	e.addFolder("mb_batch_a", "fld_batch_a1", "INBOX", "Inbox", domain.FolderInbox, true)
+	e.addFolder("mb_batch_a", "fld_batch_a2", "Sent", "Sent", domain.FolderSent, false)
+	e.addFolder("mb_batch_b", "fld_batch_b1", "INBOX", "Inbox", domain.FolderInbox, true)
+	// Replace one credential with bytes the cipher cannot open: mailbox list
+	// views only need credential existence.
+	if err := e.core.Store.Mailboxes().PutCredential(e.ctx, &domain.MailboxCredential{
+		MailboxID: "mb_batch_b", Kind: "oauth", Ciphertext: "not-decryptable", UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("PutCredential: %v", err)
+	}
+	for _, st := range []domain.SyncState{
+		{MailboxID: "mb_batch_a", Scope: "inbox", FolderID: "INBOX", BaselineDone: true, LastSuccessAt: now, PossibleGap: true, GapNote: "gap", UpdatedAt: now},
+		{MailboxID: "mb_batch_a", Scope: "folder", FolderID: "Sent", UpdatedAt: now},
+		{MailboxID: "mb_batch_b", Scope: "folder", FolderID: "INBOX", LastError: "warn", UpdatedAt: now},
+	} {
+		st := st
+		if err := e.core.Store.SyncStates().PutSyncState(e.ctx, &st); err != nil {
+			t.Fatalf("PutSyncState: %v", err)
+		}
+	}
+
+	mailboxes, err := e.core.Store.Mailboxes().ListMailboxes(e.ctx)
+	if err != nil {
+		t.Fatalf("ListMailboxes: %v", err)
+	}
+	bulk, err := buildMailboxViews(e.ctx, e.core, mailboxes)
+	if err != nil {
+		t.Fatalf("buildMailboxViews: %v", err)
+	}
+	if len(bulk) != len(mailboxes) {
+		t.Fatalf("bulk views = %d, want %d", len(bulk), len(mailboxes))
+	}
+	for i := range mailboxes {
+		single, err := buildMailboxView(e.ctx, e.core, &mailboxes[i])
+		if err != nil {
+			t.Fatalf("buildMailboxView(%s): %v", mailboxes[i].ID, err)
+		}
+		gotJSON, _ := json.Marshal(bulk[i])
+		wantJSON, _ := json.Marshal(single)
+		if string(gotJSON) != string(wantJSON) {
+			t.Fatalf("bulk view %s = %s, want %s", mailboxes[i].ID, gotJSON, wantJSON)
+		}
+	}
+	if !bulk[0].HasCredential || len(bulk[0].Folders) != 2 || len(bulk[0].Sync) != 2 || !bulk[0].PossibleGap {
+		t.Fatalf("bulk mb_batch_a = %+v", bulk[0])
+	}
+	if len(bulk[2].Folders) != 0 || bulk[2].Folders == nil {
+		t.Fatalf("bulk mb_batch_c folders = %#v", bulk[2].Folders)
+	}
+	empty, err := buildMailboxViews(e.ctx, e.core, nil)
+	if err != nil || len(empty) != 0 || empty == nil {
+		t.Fatalf("buildMailboxViews(nil) = %#v, err=%v", empty, err)
+	}
+}

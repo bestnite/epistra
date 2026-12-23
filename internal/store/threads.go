@@ -10,10 +10,21 @@ import (
 	"mail/internal/domain"
 )
 
-// threadKeySQL returns the effective thread key for a message. Rows created
-// before the threading migration were backfilled, so the fallback is only a
-// safety net for rows inserted without going through upsertOne.
-const threadKeySQL = `COALESCE(NULLIF(m.thread_key, ''), 'm:' || m.id)`
+// threadKeyExpr returns the effective thread key expression for a message
+// alias. Rows created before the threading migration were backfilled, so the
+// fallback is only a safety net for rows inserted without going through
+// upsertOne.
+func threadKeyExpr(alias string) string {
+	return `COALESCE(NULLIF(` + alias + `.thread_key, ''), 'm:' || ` + alias + `.id)`
+}
+
+// effectiveThreadKey mirrors threadKeyExpr in Go for member grouping.
+func effectiveThreadKey(threadKey, id string) string {
+	if threadKey != "" {
+		return threadKey
+	}
+	return "m:" + id
+}
 
 // normalizeRFCID canonicalizes one RFC 5322 message identifier to the form
 // <id-without-brackets>. Whitespace and control characters are stripped.
@@ -240,52 +251,41 @@ func (r *messageRepo) replaceMessageRefs(ctx context.Context, ts *Store, m domai
 	return nil
 }
 
-// baseMessageWhere builds the scope predicates shared by flat and threaded
-// message queries: mailbox and folder membership only.
-func (r *messageRepo) baseMessageWhere(ctx context.Context, q domain.MessageQuery) ([]string, []any, error) {
-	if q.FolderID != "" && q.MailboxID == "" {
-		return nil, nil, fmt.Errorf("%w: folderId requires mailboxId", domain.ErrInvalid)
-	}
-	var where []string
-	var args []any
+// messageBaseScope builds the scope predicates shared by flat and threaded
+// message queries: mailbox, thread key and folder membership only.
+func messageBaseScope(where []string, args []any, q domain.MessageQuery, alias, folderSub string, folderArgs []any) ([]string, []any) {
 	if q.MailboxID != "" {
-		where = append(where, `m.mailbox_id = ?`)
+		where = append(where, alias+`.mailbox_id = ?`)
 		args = append(args, q.MailboxID)
 	}
 	if q.ThreadKey != "" {
-		where = append(where, threadKeySQL+` = ?`)
+		where = append(where, threadKeyExpr(alias)+` = ?`)
 		args = append(args, q.ThreadKey)
 	}
-	if q.FolderID != "" || q.FolderRole != "" {
-		subquery, subArgs, err := r.folderFilterSubquery(ctx, q)
-		if err != nil {
-			return nil, nil, err
-		}
-		if subquery == "" {
-			return nil, nil, nil
-		}
-		where = append(where, `m.id IN (`+subquery+`)`)
-		args = append(args, subArgs...)
+	if folderSub != "" {
+		where = append(where, alias+`.id IN (`+folderSub+`)`)
+		args = append(args, folderArgs...)
 	}
-	return where, args, nil
+	return where, args
 }
 
-func appendMessageFilters(where []string, args []any, q domain.MessageQuery) ([]string, []any) {
+func appendMessageFilters(where []string, args []any, q domain.MessageQuery, alias string) ([]string, []any) {
+	prefix := alias + "."
 	if q.UnreadOnly {
-		where = append(where, `m.unread = 1`)
+		where = append(where, prefix+`unread = 1`)
 	}
 	if q.FlaggedOnly {
-		where = append(where, `m.flagged = 1`)
+		where = append(where, prefix+`flagged = 1`)
 	}
 	if q.Search != "" {
 		pattern := likeContains(q.Search)
 		clauses := []string{
-			`LOWER(m.subject) LIKE ? ESCAPE '!'`,
-			`LOWER(m.from_name) LIKE ? ESCAPE '!'`,
-			`LOWER(m.from_address) LIKE ? ESCAPE '!'`,
-			`LOWER(REPLACE(REPLACE(m.to_json, '"email":', ''), '"name":', '')) LIKE ? ESCAPE '!'`,
-			`LOWER(REPLACE(REPLACE(m.cc_json, '"email":', ''), '"name":', '')) LIKE ? ESCAPE '!'`,
-			`LOWER(m.snippet) LIKE ? ESCAPE '!'`,
+			`LOWER(` + prefix + `subject) LIKE ? ESCAPE '!'`,
+			`LOWER(` + prefix + `from_name) LIKE ? ESCAPE '!'`,
+			`LOWER(` + prefix + `from_address) LIKE ? ESCAPE '!'`,
+			`LOWER(REPLACE(REPLACE(` + prefix + `to_json, '"email":', ''), '"name":', '')) LIKE ? ESCAPE '!'`,
+			`LOWER(REPLACE(REPLACE(` + prefix + `cc_json, '"email":', ''), '"name":', '')) LIKE ? ESCAPE '!'`,
+			`LOWER(` + prefix + `snippet) LIKE ? ESCAPE '!'`,
 		}
 		where = append(where, `(`+strings.Join(clauses, ` OR `)+`)`)
 		for range clauses {
@@ -325,51 +325,56 @@ type threadLatestRow struct {
 // in the same folder scope (oldest first), so read/filtered replies remain
 // visible inside the thread.
 func (r *messageRepo) ListThreads(ctx context.Context, q domain.MessageQuery) ([]domain.MessageThread, error) {
-	baseWhere, baseArgs, err := r.baseMessageWhere(ctx, q)
-	if err != nil {
-		return nil, err
+	if q.FolderID != "" && q.MailboxID == "" {
+		return nil, fmt.Errorf("%w: folderId requires mailboxId", domain.ErrInvalid)
 	}
-	// An unresolved role/folder has no base subquery rows and cannot match.
+	// A role/folder without any configured folder has no base subquery rows
+	// and cannot match.
+	folderSub := ""
+	var folderArgs []any
 	if q.FolderID != "" || q.FolderRole != "" {
-		sub, _, serr := r.folderFilterSubquery(ctx, q)
-		if serr != nil {
-			return nil, serr
+		sub, subArgs, err := r.folderFilterSubquery(ctx, q)
+		if err != nil {
+			return nil, err
 		}
 		if sub == "" {
 			return []domain.MessageThread{}, nil
 		}
+		folderSub = sub
+		folderArgs = subArgs
 	}
-	matchWhere, matchArgs := appendMessageFilters(append([]string(nil), baseWhere...), append([]any(nil), baseArgs...), q)
-	scope := ""
-	if len(matchWhere) > 0 {
-		scope = ` WHERE ` + strings.Join(matchWhere, ` AND `)
+	baseWhere, baseArgs := messageBaseScope(nil, nil, q, "m", folderSub, folderArgs)
+	matchWhere, matchArgs := appendMessageFilters(append([]string(nil), baseWhere...), append([]any(nil), baseArgs...), q, "m")
+	// Select the newest matching message per thread without ranking every
+	// matching message. A message is a thread's page representative when no
+	// newer matching message shares its (mailbox_id, thread_key); both the
+	// outer lookup and the correlated check use the mailbox received and
+	// thread indexes, and the cursor still applies to the representative so
+	// pages never split a thread.
+	existsWhere, existsArgs := messageBaseScope(nil, nil, q, "n", folderSub, folderArgs)
+	existsWhere, existsArgs = appendMessageFilters(existsWhere, existsArgs, q, "n")
+	if q.MailboxID == "" {
+		existsWhere = append(existsWhere, `n.mailbox_id = m.mailbox_id`)
 	}
-	// The window ranks all matching messages before the cursor predicate is
-	// applied, so a thread's page position is always defined by its newest
-	// matching message and older pages never split a thread.
-	cursorFilter := ""
-	cursorArgs := []any{}
-	switch {
-	case !q.BeforeTime.IsZero() && q.BeforeID != "":
-		cursorFilter = ` AND (received_ms < ? OR (received_ms = ? AND id < ?))`
-		beforeMS := ms(q.BeforeTime)
-		cursorArgs = append(cursorArgs, beforeMS, beforeMS, q.BeforeID)
-	case !q.BeforeTime.IsZero():
-		cursorFilter = ` AND received_ms < ?`
-		cursorArgs = append(cursorArgs, ms(q.BeforeTime))
-	case q.BeforeID != "":
-		cursorFilter = ` AND id < ?`
-		cursorArgs = append(cursorArgs, q.BeforeID)
+	// A message shares m's effective thread when its stored key equals the
+	// effective key, or when an empty stored key falls back to "m:<id>" that
+	// matches a stored "m:<id>" key.
+	existsWhere = append(existsWhere,
+		`(n.thread_key = `+threadKeyExpr("m")+` OR (n.thread_key = '' AND m.thread_key LIKE 'm:%' AND n.id = substr(m.thread_key, 3)))`,
+		`(n.received_ms > m.received_ms OR (n.received_ms = m.received_ms AND n.id > m.id))`,
+	)
+	where := append([]string(nil), matchWhere...)
+	args := append([]any(nil), matchArgs...)
+	where = append(where, `NOT EXISTS (SELECT 1 FROM messages n WHERE `+strings.Join(existsWhere, ` AND `)+`)`)
+	args = append(args, existsArgs...)
+	where, args = appendMessageCursor(where, args, q)
+	query := `SELECT m.id, m.mailbox_id, ` + threadKeyExpr("m") + ` AS thread_key, m.received_ms
+		FROM messages m`
+	if len(where) > 0 {
+		query += ` WHERE ` + strings.Join(where, ` AND `)
 	}
-	query := `SELECT id, mailbox_id, thread_key, received_ms FROM (
-		SELECT m.id AS id, m.mailbox_id AS mailbox_id, ` + threadKeySQL + ` AS thread_key,
-			m.received_ms AS received_ms,
-			ROW_NUMBER() OVER (PARTITION BY m.mailbox_id, ` + threadKeySQL + `
-		ORDER BY m.received_ms DESC, m.id DESC) AS rn
-		FROM messages m` + scope + `
-	) ranked WHERE rn = 1` + cursorFilter + `
-	ORDER BY received_ms DESC, id DESC LIMIT ?`
-	args := append(append(matchArgs, cursorArgs...), clampLimit(q.Limit))
+	query += ` ORDER BY m.received_ms DESC, m.id DESC LIMIT ?`
+	args = append(args, clampLimit(q.Limit))
 	rows, err := r.s.query(ctx, query, args...)
 	if err != nil {
 		return nil, err
@@ -392,16 +397,24 @@ func (r *messageRepo) ListThreads(ctx context.Context, q domain.MessageQuery) ([
 		return []domain.MessageThread{}, nil
 	}
 	// Fetch all cached members of the selected threads in the same base scope.
+	// The raw thread_key equality lets the planner use the thread index while
+	// the empty-key fallback preserves the effective thread key for rows that
+	// predate the threading migration.
 	memberWhere := append([]string(nil), baseWhere...)
 	memberArgs := append([]any(nil), baseArgs...)
 	var pairClauses []string
 	for _, item := range latest {
-		pairClauses = append(pairClauses, `(m.mailbox_id = ? AND `+threadKeySQL+` = ?)`)
+		if strings.HasPrefix(item.threadKey, "m:") {
+			pairClauses = append(pairClauses, `(m.mailbox_id = ? AND (m.thread_key = ? OR (m.thread_key = '' AND m.id = ?)))`)
+			memberArgs = append(memberArgs, item.mailboxID, item.threadKey, strings.TrimPrefix(item.threadKey, "m:"))
+			continue
+		}
+		pairClauses = append(pairClauses, `(m.mailbox_id = ? AND m.thread_key = ?)`)
 		memberArgs = append(memberArgs, item.mailboxID, item.threadKey)
 	}
 	memberWhere = append(memberWhere, `(`+strings.Join(pairClauses, ` OR `)+`)`)
 	memberQuery := `SELECT ` + messageCols + ` FROM messages m WHERE ` + strings.Join(memberWhere, ` AND `) +
-		` ORDER BY m.mailbox_id ASC, ` + threadKeySQL + ` ASC, m.received_ms ASC, m.id ASC`
+		` ORDER BY m.mailbox_id ASC, ` + threadKeyExpr("m") + ` ASC, m.received_ms ASC, m.id ASC`
 	memberRows, err := r.s.query(ctx, memberQuery, memberArgs...)
 	if err != nil {
 		return nil, err
@@ -413,7 +426,7 @@ func (r *messageRepo) ListThreads(ctx context.Context, q domain.MessageQuery) ([
 		if err != nil {
 			return nil, err
 		}
-		key := m.MailboxID + "\x00" + m.ThreadKey
+		key := m.MailboxID + "\x00" + effectiveThreadKey(m.ThreadKey, m.ID)
 		byKey[key] = append(byKey[key], *m)
 	}
 	if err := memberRows.Err(); err != nil {

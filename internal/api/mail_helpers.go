@@ -428,6 +428,11 @@ func buildMailboxView(ctx context.Context, core *app.Core, mb *domain.Mailbox) (
 	if folders == nil {
 		folders = []domain.Folder{}
 	}
+	return newMailboxView(core, mb, hasCred, states, folders), nil
+}
+
+// newMailboxView assembles one mailbox view from already loaded relationships.
+func newMailboxView(core *app.Core, mb *domain.Mailbox, hasCred bool, states []domain.SyncState, folders []domain.Folder) *mailboxView {
 	view := &mailboxView{
 		ID:                mb.ID,
 		Name:              mb.Name,
@@ -477,17 +482,56 @@ func buildMailboxView(ctx context.Context, core *app.Core, mb *domain.Mailbox) (
 		view.Progress = core.Sync.Progress(mb.ID)
 		view.Running = core.Sync.Running(mb.ID)
 	}
-	return view, nil
+	return view
 }
 
+// buildMailboxViews assembles views for a mailbox list. Stores that support
+// bulk reads load credentials, folders and sync states in a bounded number of
+// queries; other stores fall back to per-mailbox reads.
 func buildMailboxViews(ctx context.Context, core *app.Core, mailboxes []domain.Mailbox) ([]mailboxView, error) {
+	if len(mailboxes) == 0 {
+		return []mailboxView{}, nil
+	}
+	batch, ok := core.Store.(domain.MailboxBatchReader)
+	if !ok {
+		out := make([]mailboxView, 0, len(mailboxes))
+		for i := range mailboxes {
+			view, err := buildMailboxView(ctx, core, &mailboxes[i])
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, *view)
+		}
+		return out, nil
+	}
+	ids := make([]string, 0, len(mailboxes))
+	for i := range mailboxes {
+		ids = append(ids, mailboxes[i].ID)
+	}
+	credentials, err := batch.CredentialMailboxIDs(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	foldersByMailbox, err := batch.ListFoldersByMailbox(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	allStates, err := core.Store.SyncStates().ListSyncStates(ctx, "")
+	if err != nil {
+		return nil, err
+	}
+	statesByMailbox := make(map[string][]domain.SyncState, len(mailboxes))
+	for _, st := range allStates {
+		statesByMailbox[st.MailboxID] = append(statesByMailbox[st.MailboxID], st)
+	}
 	out := make([]mailboxView, 0, len(mailboxes))
 	for i := range mailboxes {
-		view, err := buildMailboxView(ctx, core, &mailboxes[i])
-		if err != nil {
-			return nil, err
+		mb := &mailboxes[i]
+		folders := foldersByMailbox[mb.ID]
+		if folders == nil {
+			folders = []domain.Folder{}
 		}
-		out = append(out, *view)
+		out = append(out, *newMailboxView(core, mb, credentials[mb.ID], statesByMailbox[mb.ID], folders))
 	}
 	return out, nil
 }

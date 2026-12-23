@@ -42,6 +42,27 @@ type Store interface {
 	AIConfig() AIConfigRepo
 }
 
+// MailboxBatchReader is an optional store capability that loads mailbox view
+// inputs in bulk so list endpoints avoid one query per mailbox. Callers fall
+// back to per-mailbox reads when a store does not implement it.
+type MailboxBatchReader interface {
+	// CredentialMailboxIDs reports which mailboxes have a stored credential
+	// without reading or decrypting ciphertext.
+	CredentialMailboxIDs(ctx context.Context, mailboxIDs []string) (map[string]bool, error)
+	// ListFoldersByMailbox returns folders for each requested mailbox in the
+	// same order as ListFolders.
+	ListFoldersByMailbox(ctx context.Context, mailboxIDs []string) (map[string][]Folder, error)
+}
+
+// MetaKeyReader is an optional store capability for batch-checking meta keys
+// by prefix. Status polling uses it to skip per-mailbox progress probes when
+// no durable state exists.
+type MetaKeyReader interface {
+	// MetaKeysByPrefix returns the set of stored meta keys that start with any
+	// of the given prefixes.
+	MetaKeysByPrefix(ctx context.Context, prefixes []string) (map[string]bool, error)
+}
+
 type MetaRepo interface {
 	Get(ctx context.Context, key string) (string, error)
 	Set(ctx context.Context, key, value string) error

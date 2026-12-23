@@ -1,7 +1,7 @@
 package store
 
 // SchemaVersion is the latest schema version known to this binary.
-const SchemaVersion int64 = 13
+const SchemaVersion int64 = 14
 
 type migration struct {
 	Version    int64
@@ -497,6 +497,13 @@ var migrations = []migration{
 		Statements: []string{
 			`ALTER TABLE ai_config ADD COLUMN compose_prompt TEXT NOT NULL DEFAULT ''`,
 			`ALTER TABLE ai_config ADD COLUMN polish_prompt TEXT NOT NULL DEFAULT ''`,
+		},
+	},
+	{
+		Version: 14,
+		Statements: []string{
+			// Covering index for threadCandidateKeys' mailbox_id + thread_id lookup.
+			`CREATE INDEX IF NOT EXISTS idx_messages_mailbox_thread_id ON messages(mailbox_id, thread_id, thread_key)`,
 		},
 	},
 }
