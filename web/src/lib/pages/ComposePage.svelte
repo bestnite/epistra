@@ -114,6 +114,7 @@
   let ownedBlobUrls = new Set<string>();
   let previewCount = 0;
   let previewSeq = 0;
+  let previewInFlight = new Map<string, { seq: number; done: Promise<void> }>();
 
   let toInvalid = $state(0);
   let ccInvalid = $state(0);
@@ -237,7 +238,7 @@
 
   onDestroy(() => {
     disposed = true;
-    previewSeq += 1;
+    bumpPreviewGeneration();
     sendSeq += 1;
     clearAttemptWatch();
     clearAutosave();
@@ -769,8 +770,13 @@
     };
   }
 
-  function revokeAllBlobs() {
+  function bumpPreviewGeneration() {
     previewSeq += 1;
+    previewInFlight.clear();
+  }
+
+  function revokeAllBlobs() {
+    bumpPreviewGeneration();
     for (const u of ownedBlobUrls) {
       try { URL.revokeObjectURL(u); } catch { /* ignore */ }
     }
@@ -779,7 +785,7 @@
   }
 
   function revokeImageUrls() {
-    previewSeq += 1;
+    bumpPreviewGeneration();
     for (const u of Object.values(imageUrls)) {
       if (!ownedBlobUrls.has(u)) continue;
       ownedBlobUrls.delete(u);
@@ -801,15 +807,40 @@
   }
 
   async function loadUploadPreviews(ids: string[]) {
-    const token = ++previewSeq;
-    const queue = [...new Set(ids)].filter((id) => Boolean(id) && !imageUrls[id]);
-    if (queue.length === 0) return;
+    const token = previewSeq;
+    if (disposed) return;
+    const queue: string[] = [];
+    const pending: Promise<void>[] = [];
+    const seen = new Set<string>();
+    for (const id of ids) {
+      if (!id || seen.has(id) || imageUrls[id]) continue;
+      seen.add(id);
+      const existing = previewInFlight.get(id);
+      if (existing && existing.seq === token) {
+        pending.push(existing.done);
+        continue;
+      }
+      queue.push(id);
+    }
+    if (queue.length === 0) {
+      await Promise.all(pending);
+      return;
+    }
     let next = 0;
     const worker = async () => {
       while (next < queue.length) {
         if (disposed || token !== previewSeq) return;
         const id = queue[next++];
         if (imageUrls[id]) continue;
+        const existing = previewInFlight.get(id);
+        if (existing && existing.seq === token) {
+          await existing.done;
+          continue;
+        }
+        let settle!: () => void;
+        const done = new Promise<void>((resolve) => { settle = resolve; });
+        const entry = { seq: token, done };
+        previewInFlight.set(id, entry);
         try {
           const blob = await api.uploads.contentBlob(id);
           const url = URL.createObjectURL(blob);
@@ -825,10 +856,16 @@
           imageUrls = { ...imageUrls, [id]: url };
         } catch {
           // leave placeholder empty
+        } finally {
+          if (previewInFlight.get(id) === entry) previewInFlight.delete(id);
+          settle();
         }
       }
     };
-    await Promise.all(Array.from({ length: Math.min(4, queue.length) }, () => worker()));
+    await Promise.all([
+      ...pending,
+      ...Array.from({ length: Math.min(4, queue.length) }, () => worker())
+    ]);
   }
 
   async function loadDraft(id: string, opts: LoadDraftOptions = {}) {
@@ -1298,6 +1335,7 @@
       bodyHtml = remapUploadIdAttributes(bodyHtml, mapping);
       inlineUploadIds = inlineUploadIds.map((id) => mapping[id] || id);
       attachmentIds = attachmentIds.map((id) => mapping[id] || id);
+      bumpPreviewGeneration();
       const nextImageUrls: Record<string, string> = {};
       for (const [id, url] of Object.entries(imageUrls)) nextImageUrls[mapping[id] || id] = url;
       imageUrls = nextImageUrls;
