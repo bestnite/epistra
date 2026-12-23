@@ -36,26 +36,9 @@ type ListenerConfig struct {
 	Port int    `json:"port"`
 }
 
-// PostgresConfig describes an optional PostgreSQL connection. The password is
-// stored only as PasswordCipher, encrypted with the installation master key;
-// private CA trust is recorded explicitly.
-type PostgresConfig struct {
-	Host                  string `json:"host"`
-	Port                  int    `json:"port"`
-	Database              string `json:"database"`
-	User                  string `json:"user"`
-	PasswordCipher        string `json:"passwordCipher,omitempty"`
-	SSLMode               string `json:"sslMode"` // "require", "verify-ca", "verify-full"
-	CACertPEM             string `json:"caCertPem,omitempty"`
-	ConnectTimeoutSeconds int    `json:"connectTimeoutSeconds"`
-	PoolSize              int    `json:"poolSize"`
-}
-
-// DBConfig selects the installation's single active database engine.
+// DBConfig stores the installation's SQLite database path.
 type DBConfig struct {
-	Engine     string         `json:"engine"` // "sqlite" | "postgres"
-	SQLitePath string         `json:"sqlitePath,omitempty"`
-	Postgres   PostgresConfig `json:"postgres,omitempty"`
+	SQLitePath string `json:"sqlitePath,omitempty"`
 }
 
 // AllowEntry grants one service access to a private host and port. The grant is

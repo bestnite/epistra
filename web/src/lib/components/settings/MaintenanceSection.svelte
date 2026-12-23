@@ -216,7 +216,7 @@
         <div>
           <dt class="text-xs text-muted-foreground">{t('settings.maintenance.databaseLabel')}</dt>
           <dd class="mt-0.5 flex flex-wrap items-center gap-1.5 font-semibold">
-            <Badge variant={status.database?.healthy ? 'success' : 'destructive'}>{t(status.database?.healthy ? 'settings.maintenance.databaseHealthy' : 'settings.maintenance.databaseUnhealthy', { engine: status.database?.engine || '—' })}</Badge>
+            <Badge variant={status.database?.healthy ? 'success' : 'destructive'}>{t(status.database?.healthy ? 'settings.maintenance.databaseHealthy' : 'settings.maintenance.databaseUnhealthy', { engine: 'SQLite' })}</Badge>
           </dd>
           {#if status.database?.message}<dd class="mt-1 break-words text-xs text-muted-foreground">{status.database.message}</dd>{/if}
         </div>

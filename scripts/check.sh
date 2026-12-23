@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # Full local check: pure-Go backend build/vet/tests, frontend check/build and
-# OpenAPI -> TypeScript drift. Set SKIP_WEB=1 to skip the frontend, or
-# MAIL_TEST_PG_DSN to also run the PostgreSQL storage suite.
+# OpenAPI -> TypeScript drift. Set SKIP_WEB=1 to skip the frontend.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export CGO_ENABLED=0

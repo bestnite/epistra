@@ -83,7 +83,7 @@ func newMailTestEnv(t *testing.T) *mailTestEnv {
 		Listener:      bootstrap.ListenerConfig{Host: "127.0.0.1", Port: port},
 		PublicBaseURL: "https://mail.example.test",
 		DataDir:       dataDir,
-		Database:      bootstrap.DBConfig{Engine: "sqlite", SQLitePath: filepath.Join(dataDir, "mail.db")},
+		Database:      bootstrap.DBConfig{SQLitePath: filepath.Join(dataDir, "mail.db")},
 	})
 	if err != nil || val == nil || !val.OK {
 		t.Fatalf("SetupValidate: val=%+v err=%v", val, err)

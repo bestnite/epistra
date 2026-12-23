@@ -389,78 +389,18 @@ func TestSetupStepValidationAndOrdering(t *testing.T) {
 	}
 
 	// Database validation.
-	if err := e.svc.SetSetupDatabase(ctx, sess.ID, bootstrap.DBConfig{}, ""); !errors.Is(err, domain.ErrInvalid) || !fieldSet(err)["database.engine"] {
-		t.Fatalf("empty engine error = %v", err)
+	if err := e.svc.SetSetupDatabase(ctx, sess.ID, bootstrap.DBConfig{}); !errors.Is(err, domain.ErrInvalid) || !fieldSet(err)["database.sqlitePath"] {
+		t.Fatalf("empty sqlite path error = %v", err)
 	}
-	if err := e.svc.SetSetupDatabase(ctx, sess.ID, bootstrap.DBConfig{Engine: "sqlite", SQLitePath: "relative.db"}, ""); !fieldSet(err)["database.sqlitePath"] {
+	if err := e.svc.SetSetupDatabase(ctx, sess.ID, bootstrap.DBConfig{SQLitePath: "relative.db"}); !fieldSet(err)["database.sqlitePath"] {
 		t.Fatalf("relative sqlite path error = %v", err)
 	}
-	if err := e.svc.SetSetupDatabase(ctx, sess.ID, bootstrap.DBConfig{Engine: "sqlite", SQLitePath: testDataDir + "/mail.db"}, "ignored"); err != nil {
+	if err := e.svc.SetSetupDatabase(ctx, sess.ID, bootstrap.DBConfig{SQLitePath: testDataDir + "/mail.db"}); err != nil {
 		t.Fatalf("sqlite db: %v", err)
 	}
 	pending, _ = e.svc.Pending(ctx, sess.ID)
-	if pending.Database.Engine != "sqlite" || pending.Database.SQLitePath != testDataDir+"/mail.db" || pending.DBPasswordPlain != "" {
-		t.Fatalf("pending sqlite database = %+v password %q", pending.Database, pending.DBPasswordPlain)
-	}
-
-	badPG := validPostgresConfig(t)
-	badPG.Postgres.Host = ""
-	badPG.Postgres.Port = 0
-	badPG.Postgres.Database = ""
-	badPG.Postgres.User = " "
-	badPG.Postgres.SSLMode = "require"
-	badPG.Postgres.CACertPEM = ""
-	badPG.Postgres.ConnectTimeoutSeconds = 0
-	badPG.Postgres.PoolSize = 65
-	err = e.svc.SetSetupDatabase(ctx, sess.ID, badPG, "")
-	if !errors.Is(err, domain.ErrInvalid) {
-		t.Fatalf("bad postgres error = %v, want ErrInvalid", err)
-	}
-	for _, want := range []string{
-		"database.postgres.host", "database.postgres.port", "database.postgres.database",
-		"database.postgres.user", "database.postgres.sslMode", "database.postgres.caCertPem",
-		"database.postgres.connectTimeoutSeconds", "database.postgres.poolSize",
-	} {
-		if !fieldSet(err)[want] {
-			t.Fatalf("bad postgres fields = %v, missing %q", fieldSet(err), want)
-		}
-	}
-	badPEM := validPostgresConfig(t)
-	badPEM.Postgres.CACertPEM = "-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n"
-	if err := e.svc.SetSetupDatabase(ctx, sess.ID, badPEM, ""); !fieldSet(err)["database.postgres.caCertPem"] {
-		t.Fatalf("non-certificate PEM error = %v", err)
-	}
-	badPEM.Postgres.CACertPEM = "not a pem"
-	if err := e.svc.SetSetupDatabase(ctx, sess.ID, badPEM, ""); !fieldSet(err)["database.postgres.caCertPem"] {
-		t.Fatalf("malformed PEM error = %v", err)
-	}
-	badMode := validPostgresConfig(t)
-	badMode.Postgres.SSLMode = ""
-	if err := e.svc.SetSetupDatabase(ctx, sess.ID, badMode, ""); !fieldSet(err)["database.postgres.sslMode"] {
-		t.Fatalf("empty sslMode error = %v", err)
-	}
-	badBounds := validPostgresConfig(t)
-	badBounds.Postgres.ConnectTimeoutSeconds = 121
-	badBounds.Postgres.PoolSize = 0
-	err = e.svc.SetSetupDatabase(ctx, sess.ID, badBounds, "")
-	if !fieldSet(err)["database.postgres.connectTimeoutSeconds"] || !fieldSet(err)["database.postgres.poolSize"] {
-		t.Fatalf("timeout/pool bounds error = %v", err)
-	}
-
-	pg := validPostgresConfig(t)
-	pg.Postgres.PasswordCipher = "attacker-controlled-ciphertext"
-	if err := e.svc.SetSetupDatabase(ctx, sess.ID, pg, testDBPassword); err != nil {
-		t.Fatalf("valid postgres: %v", err)
-	}
-	pending, _ = e.svc.Pending(ctx, sess.ID)
-	if pending.Database.Engine != "postgres" || pending.DBPasswordPlain != testDBPassword {
-		t.Fatalf("pending postgres = %+v password %q", pending.Database, pending.DBPasswordPlain)
-	}
-	if pending.Database.Postgres.PasswordCipher != "" {
-		t.Fatal("pending database retained caller-supplied ciphertext")
-	}
-	if pending.Database.Postgres.Host != "db.internal.example" || pending.Database.Postgres.SSLMode != "verify-full" {
-		t.Fatalf("pending postgres config mismatch: %+v", pending.Database.Postgres)
+	if pending.Database.SQLitePath != testDataDir+"/mail.db" {
+		t.Fatalf("pending sqlite database = %+v", pending.Database)
 	}
 
 	// Master key validation and copy hygiene.
@@ -514,7 +454,7 @@ func TestSetupMasterKeyRecoveryCredentialShownOnce(t *testing.T) {
 	if !crypto.VerifyPassword(p1.RecoveryHash, cred1) {
 		t.Fatal("pending recovery hash does not verify returned credential")
 	}
-	if strings.Contains(p1.PasswordHash, cred1) || strings.Contains(p1.Database.Postgres.CACertPEM, cred1) {
+	if strings.Contains(p1.PasswordHash, cred1) {
 		t.Fatal("recovery credential leaked into unrelated pending fields")
 	}
 	key1 := append([]byte(nil), p1.MasterKey...)
@@ -556,11 +496,10 @@ func normalizeRecoveryForTest(s string) string {
 	return strings.ReplaceAll(strings.TrimSpace(s), "-", "")
 }
 
-func TestActivateSetupHappyPathPostgres(t *testing.T) {
+func TestActivateSetupHappyPath(t *testing.T) {
 	ctx := context.Background()
 	e := newTestEnv(t)
 	sess, rawSetup := e.unlockSetup()
-	pg := validPostgresConfig(t)
 	password := "activation-pass-123"
 	if err := e.svc.SetSetupPassword(ctx, sess.ID, password); err != nil {
 		t.Fatalf("SetSetupPassword: %v", err)
@@ -574,7 +513,7 @@ func TestActivateSetupHappyPathPostgres(t *testing.T) {
 	if err := e.svc.SetSetupDataDir(ctx, sess.ID, testDataDir); err != nil {
 		t.Fatalf("SetSetupDataDir: %v", err)
 	}
-	if err := e.svc.SetSetupDatabase(ctx, sess.ID, pg, testDBPassword); err != nil {
+	if err := e.svc.SetSetupDatabase(ctx, sess.ID, bootstrap.DBConfig{SQLitePath: testDataDir + "/mail.db"}); err != nil {
 		t.Fatalf("SetSetupDatabase: %v", err)
 	}
 	recoveryCred, err := e.svc.SetSetupMasterKey(ctx, sess.ID, "generate", "")
@@ -608,29 +547,8 @@ func TestActivateSetupHappyPathPostgres(t *testing.T) {
 	if profile.PendingListener != nil || !profile.PendingListenerDeadline.IsZero() {
 		t.Fatal("profile has unexpected pending listener state")
 	}
-	if profile.Database.Engine != "postgres" || profile.Database.Postgres.Host != "db.internal.example" ||
-		profile.Database.Postgres.Port != 5432 || profile.Database.Postgres.Database != "mail" ||
-		profile.Database.Postgres.User != "mail_app" || profile.Database.Postgres.SSLMode != "verify-full" ||
-		profile.Database.Postgres.CACertPEM != strings.TrimSpace(pg.Postgres.CACertPEM) ||
-		profile.Database.Postgres.ConnectTimeoutSeconds != 10 || profile.Database.Postgres.PoolSize != 8 {
+	if profile.Database.SQLitePath != testDataDir+"/mail.db" {
 		t.Fatalf("profile database mismatch: %+v", profile.Database)
-	}
-	if !strings.HasPrefix(profile.Database.Postgres.PasswordCipher, "v1:") {
-		t.Fatalf("db password ciphertext = %q, want v1 sealed token", profile.Database.Postgres.PasswordCipher)
-	}
-	profileCipher, err := crypto.NewCipher(masterKey)
-	if err != nil {
-		t.Fatalf("NewCipher: %v", err)
-	}
-	plain, err := profileCipher.Open(profile.Database.Postgres.PasswordCipher, "profile:db-password")
-	if err != nil {
-		t.Fatalf("Open db password: %v", err)
-	}
-	if string(plain) != testDBPassword {
-		t.Fatalf("decrypted db password = %q, want test password", plain)
-	}
-	if _, err := profileCipher.Open(profile.Database.Postgres.PasswordCipher, "profile:other"); err == nil {
-		t.Fatal("db password ciphertext opened with wrong AAD")
 	}
 	if profile.PasswordHash != pending.PasswordHash || !crypto.VerifyPassword(profile.PasswordHash, password) {
 		t.Fatal("profile password hash mismatch")
@@ -710,11 +628,8 @@ func TestActivateSetupSQLiteAndPresetInstallationID(t *testing.T) {
 	if got, _ := e.st.meta.Get(ctx, metaInstallationID); got != "inst_preset_abc" {
 		t.Fatalf("meta installation_id = %q, want preset", got)
 	}
-	if profile.Database.Engine != "sqlite" || profile.Database.SQLitePath != testDataDir+"/mail.db" {
+	if profile.Database.SQLitePath != testDataDir+"/mail.db" {
 		t.Fatalf("sqlite profile database = %+v", profile.Database)
-	}
-	if profile.Database.Postgres.PasswordCipher != "" {
-		t.Fatal("sqlite profile has unexpected postgres password ciphertext")
 	}
 	if !crypto.VerifyPassword(profile.PasswordHash, testPassword) || !crypto.VerifyPassword(profile.RecoveryHash, recoveryCred) {
 		t.Fatal("sqlite activation hashes do not verify")
@@ -771,7 +686,7 @@ func TestActivateSetupMasterKeyMismatchAndRetry(t *testing.T) {
 		if err := e.svc.SetSetupDataDir(ctx, sess.ID, testDataDir); err != nil {
 			t.Fatalf("dir: %v", err)
 		}
-		if err := e.svc.SetSetupDatabase(ctx, sess.ID, bootstrap.DBConfig{Engine: "sqlite", SQLitePath: testDataDir + "/mail.db"}, ""); err != nil {
+		if err := e.svc.SetSetupDatabase(ctx, sess.ID, bootstrap.DBConfig{SQLitePath: testDataDir + "/mail.db"}); err != nil {
 			t.Fatalf("db: %v", err)
 		}
 		enc, _ := crypto.EncodeMasterKey(known)

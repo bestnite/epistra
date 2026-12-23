@@ -425,14 +425,7 @@ func (s *Server) handleRecoveryUnlock(ctx context.Context, in *recoveryUnlockInp
 }
 
 type recoveryDatabaseView struct {
-	Engine           string `json:"engine,omitempty"`
-	Host             string `json:"host,omitempty"`
-	Port             int    `json:"port,omitempty"`
-	Database         string `json:"database,omitempty"`
-	User             string `json:"user,omitempty"`
-	SQLitePath       string `json:"sqlitePath,omitempty"`
-	SSLMode          string `json:"sslMode,omitempty"`
-	CACertConfigured bool   `json:"caCertConfigured,omitempty"`
+	SQLitePath string `json:"sqlitePath,omitempty"`
 }
 
 type recoveryStatusOutput struct {
@@ -453,14 +446,7 @@ func (s *Server) handleRecoveryStatus(ctx context.Context, in *struct {
 	info := s.RT.RecoveryInfo()
 	out := &recoveryStatusOutput{}
 	out.Body.Database = recoveryDatabaseView{
-		Engine:           info.Engine,
-		Host:             info.PostgresHost,
-		Port:             info.PostgresPort,
-		Database:         info.PostgresDatabase,
-		User:             info.PostgresUser,
-		SQLitePath:       info.SQLitePath,
-		SSLMode:          info.SSLMode,
-		CACertConfigured: info.CACertConfigured,
+		SQLitePath: info.SQLitePath,
 	}
 	out.Body.Healthy = info.Healthy
 	out.Body.Message = info.Message
@@ -478,8 +464,7 @@ func (s *Server) handleRecoveryTest(ctx context.Context, in *recoveryTestInput) 
 	if _, err := s.authRecovery(ctx, in.Session, in.CSRF, true); err != nil {
 		return nil, err
 	}
-	defaultEngine := s.RT.RecoveryInfo().Engine
-	result, err := s.RT.DatabaseTest(ctx, in.Body.toAppRequest(defaultEngine))
+	result, err := s.RT.DatabaseTest(ctx, in.Body.toAppRequest())
 	if err != nil {
 		return nil, mapDatabaseError(err)
 	}
@@ -511,8 +496,7 @@ func (s *Server) handleRecoveryApply(ctx context.Context, in *recoveryApplyInput
 	if _, err := s.authRecovery(ctx, in.Session, in.CSRF, true); err != nil {
 		return nil, err
 	}
-	defaultEngine := s.RT.RecoveryInfo().Engine
-	if err := s.RT.DatabaseApply(ctx, in.Body.toAppRequest(defaultEngine)); err != nil {
+	if err := s.RT.DatabaseApply(ctx, in.Body.toAppRequest()); err != nil {
 		return nil, formatApplyError(err)
 	}
 	out := &recoveryApplyOutput{}

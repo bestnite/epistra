@@ -26,7 +26,6 @@ type setupStatusOutput struct {
 		Listener      bootstrap.ListenerConfig `json:"listener"`
 		PublicBaseURL string                   `json:"publicBaseUrl"`
 		DataDir       string                   `json:"dataDir"`
-		DBEngines     []string                 `json:"dbEngines"`
 		Ready         bool                     `json:"ready"`
 		Version       string                   `json:"version"`
 		InitError     string                   `json:"initError,omitempty"`
@@ -63,7 +62,6 @@ func (s *Server) handleSetupStatus(ctx context.Context, _ *struct{}) (*setupStat
 			}
 		}
 	}
-	out.Body.DBEngines = []string{"sqlite", "postgres"}
 	out.Body.Version = s.versionString()
 	if s.RT != nil {
 		out.Body.Ready = s.RT.Ready()
@@ -151,12 +149,10 @@ type setupValidateInput struct {
 	Session string `cookie:"mail_session"`
 	CSRF    string `header:"X-CSRF-Token"`
 	Body    struct {
-		Listener         bootstrap.ListenerConfig `json:"listener"`
-		PublicBaseURL    string                   `json:"publicBaseUrl"`
-		DataDir          string                   `json:"dataDir"`
-		Database         databaseConfigInput      `json:"database"`
-		DatabasePassword string                   `json:"databasePassword,omitempty"`
-		ApprovePrivate   bool                     `json:"approvePrivate,omitempty"`
+		Listener      bootstrap.ListenerConfig `json:"listener"`
+		PublicBaseURL string                   `json:"publicBaseUrl"`
+		DataDir       string                   `json:"dataDir"`
+		Database      databaseConfigInput      `json:"database"`
 	}
 }
 
@@ -182,12 +178,10 @@ func (s *Server) handleSetupValidate(ctx context.Context, in *setupValidateInput
 		return nil, err
 	}
 	req := app.SetupValidateRequest{
-		Listener:         in.Body.Listener,
-		PublicBaseURL:    in.Body.PublicBaseURL,
-		DataDir:          in.Body.DataDir,
-		Database:         in.Body.Database.bootstrapConfig(),
-		DatabasePassword: in.Body.DatabasePassword,
-		ApprovePrivate:   in.Body.ApprovePrivate,
+		Listener:      in.Body.Listener,
+		PublicBaseURL: in.Body.PublicBaseURL,
+		DataDir:       in.Body.DataDir,
+		Database:      in.Body.Database.bootstrapConfig(),
 	}
 	validation, err := s.RT.SetupValidate(ctx, sess.ID, req)
 	if err != nil {

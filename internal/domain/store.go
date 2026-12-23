@@ -5,15 +5,14 @@ import (
 	"time"
 )
 
-// Store is the single persistence contract used by every service. Both the
-// pure-Go SQLite driver and pgx/stdlib PostgreSQL driver implement it with the
-// same behavioral tests.
+// Store is the single persistence contract used by every service. The
+// pure-Go SQLite implementation satisfies it and is exercised by the shared
+// behavioral tests.
 //
 // InTx runs fn inside one transaction and hands it a tx-scoped Store. If the
 // Store is already tx-scoped, fn runs inside the existing transaction. Provider
 // or network calls must never happen inside fn.
 type Store interface {
-	Engine() string
 	Ping(ctx context.Context) error
 	Migrate(ctx context.Context) error
 	Close() error

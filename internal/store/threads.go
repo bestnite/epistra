@@ -384,12 +384,6 @@ func (r *messageRepo) ListThreads(ctx context.Context, q domain.MessageQuery) ([
 	where = append(where, `NOT EXISTS (SELECT 1 FROM messages n WHERE `+strings.Join(existsLegacyWhere, ` AND `)+`)`)
 	args = append(args, existsBaseArgs...)
 	where, args = appendMessageCursor(where, args, q)
-	if searchFTSQuery == "" && q.Search != "" && r.s.postgresSearchReady() && postgresSearchQueryable(q.Search) &&
-		r.postgresSearchCandidate(ctx, q.Search, baseWhere, baseArgs,
-			messageSearchCandidateBudget(q, true)) {
-		where = append(where, `(`+messageSearchPostgresExpr("m")+` LIKE ?)`)
-		args = append(args, postgresLikeContains(q.Search))
-	}
 	query := `SELECT m.id, m.mailbox_id, ` + threadKeyExpr("m") + ` AS thread_key, m.received_ms`
 	queryArgs := args
 	if searchFTSQuery != "" {

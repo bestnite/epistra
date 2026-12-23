@@ -13,52 +13,12 @@ import (
 	"mail/internal/domain"
 )
 
-// postgresConfigInput is the wire form of a PostgreSQL connection request.
-// caCert is the public API/UI field name; caCertPem is accepted as an alias.
-type postgresConfigInput struct {
-	Host                  string `json:"host"`
-	Port                  int    `json:"port"`
-	Database              string `json:"database"`
-	User                  string `json:"user"`
-	SSLMode               string `json:"sslMode"`
-	CACert                string `json:"caCert,omitempty"`
-	CACertPEM             string `json:"caCertPem,omitempty"`
-	ConnectTimeoutSeconds int    `json:"connectTimeoutSeconds,omitempty"`
-	PoolSize              int    `json:"poolSize,omitempty"`
-}
-
 type databaseConfigInput struct {
-	Engine     string               `json:"engine"`
-	SQLitePath string               `json:"sqlitePath,omitempty"`
-	Postgres   *postgresConfigInput `json:"postgres,omitempty"`
-}
-
-func (in postgresConfigInput) bootstrap() bootstrap.PostgresConfig {
-	ca := in.CACert
-	if strings.TrimSpace(ca) == "" {
-		ca = in.CACertPEM
-	}
-	return bootstrap.PostgresConfig{
-		Host:                  in.Host,
-		Port:                  in.Port,
-		Database:              in.Database,
-		User:                  in.User,
-		SSLMode:               in.SSLMode,
-		CACertPEM:             ca,
-		ConnectTimeoutSeconds: in.ConnectTimeoutSeconds,
-		PoolSize:              in.PoolSize,
-	}
+	SQLitePath string `json:"sqlitePath,omitempty"`
 }
 
 func (in databaseConfigInput) bootstrapConfig() bootstrap.DBConfig {
-	cfg := bootstrap.DBConfig{
-		Engine:     strings.TrimSpace(in.Engine),
-		SQLitePath: in.SQLitePath,
-	}
-	if in.Postgres != nil {
-		cfg.Postgres = in.Postgres.bootstrap()
-	}
-	return cfg
+	return bootstrap.DBConfig{SQLitePath: in.SQLitePath}
 }
 
 // apiCheck is the public validation check shape. message is always present so
@@ -77,36 +37,13 @@ func apiCheckViews(checks []app.Check) []apiCheck {
 	return out
 }
 
-// mapDatabaseError normalizes database validation field names to the public
-// request field names (caCertPem -> caCert).
-func mapDatabaseFieldName(field string) string {
-	prefix := "postgres."
-	if !strings.HasPrefix(field, prefix) {
-		return field
-	}
-	switch name := strings.TrimPrefix(field, prefix); name {
-	case "caCertPem":
-		return "caCert"
-	case "connectTimeoutSeconds":
-		return "timeout"
-	case "poolSize":
-		return "pool"
-	default:
-		return name
-	}
-}
-
 func mapDatabaseError(err error) error {
 	if err == nil {
 		return nil
 	}
 	var ve *domain.ValidationError
 	if errors.As(err, &ve) {
-		fields := make([]domain.FieldError, len(ve.Fields))
-		for i, f := range ve.Fields {
-			fields[i] = domain.FieldError{Field: mapDatabaseFieldName(f.Field), Message: f.Message}
-		}
-		return ValidationError(fields)
+		return ValidationError(ve.Fields)
 	}
 	return MapError(err)
 }
@@ -117,18 +54,14 @@ func formatApplyError(err error) error {
 	}
 	var ve *domain.ValidationError
 	if errors.As(err, &ve) {
-		fields := make([]domain.FieldError, len(ve.Fields))
-		for i, f := range ve.Fields {
-			fields[i] = domain.FieldError{Field: mapDatabaseFieldName(f.Field), Message: f.Message}
-		}
-		return ValidationError(fields)
+		return ValidationError(ve.Fields)
 	}
 	var env *ErrorEnvelope
 	if errors.As(err, &env) {
 		return env
 	}
 	// Preserve safe, categorized domain messages from runtime database setup
-	// (for example private_endpoint_requires_approval or installation_mismatch).
+	// (for example installation_mismatch or schema_incompatible).
 	if errors.Is(err, domain.ErrConflict) || errors.Is(err, domain.ErrForbidden) ||
 		errors.Is(err, domain.ErrUnavailable) || errors.Is(err, domain.ErrInvalid) {
 		detail := safeDomainDetail(err)
@@ -163,8 +96,7 @@ func safeDomainDetail(err error) string {
 	for _, known := range []string{
 		"database_missing", "database_unavailable", "database_not_writable", "database_unwritable",
 		"installation_mismatch", "schema_incompatible", "already_initialized", "database_not_empty",
-		"connection_failed", "insufficient_privileges", "private_endpoint_requires_approval",
-		"password_required", "database_password_unavailable", "master_key_unavailable",
+		"master_key_unavailable",
 		"profile_save_failed", "not_initialized", "setup is disabled", "setup is not complete",
 	} {
 		if strings.Contains(msg, known) {
@@ -177,46 +109,21 @@ func safeDomainDetail(err error) string {
 // databaseRequestInput is the flattened body for /api/database/test and
 // /api/database/apply.
 type databaseRequestInput struct {
-	Engine         string               `json:"engine"`
-	SQLitePath     string               `json:"sqlitePath,omitempty"`
-	Postgres       *postgresConfigInput `json:"postgres,omitempty"`
-	Password       string               `json:"password,omitempty"`
-	ApprovePrivate bool                 `json:"approvePrivate,omitempty"`
+	SQLitePath string `json:"sqlitePath,omitempty"`
 }
 
-func (in databaseRequestInput) toAppRequest(defaultEngine string) app.DatabaseRequest {
-	cfg := databaseConfigInput{Engine: in.Engine, SQLitePath: in.SQLitePath, Postgres: in.Postgres}.bootstrapConfig()
-	if cfg.Engine == "" {
-		cfg.Engine = strings.TrimSpace(defaultEngine)
-	}
-	return app.DatabaseRequest{
-		Engine:         cfg.Engine,
-		SQLitePath:     cfg.SQLitePath,
-		Postgres:       cfg.Postgres,
-		Password:       in.Password,
-		ApprovePrivate: in.ApprovePrivate,
-	}
+func (in databaseRequestInput) toAppRequest() app.DatabaseRequest {
+	return app.DatabaseRequest{SQLitePath: in.SQLitePath}
 }
 
 // recoveryDatabaseInput is the nested body used by recovery test/apply.
 type recoveryDatabaseInput struct {
-	Database         databaseConfigInput `json:"database"`
-	DatabasePassword string              `json:"databasePassword,omitempty"`
-	ApprovePrivate   bool                `json:"approvePrivate,omitempty"`
+	Database databaseConfigInput `json:"database"`
 }
 
-func (in recoveryDatabaseInput) toAppRequest(defaultEngine string) app.DatabaseRequest {
+func (in recoveryDatabaseInput) toAppRequest() app.DatabaseRequest {
 	cfg := in.Database.bootstrapConfig()
-	if cfg.Engine == "" {
-		cfg.Engine = strings.TrimSpace(defaultEngine)
-	}
-	return app.DatabaseRequest{
-		Engine:         cfg.Engine,
-		SQLitePath:     cfg.SQLitePath,
-		Postgres:       cfg.Postgres,
-		Password:       in.DatabasePassword,
-		ApprovePrivate: in.ApprovePrivate,
-	}
+	return app.DatabaseRequest{SQLitePath: cfg.SQLitePath}
 }
 
 type databaseTestOutput struct {
@@ -255,11 +162,11 @@ type databaseTestInput struct {
 }
 
 func (s *Server) handleDatabaseTest(ctx context.Context, in *databaseTestInput) (*databaseTestOutput, error) {
-	_, core, err := s.authWeb(ctx, in.Session, in.CSRF, true)
+	_, _, err := s.authWeb(ctx, in.Session, in.CSRF, true)
 	if err != nil {
 		return nil, err
 	}
-	req := in.Body.toAppRequest(core.Store.Engine())
+	req := in.Body.toAppRequest()
 	result, err := s.RT.DatabaseTest(ctx, req)
 	if err != nil {
 		return nil, mapDatabaseError(err)
@@ -294,7 +201,7 @@ func (s *Server) handleDatabaseApply(ctx context.Context, in *databaseApplyInput
 	if err := s.requireFresh(ctx, core, sess); err != nil {
 		return nil, err
 	}
-	req := in.Body.toAppRequest(core.Store.Engine())
+	req := in.Body.toAppRequest()
 	if err := s.RT.DatabaseApply(ctx, req); err != nil {
 		return nil, formatApplyError(err)
 	}

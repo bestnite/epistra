@@ -591,7 +591,7 @@ async function handleApi(req, res, url) {
   if (p === '/api/setup/status') {
     return send(res, 200, {
       needsSetup: !setupComplete, setupUnlocked, setupDisabled: setupComplete, hasMasterKey: setupComplete,
-      listener: instanceListener, publicBaseUrl: instancePublicUrl, dataDir: instanceDataDir, dbEngines: ['sqlite', 'postgres']
+      listener: instanceListener, publicBaseUrl: instancePublicUrl, dataDir: instanceDataDir
     });
   }
   if (p === '/api/setup/unlock') {
@@ -677,7 +677,7 @@ async function handleApi(req, res, url) {
     return send(res, 200, { csrfToken: 'mock-recovery-csrf' });
   }
   if (p === '/api/recovery/status') {
-    return send(res, 200, { database: { engine: 'sqlite', sqlitePath: '/var/lib/mail/mail.db' }, healthy: true, message: 'Database is healthy', installationId: 'inst_mock_01' });
+    return send(res, 200, { database: { sqlitePath: '/var/lib/mail/mail.db' }, healthy: true, message: 'Database is healthy', installationId: 'inst_mock_01' });
   }
   if (p === '/api/recovery/test') return send(res, 200, { ok: true, checks: [{ name: 'connectivity', ok: true, message: 'Database reachable' }] });
   if (p === '/api/recovery/apply') return send(res, 200, { ok: true });
@@ -1651,7 +1651,7 @@ async function handleApi(req, res, url) {
       ...summary,
       version: '0.1.0-mock', startedAt: iso(-86400000),
       setupComplete: true,
-      database: { engine: 'sqlite', healthy: true, message: 'SQLite WAL mode, 2.1 MB' },
+      database: { healthy: true, message: 'SQLite WAL mode, 2.1 MB' },
       syncStates: [],
       cache: {
         messages: state.messages.length, messageBytes: state.messages.length * 18240, drafts: state.drafts.size,
@@ -1681,7 +1681,7 @@ async function handleApi(req, res, url) {
     return send(res, 200, {
       listener: instanceListener, pendingListener, listenerDeadline: listenerDeadline || undefined,
       publicBaseUrl: instancePublicUrl, dataDir: instanceDataDir,
-      database: { engine: 'sqlite', sqlitePath: '/var/lib/mail/mail.db' },
+      database: { sqlitePath: '/var/lib/mail/mail.db' },
       allowlist: clone(instanceAllowlist),
       callbacks: { gmail: `${instancePublicUrl}/api/oauth/callback/gmail`, graph: `${instancePublicUrl}/api/oauth/callback/outlook` },
       oauth: { gmail: { clientId: providerState.gmail.clientId, hasSecret: providerState.gmail.hasSecret, callbackUrl: `${instancePublicUrl}/api/oauth/callback/gmail` }, graph: { clientId: providerState.graph.clientId, hasSecret: providerState.graph.hasSecret, callbackUrl: `${instancePublicUrl}/api/oauth/callback/outlook` } }
@@ -1697,7 +1697,7 @@ async function handleApi(req, res, url) {
     if (Array.isArray(jsonBody.privateAllowlist)) instanceAllowlist = jsonBody.privateAllowlist.map((e) => ({ service: e.service, host: e.host, port: Number(e.port) }));
     return send(res, 200, {
       listener: instanceListener, pendingListener, listenerDeadline: listenerDeadline || undefined, publicBaseUrl: instancePublicUrl, dataDir: instanceDataDir,
-      database: { engine: 'sqlite', sqlitePath: '/var/lib/mail/mail.db' }, allowlist: clone(instanceAllowlist),
+      database: { sqlitePath: '/var/lib/mail/mail.db' }, allowlist: clone(instanceAllowlist),
       callbacks: { gmail: `${instancePublicUrl}/api/oauth/callback/gmail`, graph: `${instancePublicUrl}/api/oauth/callback/outlook` },
       oauth: { gmail: { clientId: providerState.gmail.clientId, hasSecret: providerState.gmail.hasSecret, callbackUrl: `${instancePublicUrl}/api/oauth/callback/gmail` }, graph: { clientId: providerState.graph.clientId, hasSecret: providerState.graph.hasSecret, callbackUrl: `${instancePublicUrl}/api/oauth/callback/outlook` } }
     });
@@ -1724,18 +1724,16 @@ async function handleApi(req, res, url) {
 
   if (p === '/api/database/test' && method === 'POST') {
     return send(res, 200, { ok: true, checks: [
-      { name: 'connectivity', ok: true, message: 'Database reachable' },
-      { name: 'permissions', ok: true, message: 'SELECT/INSERT/UPDATE/DELETE allowed' },
-      { name: 'schema', ok: true, message: 'Schema version compatible' },
-      { name: 'tls', ok: true, message: 'Certificate and hostname verified' }
+      { name: 'database_file', ok: true, message: 'SQLite file is readable' },
+      { name: 'database_identity', ok: true, message: 'Installation identity matched' },
+      { name: 'database_schema', ok: true, message: 'Schema version compatible' }
     ] });
   }
   if (p === '/api/database/apply' && method === 'POST') {
     return send(res, 200, { ok: true, checks: [
-      { name: 'connectivity', ok: true, message: 'Database reachable' },
-      { name: 'permissions', ok: true, message: 'Permissions verified' },
-      { name: 'schema', ok: true, message: 'Installation identity matched' },
-      { name: 'tls', ok: true, message: 'TLS verified' }
+      { name: 'database_file', ok: true, message: 'SQLite file is readable' },
+      { name: 'database_identity', ok: true, message: 'Installation identity matched' },
+      { name: 'database_schema', ok: true, message: 'Schema version compatible' }
     ] });
   }
   if (p === '/api/security/master-key/rotate' && method === 'POST') {

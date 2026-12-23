@@ -281,9 +281,6 @@ func TestIntegrationSetupAuthSettingsInstanceStatus(t *testing.T) {
 		intBool(t, "setup status", doc, "setupDisabled") || intBool(t, "setup status", doc, "hasMasterKey") {
 		t.Fatalf("initial setup status = %#v", doc)
 	}
-	if engines := intSlice(t, "setup status", doc, "dbEngines"); len(engines) != 2 {
-		t.Fatalf("dbEngines = %#v", engines)
-	}
 	listener := intMap(t, "setup status", doc, "listener")
 	if intString(t, "setup status", listener, "host") != "127.0.0.1" || intNumber(t, "setup status", listener, "port") != 8080 {
 		t.Fatalf("default listener = %#v", listener)
@@ -348,14 +345,14 @@ func TestIntegrationSetupAuthSettingsInstanceStatus(t *testing.T) {
 		"listener":      map[string]any{"host": "127.0.0.1", "port": listenPort},
 		"publicBaseUrl": publicBase,
 		"dataDir":       dataDir,
-		"database":      map[string]any{"engine": "sqlite", "sqlitePath": sqlitePath},
+		"database":      map[string]any{"sqlitePath": sqlitePath},
 	}
 	// Invalid dataDir returns a normalized field error.
 	badValidate := map[string]any{
 		"listener":      map[string]any{"host": "127.0.0.1", "port": listenPort},
 		"publicBaseUrl": publicBase,
 		"dataDir":       "relative/data",
-		"database":      map[string]any{"engine": "sqlite", "sqlitePath": sqlitePath},
+		"database":      map[string]any{"sqlitePath": sqlitePath},
 	}
 	status, _, body = c.mutate(http.MethodPost, "/api/setup/validate", badValidate)
 	intExpect(t, "setup validate bad dataDir", status, http.StatusUnprocessableEntity, body)
@@ -415,7 +412,7 @@ func TestIntegrationSetupAuthSettingsInstanceStatus(t *testing.T) {
 		t.Fatalf("unexpected database conflict: %s", body)
 	}
 	sqlitePath = filepath.Join(dataDir, "retry.db")
-	validateBody["database"] = map[string]any{"engine": "sqlite", "sqlitePath": sqlitePath}
+	validateBody["database"] = map[string]any{"sqlitePath": sqlitePath}
 	status, _, body = c.mutate(http.MethodPost, "/api/setup/validate", validateBody)
 	intExpect(t, "setup retry", status, http.StatusOK, body)
 	status, _, body = c.mutate(http.MethodPost, "/api/setup/activate", nil)
@@ -819,11 +816,8 @@ func TestIntegrationSetupAuthSettingsInstanceStatus(t *testing.T) {
 		t.Fatalf("instance public/dataDir = %#v", doc)
 	}
 	dbView := intMap(t, "instance get", doc, "database")
-	if dbView["engine"] != "sqlite" || dbView["sqlitePath"] != sqlitePath {
+	if len(dbView) != 1 || dbView["sqlitePath"] != sqlitePath {
 		t.Fatalf("instance database = %#v", dbView)
-	}
-	if _, ok := dbView["postgres"]; ok {
-		t.Fatalf("sqlite instance exposed postgres config: %#v", dbView)
 	}
 	if len(intSlice(t, "instance get", doc, "allowlist")) != 0 {
 		t.Fatalf("initial allowlist not empty")
@@ -837,8 +831,8 @@ func TestIntegrationSetupAuthSettingsInstanceStatus(t *testing.T) {
 	if gmail["configured"] != false || gmail["hasSecret"] != false {
 		t.Fatalf("instance oauth gmail = %#v", gmail)
 	}
-	if strings.Contains(string(body), "passwordCipher") || strings.Contains(string(body), "caCertPem") {
-		t.Fatalf("instance response leaked secret/cert fields")
+	if strings.Contains(string(body), "passwordCipher") {
+		t.Fatalf("instance response leaked secret fields")
 	}
 
 	status, _, body = c.mutate(http.MethodPost, "/api/instance/public-url/preview", map[string]any{"publicBaseUrl": "https://mail.example.com/"})
@@ -972,23 +966,15 @@ func TestIntegrationSetupAuthSettingsInstanceStatus(t *testing.T) {
 
 	// --- Database test/apply ------------------------------------------------
 	status, _, body = c.mutate(http.MethodPost, "/api/database/test", map[string]any{
-		"engine": "sqlite", "sqlitePath": sqlitePath,
+		"sqlitePath": sqlitePath,
 	})
 	intExpect(t, "database test", status, http.StatusOK, body)
 	doc = intJSON(t, "database test", body)
 	if !intBool(t, "database test", doc, "ok") || len(intSlice(t, "database test", doc, "checks")) == 0 {
 		t.Fatalf("database test body = %#v", doc)
 	}
-	status, _, body = c.mutate(http.MethodPost, "/api/database/test", map[string]any{
-		"engine": "postgres", "postgres": map[string]any{"host": "127.0.0.1", "port": 5432, "database": "mail", "user": "mail", "sslMode": "verify-full"},
-	})
-	intExpect(t, "database test wrong engine", status, http.StatusUnprocessableEntity, body)
-	_, _, errs = intErrorTitles(t, "database test wrong engine", body)
-	if !intHasFieldError(errs, "engine") {
-		t.Fatalf("wrong engine errors = %#v", errs)
-	}
 	status, _, body = c.mutate(http.MethodPost, "/api/database/apply", map[string]any{
-		"engine": "sqlite", "sqlitePath": sqlitePath,
+		"sqlitePath": sqlitePath,
 	})
 	intExpect(t, "database apply", status, http.StatusOK, body)
 	if !rt.Ready() {
@@ -1043,7 +1029,7 @@ func TestIntegrationSetupAuthSettingsInstanceStatus(t *testing.T) {
 		t.Fatalf("status root = %#v", doc)
 	}
 	statusDB := intMap(t, "status", doc, "database")
-	if statusDB["engine"] != "sqlite" || !intBool(t, "status/db", statusDB, "healthy") {
+	if !intBool(t, "status/db", statusDB, "healthy") {
 		t.Fatalf("status database = %#v", statusDB)
 	}
 	mailboxes := intSlice(t, "status", doc, "mailboxes")
@@ -1179,15 +1165,14 @@ func TestIntegrationSetupAuthSettingsInstanceStatus(t *testing.T) {
 	intExpect(t, "recovery status", status, http.StatusOK, body)
 	doc = intJSON(t, "recovery status", body)
 	recDB := intMap(t, "recovery status", doc, "database")
-	if recDB["engine"] != "sqlite" || recDB["sqlitePath"] != sqlitePath || intString(t, "recovery status", doc, "installationId") == "" {
+	if len(recDB) != 1 || recDB["sqlitePath"] != sqlitePath || intString(t, "recovery status", doc, "installationId") == "" {
 		t.Fatalf("recovery status = %#v", doc)
 	}
 	if strings.Contains(string(body), "password") || strings.Contains(string(body), "cipher") {
 		t.Fatalf("recovery status leaked secret field names")
 	}
 	recReq := map[string]any{
-		"database":         map[string]any{"engine": "sqlite", "sqlitePath": sqlitePath},
-		"databasePassword": "",
+		"database": map[string]any{"sqlitePath": sqlitePath},
 	}
 	status, _, body = rec.mutateNoCSRF(http.MethodPost, "/api/recovery/test", recReq)
 	intExpect(t, "recovery test no csrf", status, http.StatusForbidden, body)

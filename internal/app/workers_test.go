@@ -127,8 +127,8 @@ func TestCorrectedSetupChecksUseExpectedFieldNames(t *testing.T) {
 	if res.Checks[0].Message != "database_missing" {
 		t.Fatal("unexpected Check shape")
 	}
-	info := RecoveryInfo{Engine: "sqlite", Healthy: true, InstallationID: "inst_x", SQLitePath: "/tmp/x"}
-	if info.Engine != "sqlite" || !info.Healthy {
+	info := RecoveryInfo{Healthy: true, InstallationID: "inst_x", SQLitePath: "/tmp/x"}
+	if !info.Healthy {
 		t.Fatal("unexpected RecoveryInfo shape")
 	}
 }

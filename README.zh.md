@@ -2,7 +2,7 @@
 
 [English](README.md) | 简体中文
 
-Epistra 是面向个人的自托管网页邮箱客户端，用一个本地账号管理多个邮箱。支持 Gmail、Outlook / Microsoft 365 和通用 IMAP/SMTP，后端是单个 Go 可执行文件并内嵌 Svelte 单页应用，数据保存在本地 SQLite（默认）或 PostgreSQL。
+Epistra 是面向个人的自托管网页邮箱客户端，用一个本地账号管理多个邮箱。支持 Gmail、Outlook / Microsoft 365 和通用 IMAP/SMTP，后端是单个 Go 可执行文件并内嵌 Svelte 单页应用，数据保存在本地 SQLite。
 
 ## 截图
 
@@ -60,7 +60,7 @@ CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o epistra ./cmd/mail
 
 ### 初始化说明
 
-- 初始化向导会配置本地账号、监听地址、公开基础 URL、数据目录、数据库引擎、主密钥与恢复凭据。默认使用 SQLite；PostgreSQL 需要 TLS（`verify-ca` 或 `verify-full`）及现有数据库。数据库引擎在初始化后不可更改。
+- 初始化向导会配置本地账号、监听地址、公开基础 URL、数据目录、SQLite 文件路径、主密钥与恢复凭据。
 - 公开基础 URL 必须使用 HTTPS（本地测试可用 `http://localhost`），用于 OAuth 回调与 Graph 变更通知。
 - **Gmail / Outlook OAuth**：在设置的「邮箱」中填写在服务商处创建的 OAuth 客户端 ID 和密钥，回调地址使用页面显示的 `/api/oauth/callback/gmail` 或 `/api/oauth/callback/outlook`。服务商侧的申请步骤与 Gmail 测试用户设置见 [OAuth 应用申请](OAUTH.zh.md)。Gmail 推送依赖 IMAP IDLE，需要先在 Google 账号中启用 IMAP；Graph 通知需要可用的 HTTPS 公开地址，否则会回退到轮询。
 - **IMAP/SMTP**：分别配置收发服务器并测试连接；支持时选择已发送副本的保存策略。
@@ -70,7 +70,6 @@ CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o epistra ./cmd/mail
 
 ```bash
 ./scripts/check.sh        # gofmt、Go 构建/vet/测试、前端检查/构建、OpenAPI 漂移
-./scripts/test-pg.sh      # 用临时 podman 容器运行 PostgreSQL 存储测试
 ```
 
 前端开发时，让 Go 服务监听 Vite 代理使用的端口（`8787`），再启动 Vite：

@@ -183,10 +183,10 @@ export const api = {
   recovery: {
     unlock: (credential: string) => POST<{ csrfToken: string }>('/api/recovery/unlock', { credential }),
     status: () => GET<RecoveryStatus>('/api/recovery/status'),
-    test: (database: DatabaseConfigInput, databasePassword?: string, approvePrivate?: boolean) =>
-      POST<SetupValidateResult>('/api/recovery/test', { database, databasePassword, approvePrivate }),
-    apply: (database: DatabaseConfigInput, databasePassword?: string, approvePrivate?: boolean) =>
-      POST<{ ok: boolean }>('/api/recovery/apply', { database, databasePassword, approvePrivate }),
+    test: (database: DatabaseConfigInput) =>
+      POST<SetupValidateResult>('/api/recovery/test', { database }),
+    apply: (database: DatabaseConfigInput) =>
+      POST<{ ok: boolean }>('/api/recovery/apply', { database }),
     masterKey: (masterKey: string) =>
       POST<{ ok: boolean; ready?: boolean }>('/api/recovery/master-key', { masterKey })
   },
@@ -454,9 +454,9 @@ export const api = {
     putDataDir: (dataDir: string) => PUT<{ ok: boolean; dataDir: string; filesCopied: number }>('/api/instance/data-dir', { dataDir })
   },
   database: {
-    test: (input: DatabaseConfigInput & { password?: string; approvePrivate?: boolean }) =>
+    test: (input: DatabaseConfigInput) =>
       POST<{ ok: boolean; checks: ValidationCheck[] }>('/api/database/test', input),
-    apply: (input: DatabaseConfigInput & { password?: string; approvePrivate?: boolean }) =>
+    apply: (input: DatabaseConfigInput) =>
       POST<{ ok: boolean; checks?: ValidationCheck[] }>('/api/database/apply', input)
   },
   security: {

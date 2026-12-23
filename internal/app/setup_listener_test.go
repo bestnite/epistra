@@ -82,7 +82,7 @@ func TestSetupValidateAcceptsOwnBootstrapListener(t *testing.T) {
 		Listener:      bootstrap.ListenerConfig{Host: "127.0.0.1", Port: cur.Port},
 		PublicBaseURL: "http://localhost:" + strconv.Itoa(cur.Port),
 		DataDir:       dataDir,
-		Database:      bootstrap.DBConfig{Engine: "sqlite", SQLitePath: filepath.Join(dataDir, "mail.db")},
+		Database:      bootstrap.DBConfig{SQLitePath: filepath.Join(dataDir, "mail.db")},
 	}
 	val, err := rt.SetupValidate(ctx, sess.ID, req)
 	if err != nil {
@@ -157,7 +157,7 @@ func TestSetupActivateAdoptsSavedListenerBeforeGraceEnds(t *testing.T) {
 		Listener:      bootstrap.ListenerConfig{Host: "127.0.0.1", Port: newPort},
 		PublicBaseURL: "http://localhost:" + strconv.Itoa(newPort),
 		DataDir:       dataDir,
-		Database:      bootstrap.DBConfig{Engine: "sqlite", SQLitePath: filepath.Join(dataDir, "mail.db")},
+		Database:      bootstrap.DBConfig{SQLitePath: filepath.Join(dataDir, "mail.db")},
 	})
 	if err != nil || !val.OK {
 		t.Fatalf("SetupValidate: val=%+v err=%v", val, err)

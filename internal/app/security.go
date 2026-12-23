@@ -171,18 +171,6 @@ func (r *Runtime) RotateMasterKey(ctx context.Context, mode, importedKey string)
 		aiConfigUpdate = &cp
 	}
 
-	oldPG := oldProfile.Database.Postgres.PasswordCipher
-	newPG := ""
-	if oldPG != "" {
-		plain, err := oldCipher.Open(oldPG, "profile:db-password")
-		if err != nil {
-			return "", fmt.Errorf("app: master key rotation failed: profile_secret_decryption_failed")
-		}
-		newPG, err = newCipher.Seal(plain, "profile:db-password")
-		if err != nil {
-			return "", fmt.Errorf("app: master key rotation failed: profile_secret_encryption_failed")
-		}
-	}
 	newOAuth := make(map[string]bootstrap.OAuthClientConfig, len(oldProfile.OAuth))
 	for provider, cfg := range oldProfile.OAuth {
 		out := cfg
@@ -213,7 +201,6 @@ func (r *Runtime) RotateMasterKey(ctx context.Context, mode, importedKey string)
 	var (
 		profileSaved  bool
 		keySaved      bool
-		savedOldPG    string
 		savedOldOAuth map[string]string
 	)
 	txErr := st.InTx(ctx, func(tx domain.Store) error {
@@ -239,15 +226,13 @@ func (r *Runtime) RotateMasterKey(ctx context.Context, mode, importedKey string)
 			}
 		}
 		if _, err := r.bs.Update(func(p *bootstrap.Profile) error {
-			if p.Database.Postgres.PasswordCipher != oldPG || !reflect.DeepEqual(p.OAuth, oldProfile.OAuth) {
+			if !reflect.DeepEqual(p.OAuth, oldProfile.OAuth) {
 				return fmt.Errorf("%w: profile changed during rotation", domain.ErrConflict)
 			}
-			savedOldPG = p.Database.Postgres.PasswordCipher
 			savedOldOAuth = make(map[string]string, len(p.OAuth))
 			for prov, cfg := range p.OAuth {
 				savedOldOAuth[prov] = cfg.ClientSecretCipher
 			}
-			p.Database.Postgres.PasswordCipher = newPG
 			if p.OAuth == nil {
 				p.OAuth = make(map[string]bootstrap.OAuthClientConfig)
 			}
@@ -268,7 +253,7 @@ func (r *Runtime) RotateMasterKey(ctx context.Context, mode, importedKey string)
 		return nil
 	})
 	if txErr != nil {
-		restoreErr := r.restoreRotation(oldKey, profileSaved, keySaved, savedOldPG, savedOldOAuth)
+		restoreErr := r.restoreRotation(oldKey, profileSaved, keySaved, savedOldOAuth)
 		if restoreErr != nil {
 			return "", fmt.Errorf("%w: %v (rotation error: %v)", ErrRollbackFailed, restoreErr, txErr)
 		}
@@ -284,11 +269,10 @@ func masterKeyFingerprint(key []byte) string {
 	return hex.EncodeToString(sum[:8])
 }
 
-func (r *Runtime) restoreRotation(oldKey []byte, profileSaved, keySaved bool, oldPG string, oldOAuth map[string]string) error {
+func (r *Runtime) restoreRotation(oldKey []byte, profileSaved, keySaved bool, oldOAuth map[string]string) error {
 	var errs []error
 	if profileSaved {
 		if _, err := r.bs.Update(func(p *bootstrap.Profile) error {
-			p.Database.Postgres.PasswordCipher = oldPG
 			for prov, ct := range oldOAuth {
 				if p.OAuth == nil {
 					p.OAuth = make(map[string]bootstrap.OAuthClientConfig)

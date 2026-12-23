@@ -90,7 +90,7 @@ func newNotifyTestFixture(t *testing.T) *notifyTestFixture {
 		Listener:       bootstrap.ListenerConfig{Host: "127.0.0.1", Port: 18080},
 		PublicBaseURL:  "https://mail.example.test",
 		DataDir:        dataDir,
-		Database:       bootstrap.DBConfig{Engine: store.EngineSQLite, SQLitePath: dbPath},
+		Database:       bootstrap.DBConfig{SQLitePath: dbPath},
 		PasswordHash:   passwordHash,
 		RecoveryHash:   "test-recovery-hash",
 	}

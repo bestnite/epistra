@@ -2,14 +2,7 @@ package auth
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
-	"crypto/x509"
-	"crypto/x509/pkix"
-	"encoding/pem"
 	"errors"
-	"math/big"
 	"sort"
 	"strings"
 	"sync"
@@ -299,7 +292,6 @@ const (
 	testPassword      = "correct horse battery staple"
 	testNewPassword   = "a different correct horse battery"
 	testRecoveryCred  = "recovery-credential-for-tests"
-	testDBPassword    = "db-password-for-tests"
 	testPublicBaseURL = "https://mail.example.test"
 	testDataDir       = "/var/lib/mail-data"
 )
@@ -326,45 +318,6 @@ func cachedHash(t *testing.T, password string) string {
 	return h
 }
 
-func testCAPEM(t *testing.T) string {
-	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatalf("generate CA key: %v", err)
-	}
-	tmpl := &x509.Certificate{
-		SerialNumber:          big.NewInt(1),
-		Subject:               pkix.Name{CommonName: "mail test CA"},
-		NotBefore:             time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
-		NotAfter:              time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC),
-		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
-		BasicConstraintsValid: true,
-		IsCA:                  true,
-	}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
-	if err != nil {
-		t.Fatalf("create CA cert: %v", err)
-	}
-	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
-}
-
-func validPostgresConfig(t *testing.T) bootstrap.DBConfig {
-	t.Helper()
-	return bootstrap.DBConfig{
-		Engine: "postgres",
-		Postgres: bootstrap.PostgresConfig{
-			Host:                  "db.internal.example",
-			Port:                  5432,
-			Database:              "mail",
-			User:                  "mail_app",
-			SSLMode:               "verify-full",
-			CACertPEM:             testCAPEM(t),
-			ConnectTimeoutSeconds: 10,
-			PoolSize:              8,
-		},
-	}
-}
-
 func (e *testEnv) initProfile(password string) *bootstrap.Profile {
 	e.t.Helper()
 	key, err := crypto.GenerateMasterKey()
@@ -381,7 +334,6 @@ func (e *testEnv) initProfile(password string) *bootstrap.Profile {
 		PublicBaseURL:  testPublicBaseURL,
 		DataDir:        testDataDir,
 		Database: bootstrap.DBConfig{
-			Engine:     "sqlite",
 			SQLitePath: testDataDir + "/mail.db",
 		},
 		PasswordHash: cachedHash(e.t, password),
@@ -431,7 +383,7 @@ func (e *testEnv) fillPendingValid(sessionID string) ([]byte, string) {
 	if err := e.svc.SetSetupDataDir(ctx, sessionID, testDataDir); err != nil {
 		e.t.Fatalf("SetSetupDataDir: %v", err)
 	}
-	if err := e.svc.SetSetupDatabase(ctx, sessionID, bootstrap.DBConfig{Engine: "sqlite", SQLitePath: testDataDir + "/mail.db"}, ""); err != nil {
+	if err := e.svc.SetSetupDatabase(ctx, sessionID, bootstrap.DBConfig{SQLitePath: testDataDir + "/mail.db"}); err != nil {
 		e.t.Fatalf("SetSetupDatabase: %v", err)
 	}
 	cred, err := e.svc.SetSetupMasterKey(ctx, sessionID, "generate", "")

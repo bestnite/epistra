@@ -4,9 +4,6 @@
   import { app } from '$lib/state.svelte';
   import Button from '$lib/components/ui/Button.svelte';
   import Input from '$lib/components/ui/Input.svelte';
-  import Textarea from '$lib/components/ui/Textarea.svelte';
-  import Select from '$lib/components/ui/Select.svelte';
-  import Checkbox from '$lib/components/ui/Checkbox.svelte';
   import Badge from '$lib/components/ui/Badge.svelte';
   import Link from '$lib/components/ui/Link.svelte';
   import Banner from '$lib/components/ui/Banner.svelte';
@@ -23,16 +20,6 @@
   let status = $state<RecoveryStatus | null>(null);
 
   let sqlitePath = $state('');
-  let pgHost = $state('');
-  let pgPort = $state(5432);
-  let pgDatabase = $state('');
-  let pgUser = $state('');
-  let pgPassword = $state('');
-  let pgSslMode = $state('verify-full');
-  let pgCaCert = $state('');
-  let pgTimeout = $state(10);
-  let pgPoolSize = $state(8);
-  let approvePrivate = $state(false);
 
   let testBusy = $state(false);
   let testError = $state('');
@@ -44,9 +31,6 @@
   let masterKeyBusy = $state(false);
   let masterKeyError = $state('');
   let masterKeyDone = $state(false);
-
-  const engine = $derived(status?.database.engine || 'sqlite');
-  const isPostgres = $derived(engine === 'postgres' || engine === 'postgresql');
 
   async function unlock() {
     if (unlockBusy) return;
@@ -76,9 +60,6 @@
       const s = await api.recovery.status();
       status = s;
       sqlitePath = s.database.sqlitePath || '';
-      pgHost = s.database.host || '';
-      pgPort = s.database.port || 5432;
-      pgDatabase = s.database.database || '';
     } catch (err) {
       loadError = localizeError(err);
     } finally {
@@ -87,21 +68,7 @@
   }
 
   function databasePayload() {
-    return isPostgres
-      ? {
-          engine: 'postgres',
-          postgres: {
-            host: pgHost.trim(),
-            port: pgPort,
-            database: pgDatabase.trim(),
-            user: pgUser.trim(),
-            sslMode: pgSslMode,
-            caCert: pgCaCert.trim() || undefined,
-            connectTimeoutSeconds: pgTimeout,
-            poolSize: pgPoolSize
-          }
-        }
-      : { engine: status?.database.engine || 'sqlite', sqlitePath: sqlitePath.trim() };
+    return { sqlitePath: sqlitePath.trim() };
   }
 
   async function importMasterKey() {
@@ -132,7 +99,7 @@
     testResult = null;
     testBusy = true;
     try {
-      testResult = await api.recovery.test(databasePayload(), isPostgres ? pgPassword : undefined, isPostgres ? approvePrivate : undefined);
+      testResult = await api.recovery.test(databasePayload());
       if (!testResult.ok) testError = t('recovery.testFailed');
     } catch (err) {
       testError = err instanceof ApiError ? localizeApiErrorWithCode(err) : localizeError(err);
@@ -146,7 +113,7 @@
     applyError = '';
     applyBusy = true;
     try {
-      await api.recovery.apply(databasePayload(), isPostgres ? pgPassword : undefined, isPostgres ? approvePrivate : undefined);
+      await api.recovery.apply(databasePayload());
       applied = true;
       app.toast({ title: t('recovery.applied'), variant: 'success' });
       try {
@@ -206,11 +173,8 @@
           </Banner>
         {/if}
         <dl class="grid gap-x-4 gap-y-2 text-xs sm:grid-cols-[9rem_1fr]">
-          <dt class="text-muted-foreground">{t('recovery.engine')}</dt><dd class="font-mono">{status.database.engine}</dd>
           <dt class="text-muted-foreground">{t('common.status')}</dt>
           <dd><Badge variant={status.healthy ? 'success' : 'destructive'}>{status.healthy ? t('recovery.healthy') : t('recovery.unhealthy')}</Badge></dd>
-          {#if status.database.host}<dt class="text-muted-foreground">{t('setup.pgHost')}</dt><dd class="font-mono">{status.database.host}:{status.database.port}</dd>{/if}
-          {#if status.database.database}<dt class="text-muted-foreground">{t('setup.pgDatabase')}</dt><dd class="font-mono">{status.database.database}</dd>{/if}
           {#if status.database.sqlitePath}<dt class="text-muted-foreground">{t('setup.sqlitePath')}</dt><dd class="break-all font-mono">{status.database.sqlitePath}</dd>{/if}
           {#if status.installationId}<dt class="text-muted-foreground">{t('recovery.installationId')}</dt><dd class="break-all font-mono">{status.installationId}</dd>{/if}
         </dl>
@@ -245,27 +209,9 @@
         {#if testError}<Banner variant="destructive">{testError}</Banner>{/if}
         {#if applyError}<Banner variant="destructive">{applyError}</Banner>{/if}
         <form class="grid gap-4 sm:grid-cols-2" onsubmit={(e) => { e.preventDefault(); testConnection(); }} oninput={() => { if (testResult) testResult = null; }}>
-          {#if isPostgres}
-            <FormField label={t('setup.pgHost')} id="recovery-pghost" required><Input id="recovery-pghost" bind:value={pgHost} /></FormField>
-            <FormField label={t('setup.pgPort')} id="recovery-pgport" required><Input id="recovery-pgport" type="number" bind:value={pgPort} min={1} max={65535} /></FormField>
-            <FormField label={t('setup.pgDatabase')} id="recovery-pgdb" required><Input id="recovery-pgdb" bind:value={pgDatabase} /></FormField>
-            <FormField label={t('setup.pgUser')} id="recovery-pguser" required><Input id="recovery-pguser" bind:value={pgUser} autocomplete="off" /></FormField>
-            <FormField label={t('setup.pgPassword')} id="recovery-pgpass" required><Input id="recovery-pgpass" type="password" bind:value={pgPassword} autocomplete="new-password" /></FormField>
-            <FormField label={t('setup.pgSslMode')} id="recovery-pgssl">
-              <Select bind:value={pgSslMode} options={[{ value: 'verify-full', label: t('option.verify-full') }, { value: 'verify-ca', label: t('option.verify-ca') }]} />
-            </FormField>
-            <FormField label={t('setup.pgCaCert')} id="recovery-pgca" className="sm:col-span-2"><Textarea id="recovery-pgca" className="font-mono text-xs" rows={3} bind:value={pgCaCert} /></FormField>
-            <FormField label={t('setup.pgTimeout')} id="recovery-pgtimeout"><Input id="recovery-pgtimeout" type="number" bind:value={pgTimeout} min={1} max={120} /></FormField>
-            <FormField label={t('setup.pgPoolSize')} id="recovery-pgpool"><Input id="recovery-pgpool" type="number" bind:value={pgPoolSize} min={1} max={64} /></FormField>
-            <label class="flex items-start gap-2.5 rounded-md border border-border bg-muted/40 p-2.5 text-xs leading-relaxed sm:col-span-2">
-              <Checkbox bind:checked={approvePrivate} ariaLabel={t('setup.approvePrivate')} />
-              <span>{t('setup.approvePrivate')}</span>
-            </label>
-          {:else}
-            <FormField label={t('setup.sqlitePath')} id="recovery-sqlite" required className="sm:col-span-2">
-              <Input id="recovery-sqlite" className="font-mono" bind:value={sqlitePath} />
-            </FormField>
-          {/if}
+          <FormField label={t('setup.sqlitePath')} id="recovery-sqlite" required className="sm:col-span-2">
+            <Input id="recovery-sqlite" className="font-mono" bind:value={sqlitePath} />
+          </FormField>
           <div class="flex flex-wrap gap-2 sm:col-span-2">
             <Button variant="secondary" type="submit" loading={testBusy}>{t('recovery.test')}</Button>
             <Button variant="primary" type="button" loading={applyBusy} disabled={!testResult?.ok || applied} onclick={applyConnection}>{t('recovery.apply')}</Button>

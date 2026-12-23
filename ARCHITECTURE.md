@@ -8,10 +8,9 @@ the frontend language packs.
 ## 1. Hard constraints
 
 - Backend is pure Go, built and tested with `CGO_ENABLED=0`. All persistence drivers
-  and dependencies must be pure Go (`modernc.org/sqlite`, `jackc/pgx/v5/stdlib`).
-- One installation has exactly one owner, one active database engine selected during
-  the setup wizard (SQLite default, PostgreSQL alternative; never switch engines),
-  and one Go process that also embeds the built SPA.
+  and dependencies must be pure Go (`modernc.org/sqlite`).
+- One installation has exactly one owner, one SQLite database file chosen during
+  the setup wizard, and one Go process that also embeds the built SPA.
 - Secrets never leave the server after being written, never appear in logs, exports
   or read APIs. Secret fields are write-only.
 - Every configurable option is exposed in the web UI from typed metadata; a saved
@@ -33,7 +32,7 @@ internal/bootstrap/   bootstrap profile.json + master.key, listener/db/network/O
 internal/settings/    typed registry, inheritance, validation, export/import, privacy exceptions
 internal/outbound/    SSRF-safe HTTP/dial policy, private allowlist, public-HTTPS-only client
 internal/auth/        login (password/TOTP/passkey), sessions, CSRF, reauth, setup unlock, recovery sessions
-internal/store/       SQLite + PostgreSQL implementations of domain.Store and migrations
+internal/store/       SQLite implementation of domain.Store and migrations
 internal/files/       private upload file storage (atomic writes, path confinement, cleanup)
 internal/mail/        provider adapters: gmail/, graph/, imap/, oauth/, factory;
                       bodyfmt/ reduced MIME builder, idlewatch/ shared IMAP IDLE loop
@@ -103,17 +102,8 @@ func ConstantTimeEqual(a, b string) bool
 
 ```go
 type ListenerConfig struct { Host string `json:"host"`; Port int `json:"port"` }
-type PostgresConfig struct {
-    Host string `json:"host"`; Port int `json:"port"`; Database string `json:"database"`
-    User string `json:"user"`; PasswordCipher string `json:"passwordCipher,omitempty"`
-    SSLMode string `json:"sslMode"` // "require", "verify-ca", "verify-full"
-    CACertPEM string `json:"caCertPem,omitempty"`
-    ConnectTimeoutSeconds int `json:"connectTimeoutSeconds"`; PoolSize int `json:"poolSize"`
-}
 type DBConfig struct {
-    Engine string `json:"engine"` // "sqlite" | "postgres"
     SQLitePath string `json:"sqlitePath,omitempty"`
-    Postgres PostgresConfig `json:"postgres,omitempty"`
 }
 type AllowEntry struct { Service string `json:"service"`; Host string `json:"host"`; Port int `json:"port"` }
 type OAuthClientConfig struct { ClientID string `json:"clientId"`; ClientSecretCipher string `json:"clientSecretCipher,omitempty"` }
@@ -165,9 +155,7 @@ func ValidatePublicHTTPSURL(raw string) (hostname string, err error)
 func IsPublicIP(ip netip.Addr) bool
 ```
 Services that accept private targets: notification delivery (`ntfy` / `webhook`),
-IMAP, SMTP. OAuth/Gmail/Graph endpoints are public HTTPS. Postgres allowlisting is
-handled in the database connection flow (explicit per-destination approval), not by
-this policy's HTTP client.
+IMAP, SMTP. OAuth/Gmail/Graph endpoints are public HTTPS.
 
 **internal/settings** (consumer packages may declare the subset they need)
 
@@ -262,7 +250,7 @@ type SetupStore interface { Save(*bootstrap.Profile) error; MasterKey() ([]byte,
 type PendingSetup struct {
     PasswordHash string; RecoveryHash string
     Listener bootstrap.ListenerConfig; PublicBaseURL string; DataDir string
-    Database bootstrap.DBConfig; DBPasswordPlain string
+    Database bootstrap.DBConfig
     MasterKey []byte; MasterKeyMode string
 }
 func (s *Service) Pending(ctx context.Context, setupSessionID string) (*PendingSetup, error)
@@ -270,7 +258,7 @@ func (s *Service) SetSetupPassword(ctx, setupSessionID, password string) error
 func (s *Service) SetSetupListener(ctx, setupSessionID string, l bootstrap.ListenerConfig) error
 func (s *Service) SetSetupPublicURL(ctx, setupSessionID, publicURL string) error
 func (s *Service) SetSetupDataDir(ctx, setupSessionID, dir string) error
-func (s *Service) SetSetupDatabase(ctx, setupSessionID string, db bootstrap.DBConfig, dbPassword string) error
+func (s *Service) SetSetupDatabase(ctx, setupSessionID string, db bootstrap.DBConfig) error
 func (s *Service) SetSetupMasterKey(ctx, setupSessionID string, mode string, imported string) (recoveryCredential string, err error)
 func (s *Service) ActivateSetup(ctx context.Context, st domain.Store, setupSession *domain.Session) error
 // Login / sessions
@@ -320,25 +308,14 @@ same web session as a password login and is not blocked by TOTP.
 **internal/store** (`domain.Store`)
 
 ```go
-type OpenOptions struct {
-    Engine string // "sqlite" or "postgres"
-    SQLitePath string
-    PostgresDSN string // full URL/DSN assembled by app; sslmode required
-    MaxOpenConns int
-    // ...
-}
-func Open(ctx context.Context, opts OpenOptions) (domain.Store, error)
 func OpenSQLite(ctx context.Context, path string, maxConns int) (domain.Store, error)
-func OpenPostgres(ctx context.Context, dsn string, maxConns int) (domain.Store, error)
 func (s Store) EnsureInstallation(ctx context.Context, installationID string) error // meta key installation_id; rejects mismatch
 func Migrate(ctx context.Context, st domain.Store) error // idempotent, versioned schema_migrations
 ```
-Both engines use the same SQL schema and migration set (rebind `?` to `$n` for
-PostgreSQL). SQLite pragmas: WAL, foreign_keys=ON, busy_timeout, synchronous=NORMAL.
-PostgreSQL requires TLS per profile SSL mode; `pgx` stdlib driver with pure Go.
+SQLite pragmas: WAL, foreign_keys=ON, busy_timeout, synchronous=NORMAL.
 `Meta` keys: `installation_id`, `schema_version`, `header.index.state.<mailboxId>`. `InTx` implementation returns a
 tx-scoped Store sharing all repos. Reject nested `InTx` inside a tx by reusing the
-existing tx (no savepoints required). Use RETURNING/ON CONFLICT as available on both.
+existing tx (no savepoints required).
 Unique constraints must back:
 - messages (mailbox_id, provider_id), folders (mailbox_id, provider_id)
 - arrivals (mailbox_id, provider_id)
@@ -447,7 +424,6 @@ All recoverable secrets use `crypto.Cipher.Seal/Open` with these exact AAD strin
 |---|---|
 | Mailbox credential (`MailboxCredential.Ciphertext`) | `"mailbox-credential:" + mailboxID` |
 | Destination secret (`Destination.SecretCiphertext`) | `"destination:" + destinationID` (`notifications.SecretAAD`) |
-| PostgreSQL password in profile | `"profile:db-password"` |
 | OAuth client secret in profile (provider `gmail` or `graph`) | `"profile:oauth-client-secret:" + provider` |
 | TOTP secret in profile | `"profile:totp-secret"` |
 | PKCE code verifier in `oauth_states` | `"oauth-state:" + stateHash` |
@@ -510,9 +486,8 @@ range, wrong scope reject the whole save.
 | security.requireReauthForSensitive | bool `true` | G only | |
 
 Instance-level options live in `bootstrap.Profile` and are edited via `/api/instance`
-and `/api/database`: listener host/port, public base URL, data directory, database
-engine (fixed after setup), SQLite path, PostgreSQL host/port/database/user/password
-(write-only)/SSL mode/CA cert/connect timeout/pool size, private-network allowlist
+and `/api/database`: listener host/port, public base URL, data directory, SQLite
+path, private-network allowlist
 entries (`service` in `ntfy`,`webhook`,`imap`,`smtp`; host; port), OAuth client ID
 and secret (write-only) per provider. Each has a web control.
 
@@ -628,7 +603,7 @@ API key is never returned or exported with preferences.
 
 Timestamps are stored as integer Unix milliseconds (or portable TEXT RFC3339) —
 pick one and keep it consistent; adapters convert to `time.Time`. Booleans as
-INTEGER 0/1. JSON columns as TEXT. Both database engines must pass the same suite.
+INTEGER 0/1. JSON columns as TEXT.
 
 ## 6. HTTP API contract
 
@@ -648,10 +623,10 @@ opaque notification token and redirect to a validated local SPA route
 
 ### 6.1 Setup, session, recovery
 
-- `GET /api/setup/status` (public) → `{needsSetup, setupUnlocked, setupDisabled, hasMasterKey, listener, publicBaseUrl, dataDir, dbEngines}`.
+- `GET /api/setup/status` (public) → `{needsSetup, setupUnlocked, setupDisabled, hasMasterKey, listener, publicBaseUrl, dataDir}`.
 - `POST /api/setup/unlock` `{code}` → sets session cookie (kind setup); `{csrfToken, sessionId, expiresAt}`. Rate-limited.
 - `POST /api/setup/password` `{password}` → validates password policy (min 12 chars), sets pending.
-- `POST /api/setup/validate` `{listener:{host,port}, publicBaseUrl, dataDir, database:{engine, sqlitePath?, postgres?}, databasePassword?}` → `{ok, checks:[{name, ok, message}], callbacks:{gmail,graph}}`. Validates bind test (listen/close), HTTPS/public URL, writable data dir, database connectivity + permissions + schema/identity without modifying data, exact PostgreSQL TLS verification. Stores pending choices.
+- `POST /api/setup/validate` `{listener:{host,port}, publicBaseUrl, dataDir, database:{sqlitePath?}}` → `{ok, checks:[{name, ok, message}], callbacks:{gmail,graph}}`. Validates bind test (listen/close), HTTPS/public URL, writable data dir, SQLite file access and schema/identity without modifying data. Stores pending choices.
 - `POST /api/setup/master-key` `{mode:"generate"|"import", masterKey?: string}` → `{recoveryCredential, fingerprint}` (shown once; generate if import omitted).
 - `POST /api/setup/activate` → creates storage, migrates, writes profile/master key, permanently disables setup, returns `{ok:true}`; setup session ends.
 - `POST /api/auth/login` `{password, totpCode?}` → sets web session cookie; `{user:{name:"Owner"}, csrfToken, sessionId, expiresAt}`. Rate-limited. When TOTP is enabled a valid `totpCode` is required: 401 `totp_required` when missing, 401 `totp_invalid` when wrong/replayed, 401 `unauthorized` for a wrong password.
@@ -667,9 +642,9 @@ opaque notification token and redirect to a validated local SPA route
 - `DELETE /api/auth/sessions/{id}` → revoke another session.
 - `POST /api/auth/recovery-credential/renew` `{currentPassword}` (fresh auth) → `{recoveryCredential}` once.
 - `POST /api/recovery/unlock` `{credential}` → recovery session cookie; `{csrfToken}`. Rate-limited.
-- `GET /api/recovery/status` → `{database:{engine, host?, port?, database?, sqlitePath?}, healthy, message, installationId}`.
-- `POST /api/recovery/test` `{database, databasePassword?}` → same check shape as setup validate (no data changes).
-- `POST /api/recovery/apply` `{database, databasePassword?}` → verifies installation identity, schema compatibility and draft file access, saves profile, swaps store, resumes; on failure preserves previous config. `{ok:true}`.
+- `GET /api/recovery/status` → `{database:{sqlitePath?}, healthy, message, installationId}`.
+- `POST /api/recovery/test` `{database}` → same check shape as setup validate (no data changes).
+- `POST /api/recovery/apply` `{database}` → verifies installation identity, schema compatibility and draft file access, saves profile, swaps store, resumes; on failure preserves previous config. `{ok:true}`.
 - `POST /api/recovery/master-key` `{masterKey}` (recovery session, CSRF) → validates a base64url 32-byte key, refuses to overwrite a different existing key, saves the missing key and reinitializes the runtime; `{ok, ready}`.
 
 ### 6.2 Connections and mailboxes
@@ -797,7 +772,7 @@ opaque notification token and redirect to a validated local SPA route
 - `DELETE /api/notifications/rules/{id}`; `PUT /api/notifications/rules/order` `{ids:[...]}` full permutation.
 - `POST /api/notifications/rules/preview` `{rule?: RuleInput, event:{mailboxId, from?, listId?, subject?, receivedAt?, unread?}, destinationIds?}` → `{decision, decidingRule?, wouldBeOverriddenBy?, selectedDestinations:[{id,name,kind?,privacyMax,priority?,titleFormat?,clickLink,allowedFields,title,body}], skippedTargets:[{id,name,reason}], payloadPreview}`. It uses the same route-then-adjust evaluator as queueing; skipped reasons include `missing`, `disabled` and `suppressed`. Dry run only; no delivery/job/ledger writes.
 - `GET /api/notifications/jobs?mailboxId=&destinationId=&status=&limit=` → `{jobs:[JobView]}` (sanitized errors/payload); `POST /api/notifications/jobs/{id}/replay` `{confirm:true}` → revalidates current destination/permissions and re-queues terminal failed/canceled job to the same destination (creates/reuses same event+destination; if destination config changed, privacy intersected; never to a different endpoint). `POST /api/notifications/jobs/{id}/cancel` optional. `GET /api/notifications/events?mailboxId=&limit=` → arrival ledger.
-- `GET /api/status` → `{version, startedAt, setupComplete, database:{engine,healthy}, workersPaused, mailboxes:[{id,name,provider,email,state,lastSuccessAt,lastAttemptAt,nextRunAt,lastError,possibleGap,gapNote,initialSync,running,progress?,archive?,headerIndex?,realtime?}], syncStates:[...], cache:CacheStats, notifications:{pendingJobs,failedJobs}, pendingListener?}`. `headerIndex` is `HeaderIndexProgress`; `cache` includes `messageImages` and `messageImageBytes` for the durable image cache; `realtime` reports `{state,lastError}` for push channels.
+- `GET /api/status` → `{version, startedAt, setupComplete, database:{healthy}, workersPaused, mailboxes:[{id,name,provider,email,state,lastSuccessAt,lastAttemptAt,nextRunAt,lastError,possibleGap,gapNote,initialSync,running,progress?,archive?,headerIndex?,realtime?}], syncStates:[...], cache:CacheStats, notifications:{pendingJobs,failedJobs}, pendingListener?}`. `headerIndex` is `HeaderIndexProgress`; `cache` includes `messageImages` and `messageImageBytes` for the durable image cache; `realtime` reports `{state,lastError}` for push channels.
 - `GET /api/status/summary` → `{workersPaused, mailboxes, pendingListener?, editableDraftCount}`. Shares the full status mailbox logic but skips cache usage, notification job counts, detailed archive folders/failures and the sync checkpoint response. Full status remains available to maintenance, detailed views and MCP.
 - `GET /api/events` (session cookie, SSE) → long-lived `text/event-stream` carrying coarse JSON hints `{kind,id,mailboxId?,reason?}` such as `mailbox-changed`, never message content or credentials. The stream sends heartbeat comments every 20 seconds and is excluded from the runtime request gate. UI clients share one EventSource and refresh authoritative state from the API; polling remains the fallback.
 - `POST /api/providers/graph/notifications` (public raw route, no session or CSRF) → Microsoft Graph validation handshake (`?validationToken=`) echoes the URL-decoded token as `text/plain` 200; change/lifecycle notifications verify `subscriptionId` and constant-time SHA-256 `clientState`, return 202 promptly, and only enqueue Inbox sync/header-index hints or update subscription state in the background. Request body is capped at 1 MiB.
@@ -805,14 +780,14 @@ opaque notification token and redirect to a validated local SPA route
 - `POST /api/maintenance/clear-cache` `{mailboxId?}` → clears local metadata, headers and folders and drops header-index state so the worker re-baselines; keeps drafts, uploads, arrival ledger, attempts, settings and durable message bodies. `{cleared:int64}`.
 - `POST /api/maintenance/rebuild-cache` `{mailboxId?}` → queues a background rebuild for each target that clears metadata and resets the baseline cursor so a fresh baseline is taken without replaying old alerts; drops header-index state so it rebuilds from a fresh baseline and flags possible gap where needed. Returns immediately `{rebuilding:true, started?, coalesced?}`; an in-flight or queued rebuild is coalesced rather than duplicated, and the run continues if the page closes. While running it is visible through `MailboxView.progress` / `/api/status` with `phase:"rebuild"`.
 - `POST /api/maintenance/clear-body-cache` `{mailboxId?}` → deletes durable cached message bodies and prefetched remote images for one or all mailboxes (cache files only; metadata, drafts, uploads and settings stay intact). `{cleared:int64}`. `GET /api/status` `cache.messageBodies` / `cache.messageBodyBytes` report the body cache count and disk bytes; `cache.messageImages` / `cache.messageImageBytes` report the image cache. Content jobs for deleted mailboxes are removed with the mailbox.
-- `GET /api/instance` → `{listener, pendingListener?, listenerDeadline?, publicBaseUrl, dataDir, database:{engine, sqlitePath?, postgres:{host,port,database,user,sslMode,caCertConfigured,connectTimeoutSeconds,poolSize}}, allowlist:[{service,host,port}], callbacks:{gmail,graph}, oauth:{gmail:{clientId,hasSecret,callbackUrl}, graph:{...}}}` (never secret values).
+- `GET /api/instance` → `{listener, pendingListener?, listenerDeadline?, publicBaseUrl, dataDir, database:{sqlitePath?}, allowlist:[{service,host,port}], callbacks:{gmail,graph}, oauth:{gmail:{clientId,hasSecret,callbackUrl}, graph:{...}}}` (never secret values).
 - `PUT /api/instance/network` `{publicBaseUrl?, privateAllowlist?}` → validates URL/entries, clears allowlist entries replaced (lists replace), returns instance view. Changing publicBaseUrl previews callback URL changes (response includes callbacks).
 - `POST /api/instance/listener/test` `{host, port}` → bind test `{ok, message?}`.
 - `POST /api/instance/listener/apply` `{host, port}` (fresh auth) → binds new listener, keeps old one alive, writes pending listener with 90s deadline; returns `{ok, listener, deadline, url}`. The new listener serves the app immediately; UI navigates to the new URL and calls confirm. On timeout the server closes the new listener and keeps the old one.
 - `POST /api/instance/listener/confirm` → called from the new listener; promotes pending listener to saved profile, closes old listener. `{ok:true, listener}`.
 - `PUT /api/instance/data-dir` `{dataDir}` (fresh auth, requires workers paused) → validates target writable, copies private files (never deleting source), updates profile, `{ok:true, dataDir, filesCopied}`. SQLite path move is a database operation, not part of this.
-- `POST /api/database/test` `{engine, sqlitePath?, postgres?, password?, approvePrivate?:bool}` → connectivity/permissions/schema test without modifying data. Private endpoints allowed only when the exact host/port/database was approved in the same request (`approvePrivate: true` bound to the destination); PostgreSQL requires verified TLS (verify-ca/verify-full; require for local CA? `verify-full`/`verify-ca` with CA PEM; accept `require` only when no CA verification? Design requires server identity verification → allow `verify-full`/`verify-ca` only, reject `require`). Returns `{ok, checks:[{name, ok, message}]}`.
-- `POST /api/database/apply` `{engine, sqlitePath?, postgres?, password?, approvePrivate?:bool}` (fresh auth) → accepts only the installation's current engine; pauses workers; verifies installation identity and schema compatibility, file access, then saves profile and swaps the store; on failure keeps previous config and reports. Never creates/replaces with an empty store or mismatched installation. `{ok:true}`.
+- `POST /api/database/test` `{sqlitePath?}` → SQLite file access, installation identity and schema test without modifying data. Returns `{ok, checks:[{name, ok, message}]}`.
+- `POST /api/database/apply` `{sqlitePath?}` (fresh auth) → pauses workers; verifies installation identity and schema compatibility, file access, then saves profile and swaps the store; on failure keeps previous config and reports. Never creates/replaces with an empty store or mismatched installation. `{ok:true}`.
 - Security endpoints: `POST /api/security/master-key/rotate` `{mode:"generate"|"import", masterKey?}` (fresh auth) → re-encrypts all stored secrets under a new master key atomically; old key file replaced only after all records succeed; returns `{fingerprint, ok}` (does not print the key). `POST /api/security/master-key/import` optional variant. Master key operations must fail safely with no partial re-encryption (write new ciphertexts in a transaction after computing them).
 
 ### 6.6 MCP endpoint and upload tickets
@@ -868,9 +843,8 @@ opaque notification token and redirect to a validated local SPA route
   subscribes/reads on each schedule calculation; no restart/overlap). Export excludes
   secrets, sessions, mail, temporary grants, action history; privacy exceptions only
   when selected; import preview shows new automatic image permissions.
-- **store**: full repositories, migrations, schema parity SQLite/PostgreSQL, duplicate
-  key semantics from `domain` comments, deterministic ordering, `InTx`. Tests run
-  SQLite always and PostgreSQL when `MAIL_TEST_PG_DSN` is set.
+- **store**: full repositories, migrations, duplicate key semantics from `domain`
+  comments, deterministic ordering, `InTx`. Tests run against SQLite.
 - **auth**: setup unlock codes, pending wizard state, activation identity, sessions
   with expiry/revocation/rotation, CSRF tokens, login rate limiting, fresh-auth
   window, recovery credential unlock flow. Password hash Argon2id. Recovery credential
@@ -1224,9 +1198,8 @@ This is getting long; let's continue but avoid overanalyzing inside doc. Worker 
     stats, clear cache/rebuild, failed notification jobs with status/attempts/
     next retry/replay); System (public URL with callback preview, listener
     test/apply with reconnect confirmation modal + auto-revert notice, allowlist
-    entries, data directory move with paused workers, database engine label,
-    SQLite path / Postgres connection form with TLS settings, CA, password
-    write-only, private-endpoint approval, test/apply with results, maintenance
+    entries, data directory move with paused workers, SQLite file path form,
+    test/apply with results, maintenance
     notice, version and project info); Security (password change, session
     lifetime, sessions list/revoke, fresh-auth prompt, TOTP enrollment/disable,
     passkey add/remove, master key rotate/import, recovery credential renew,
@@ -1234,8 +1207,7 @@ This is getting long; let's continue but avoid overanalyzing inside doc. Worker 
     with unresolved references disabled and new automatic image hosts listed).
     Legacy section paths redirect to the matching tab and focus anchor.
   - Setup wizard: unlock with console code → set password → listener/public URL/
-    storage location → choose SQLite or test PostgreSQL (approve private endpoint,
-    TLS) → generate/import master key & enroll recovery credential (shown once,
+    storage location → SQLite file path → generate/import master key & enroll recovery credential (shown once,
     copy/confirm) → activate. Validation errors inline; activation blocked until
     checks pass; setup disabled after activation. Recovery page: unlock with
     recovery credential → view DB status → edit/test/apply connection repair.
@@ -1256,10 +1228,7 @@ This is getting long; let's continue but avoid overanalyzing inside doc. Worker 
   `module.registerHooks`): session isolation, concurrent reads, pagination,
   partial mutation rollback, reader safety and cache budgets; locale key,
   placeholder and native language-label parity across all ten packs.
-- `scripts/test-pg.sh`: starts an ephemeral PostgreSQL podman container on a random
-  local port, runs Go tests with `MAIL_TEST_PG_DSN`, stops/removes container. Cleanup
-  is automatic (trap).
-- Storage behavioral suite runs against SQLite and PG: migrations, uniqueness,
+- Storage behavioral suite runs against SQLite: migrations, uniqueness,
   transaction rollback, concurrent draft version updates, search, cursor ordering,
   job dedupe.
 - Go tests cover settings inheritance/validation/import, auth sessions/rate limit/
@@ -1274,8 +1243,8 @@ This is getting long; let's continue but avoid overanalyzing inside doc. Worker 
   390 widths after integration.
 - Release workflow uses GoReleaser with `CGO_ENABLED=0` to build and publish the
   binaries and checksums; the separate Docker workflow builds the multi-architecture
-  Docker Hub image with semver-derived tags. CI runs backend tests against SQLite +
-  PostgreSQL service, regenerates OpenAPI and checks TS type drift, and builds the
+  Docker Hub image with semver-derived tags. CI runs backend tests against SQLite,
+  regenerates OpenAPI and checks TS type drift, and builds the
   frontend.
 
 ## 10. Worker ownership (batch 1)

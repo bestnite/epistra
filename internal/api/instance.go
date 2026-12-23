@@ -28,21 +28,8 @@ type pendingListenerView struct {
 	Deadline *time.Time `json:"deadline,omitempty"`
 }
 
-type instancePostgresView struct {
-	Host                  string `json:"host"`
-	Port                  int    `json:"port"`
-	Database              string `json:"database"`
-	User                  string `json:"user"`
-	SSLMode               string `json:"sslMode"`
-	CACertConfigured      bool   `json:"caCertConfigured"`
-	ConnectTimeoutSeconds int    `json:"connectTimeoutSeconds,omitempty"`
-	PoolSize              int    `json:"poolSize,omitempty"`
-}
-
 type instanceDatabaseView struct {
-	Engine     string                `json:"engine"`
-	SQLitePath string                `json:"sqlitePath,omitempty"`
-	Postgres   *instancePostgresView `json:"postgres,omitempty"`
+	SQLitePath string `json:"sqlitePath,omitempty"`
 }
 
 type oauthProviderView struct {
@@ -133,23 +120,7 @@ func buildInstanceResponse(profile *bootstrap.Profile, pending *pendingListenerV
 		resp.ListenerDeadline = pending.Deadline
 	}
 	db := profile.Database
-	resp.Database.Engine = db.Engine
-	switch db.Engine {
-	case "postgres":
-		pg := db.Postgres
-		resp.Database.Postgres = &instancePostgresView{
-			Host:                  pg.Host,
-			Port:                  pg.Port,
-			Database:              pg.Database,
-			User:                  pg.User,
-			SSLMode:               pg.SSLMode,
-			CACertConfigured:      strings.TrimSpace(pg.CACertPEM) != "",
-			ConnectTimeoutSeconds: pg.ConnectTimeoutSeconds,
-			PoolSize:              pg.PoolSize,
-		}
-	default:
-		resp.Database.SQLitePath = db.SQLitePath
-	}
+	resp.Database.SQLitePath = db.SQLitePath
 	for _, provider := range []string{"gmail", "graph"} {
 		cb := oauthCallbackURL(profile.PublicBaseURL, provider)
 		resp.Callbacks[provider] = cb

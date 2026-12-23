@@ -3,7 +3,6 @@ package app
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -89,7 +88,7 @@ func TestSetupValidateFieldErrorsAndChecks(t *testing.T) {
 		Listener:      bootstrap.ListenerConfig{Host: "bad host", Port: 0},
 		PublicBaseURL: "ftp://example.test",
 		DataDir:       "relative/data",
-		Database:      bootstrap.DBConfig{Engine: "sqlite", SQLitePath: "relative.db"},
+		Database:      bootstrap.DBConfig{SQLitePath: "relative.db"},
 	}
 	val, err := rt.SetupValidate(ctx, sess.ID, badReq)
 	if val != nil || err == nil {
@@ -126,7 +125,7 @@ func TestSetupValidateFieldErrorsAndChecks(t *testing.T) {
 		Listener:      bootstrap.ListenerConfig{Host: "127.0.0.1", Port: freePort(t)},
 		PublicBaseURL: "https://mail.example.test/",
 		DataDir:       blocker,
-		Database:      bootstrap.DBConfig{Engine: "sqlite", SQLitePath: filepath.Join(dataParent, "sub", "mail.db")},
+		Database:      bootstrap.DBConfig{SQLitePath: filepath.Join(dataParent, "sub", "mail.db")},
 	}
 	val, err = rt.SetupValidate(ctx, sess.ID, req)
 	if err != nil {
@@ -164,7 +163,7 @@ func TestSetupValidateFieldErrorsAndChecks(t *testing.T) {
 		Listener:      bootstrap.ListenerConfig{Host: "127.0.0.1", Port: port},
 		PublicBaseURL: "https://mail.example.test",
 		DataDir:       dataDir,
-		Database:      bootstrap.DBConfig{Engine: "sqlite", SQLitePath: dbPath},
+		Database:      bootstrap.DBConfig{SQLitePath: dbPath},
 	}
 	val, err = rt.SetupValidate(ctx, sess.ID, req)
 	if err != nil {
@@ -228,7 +227,7 @@ func TestSetupActivateEndToEndAndReopen(t *testing.T) {
 		t.Fatalf("profile setup flags wrong: %+v", profile)
 	}
 	if profile.Listener.Port != inst.listenPort || profile.DataDir != inst.dataDir ||
-		profile.Database.Engine != "sqlite" || profile.Database.SQLitePath != inst.dbPath {
+		profile.Database.SQLitePath != inst.dbPath {
 		t.Fatalf("profile fields wrong: %+v", profile)
 	}
 	if profile.InstallationID == "" || profile.PasswordHash == "" || profile.RecoveryHash == "" {
@@ -318,7 +317,7 @@ func TestSetupActivateRetryAfterFailedActivation(t *testing.T) {
 		Listener:      bootstrap.ListenerConfig{Host: "127.0.0.1", Port: freePort(t)},
 		PublicBaseURL: "https://mail.example.test",
 		DataDir:       dataDir,
-		Database:      bootstrap.DBConfig{Engine: "sqlite", SQLitePath: dbPath},
+		Database:      bootstrap.DBConfig{SQLitePath: dbPath},
 	}
 	val, err := rt.SetupValidate(ctx, sess.ID, req)
 	if err != nil || !val.OK {
@@ -342,134 +341,6 @@ func TestSetupActivateRetryAfterFailedActivation(t *testing.T) {
 	}
 	if !rt.Ready() {
 		t.Fatalf("not ready after retry: %q", rt.InitError())
-	}
-}
-
-func TestSetupValidatePrivatePostgresRequiresApproval(t *testing.T) {
-	ctx := context.Background()
-	dir := t.TempDir()
-	out := &bytes.Buffer{}
-	rt := mustRuntime(t, ctx, dir, out)
-	defer rt.Close()
-	code := parseSetupCode(t, out.String())
-	raw, err := rt.LocalAuth().UnlockSetup(ctx, code, "127.0.0.1")
-	if err != nil {
-		t.Fatalf("UnlockSetup: %v", err)
-	}
-	sess, err := rt.LocalAuth().SetupSession(ctx, raw)
-	if err != nil {
-		t.Fatalf("SetupSession: %v", err)
-	}
-	if err := rt.LocalAuth().SetSetupPassword(ctx, sess.ID, "correct-horse-battery"); err != nil {
-		t.Fatalf("SetSetupPassword: %v", err)
-	}
-	if _, err := rt.LocalAuth().SetSetupMasterKey(ctx, sess.ID, "generate", ""); err != nil {
-		t.Fatalf("SetSetupMasterKey: %v", err)
-	}
-	dataDir := filepath.Join(t.TempDir(), "data")
-	pg := bootstrap.PostgresConfig{
-		Host:                  "127.0.0.1",
-		Port:                  freePort(t),
-		Database:              "mail",
-		User:                  "mail",
-		SSLMode:               "verify-full",
-		CACertPEM:             testCA(t),
-		ConnectTimeoutSeconds: 1,
-		PoolSize:              1,
-	}
-	req := SetupValidateRequest{
-		Listener:         bootstrap.ListenerConfig{Host: "127.0.0.1", Port: freePort(t)},
-		PublicBaseURL:    "https://mail.example.test",
-		DataDir:          dataDir,
-		Database:         bootstrap.DBConfig{Engine: "postgres", Postgres: pg},
-		DatabasePassword: "db-secret",
-		ApprovePrivate:   false,
-	}
-	val, err := rt.SetupValidate(ctx, sess.ID, req)
-	if err != nil {
-		t.Fatalf("SetupValidate private: %v", err)
-	}
-	if val.OK {
-		t.Fatalf("private endpoint should fail without approval: %+v", val)
-	}
-	var dbCheck *Check
-	for i := range val.Checks {
-		if val.Checks[i].Name == "database" {
-			dbCheck = &val.Checks[i]
-		}
-	}
-	if dbCheck == nil || dbCheck.OK || dbCheck.Message != "private_endpoint_requires_approval" {
-		t.Fatalf("database check = %+v, want private_endpoint_requires_approval", dbCheck)
-	}
-	if val.Callbacks["gmail"] != "https://mail.example.test/api/oauth/callback/gmail" {
-		t.Fatalf("callbacks missing on failed checks: %+v", val.Callbacks)
-	}
-
-	req.ApprovePrivate = true
-	val, err = rt.SetupValidate(ctx, sess.ID, req)
-	if err != nil {
-		t.Fatalf("SetupValidate private approved: %v", err)
-	}
-	if val.OK {
-		t.Fatalf("closed port should fail connection: %+v", val)
-	}
-	dbCheck = nil
-	for i := range val.Checks {
-		if val.Checks[i].Name == "database" {
-			dbCheck = &val.Checks[i]
-		}
-	}
-	if dbCheck == nil || dbCheck.OK || dbCheck.Message != "connection_failed" {
-		t.Fatalf("database check = %+v, want connection_failed", dbCheck)
-	}
-
-	private, err := resolveEndpointPrivacy(ctx, "127.0.0.1")
-	if err != nil || !private {
-		t.Fatalf("127.0.0.1 private=%v err=%v", private, err)
-	}
-	private, err = resolveEndpointPrivacy(ctx, "localhost")
-	if err != nil || !private {
-		t.Fatalf("localhost private=%v err=%v", private, err)
-	}
-	private, err = resolveEndpointPrivacy(ctx, "8.8.8.8")
-	if err != nil || private {
-		t.Fatalf("8.8.8.8 private=%v err=%v", private, err)
-	}
-
-	// Validation must not have been recorded as valid.
-	if rawRec, err := rt.LocalAuth().UnlockRecovery(ctx, "bogus", "127.0.0.1"); err == nil || rawRec != "" {
-		t.Fatal("bogus recovery credential unlocked")
-	}
-}
-
-func TestValidatePostgresRequestAndDSNHelpers(t *testing.T) {
-	ca := testCA(t)
-	pg, verr := normalizePostgresRequest(bootstrap.PostgresConfig{
-		Host: "2001:db8::1", Port: 5432, Database: "mail db", User: "mail user",
-		SSLMode: "verify-ca", CACertPEM: "  " + ca + "\n",
-	})
-	if verr != nil {
-		t.Fatalf("normalize valid failed: %+v", verr)
-	}
-	if pg.ConnectTimeoutSeconds != 10 || pg.PoolSize != 4 {
-		t.Fatalf("defaults = %+v", pg)
-	}
-	dsn := buildPostgresDSN(pg, "p@ss:/word", "/tmp/ca file.pem")
-	for _, want := range []string{"sslmode=verify-ca", "sslrootcert=", "connect_timeout=10", "postgres://"} {
-		if !strings.Contains(dsn, want) {
-			t.Errorf("dsn %q missing %q", dsn, want)
-		}
-	}
-	if strings.Contains(dsn, "p@ss:/word") {
-		t.Errorf("dsn contains raw password: %q", dsn)
-	}
-	if _, verr := normalizePostgresRequest(bootstrap.PostgresConfig{
-		Host: "bad host", Port: 0, Database: "", User: "", SSLMode: "require", CACertPEM: "nope",
-	}); verr == nil {
-		t.Fatal("invalid postgres request accepted")
-	}
-	if _, err := json.Marshal(DatabaseRequest{}); err != nil {
-		t.Fatalf("marshal DatabaseRequest: %v", err)
 	}
 }
 
@@ -506,7 +377,7 @@ func TestSetupValidateExistingFilesAndEmptySQLiteAcceptance(t *testing.T) {
 		Listener:      bootstrap.ListenerConfig{Host: "127.0.0.1", Port: freePort(t)},
 		PublicBaseURL: "https://mail.example.test",
 		DataDir:       dataDir,
-		Database:      bootstrap.DBConfig{Engine: "sqlite", SQLitePath: dbPath},
+		Database:      bootstrap.DBConfig{SQLitePath: dbPath},
 	}
 	val, err := rt.SetupValidate(ctx, sess.ID, req)
 	if err != nil {

@@ -350,17 +350,16 @@ func (s *Service) SetSetupDataDir(ctx context.Context, setupSessionID, dir strin
 	})
 }
 
-func (s *Service) SetSetupDatabase(ctx context.Context, setupSessionID string, db bootstrap.DBConfig, dbPassword string) error {
+func (s *Service) SetSetupDatabase(ctx context.Context, setupSessionID string, db bootstrap.DBConfig) error {
 	if _, err := s.requireSetupSession(ctx, setupSessionID); err != nil {
 		return err
 	}
-	normalized, password, err := validateDatabaseConfig(db, dbPassword)
+	normalized, err := validateDatabaseConfig(db)
 	if err != nil {
 		return err
 	}
 	return s.mutatePending(setupSessionID, func(entry *pendingSetup) {
 		entry.info.Database = normalized
-		entry.info.DBPasswordPlain = password
 		entry.databaseSet = true
 	})
 }
@@ -508,21 +507,7 @@ func (s *Service) ActivateSetup(ctx context.Context, st domain.Store, setupSessi
 		}
 	}
 
-	// Never trust a caller-supplied ciphertext in the pending database config;
-	// encrypt only the password captured by the wizard with the new master key.
 	database := info.Database
-	database.Postgres.PasswordCipher = ""
-	if database.Engine == "postgres" {
-		profileCipher, err := crypto.NewCipher(info.MasterKey)
-		if err != nil {
-			return fmt.Errorf("auth: initialize profile cipher: %w", err)
-		}
-		sealed, err := profileCipher.Seal([]byte(info.DBPasswordPlain), dbPasswordAAD)
-		if err != nil {
-			return fmt.Errorf("auth: protect database password: %w", err)
-		}
-		database.Postgres.PasswordCipher = sealed
-	}
 
 	now := s.currentTime()
 	profile := &bootstrap.Profile{

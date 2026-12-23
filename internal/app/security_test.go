@@ -80,16 +80,11 @@ func TestRotateMasterKeyReencryptsEverySecret(t *testing.T) {
 		t.Fatalf("PutAIConfig: %v", err)
 	}
 
-	pgSealed, err := oldCipher.Seal([]byte("pg-secret"), "profile:db-password")
-	if err != nil {
-		t.Fatalf("seal pg password: %v", err)
-	}
 	gmailSealed, err := oldCipher.Seal([]byte("gmail-client-secret"), "profile:oauth-client-secret:gmail")
 	if err != nil {
 		t.Fatalf("seal gmail secret: %v", err)
 	}
 	if _, err := rt.Bootstrap().Update(func(p *bootstrap.Profile) error {
-		p.Database.Postgres.PasswordCipher = pgSealed
 		p.OAuth = map[string]bootstrap.OAuthClientConfig{
 			"gmail": {ClientID: "gmail-client", ClientSecretCipher: gmailSealed},
 			"graph": {ClientID: "graph-client"},
@@ -174,12 +169,6 @@ func TestRotateMasterKeyReencryptsEverySecret(t *testing.T) {
 	profile, err := rt.Bootstrap().Load()
 	if err != nil {
 		t.Fatalf("Load profile: %v", err)
-	}
-	if plain, err := newCipher.Open(profile.Database.Postgres.PasswordCipher, "profile:db-password"); err != nil || string(plain) != "pg-secret" {
-		t.Fatalf("new cipher db password = %q err=%v", plain, err)
-	}
-	if _, err := oldCipher.Open(profile.Database.Postgres.PasswordCipher, "profile:db-password"); err == nil {
-		t.Fatal("old cipher still decrypts db password")
 	}
 	if plain, err := newCipher.Open(profile.OAuth["gmail"].ClientSecretCipher, "profile:oauth-client-secret:gmail"); err != nil || string(plain) != "gmail-client-secret" {
 		t.Fatalf("new cipher gmail secret = %q err=%v", plain, err)
@@ -277,16 +266,11 @@ func TestRotateMasterKeyRollsBackOnCommitFailure(t *testing.T) {
 	if err := core.Store.Mailboxes().PutCredential(ctx, &domain.MailboxCredential{MailboxID: mb.ID, Kind: "imap_smtp", Ciphertext: sealed, UpdatedAt: now}); err != nil {
 		t.Fatalf("PutCredential: %v", err)
 	}
-	pgSealed, err := core.Cipher.Seal([]byte("db-pw"), "profile:db-password")
-	if err != nil {
-		t.Fatalf("seal pg: %v", err)
-	}
 	gmailSealed, err := core.Cipher.Seal([]byte("g-pw"), "profile:oauth-client-secret:gmail")
 	if err != nil {
 		t.Fatalf("seal gmail: %v", err)
 	}
 	if _, err := rt.Bootstrap().Update(func(p *bootstrap.Profile) error {
-		p.Database.Postgres.PasswordCipher = pgSealed
 		p.OAuth = map[string]bootstrap.OAuthClientConfig{"gmail": {ClientID: "gid", ClientSecretCipher: gmailSealed}}
 		return nil
 	}); err != nil {
@@ -317,9 +301,6 @@ func TestRotateMasterKeyRollsBackOnCommitFailure(t *testing.T) {
 	profile, err := rt.Bootstrap().Load()
 	if err != nil {
 		t.Fatalf("Load profile after rollback: %v", err)
-	}
-	if profile.Database.Postgres.PasswordCipher != pgSealed {
-		t.Fatal("profile db secret changed after rollback")
 	}
 	if profile.OAuth["gmail"].ClientSecretCipher != gmailSealed || profile.OAuth["gmail"].ClientID != "gid" {
 		t.Fatal("profile oauth secret changed after rollback")

@@ -253,7 +253,7 @@ func (r *Runtime) initializeFromProfile(ctx context.Context) {
 		r.setInitFailure(initErrMasterKeyUnavailable, err)
 		return
 	}
-	st, category, err := r.openProfileStore(ctx, profile, cipher)
+	st, category, err := r.openProfileStore(ctx, profile)
 	if err != nil {
 		r.setInitFailure(category, err)
 		return

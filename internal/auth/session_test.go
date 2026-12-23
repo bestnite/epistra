@@ -568,7 +568,7 @@ func TestChangePassword(t *testing.T) {
 	}
 	if profile.InstallationID != before.InstallationID || profile.Listener != before.Listener ||
 		profile.PublicBaseURL != before.PublicBaseURL || profile.DataDir != before.DataDir ||
-		profile.Database.Engine != before.Database.Engine || profile.Database.SQLitePath != before.Database.SQLitePath ||
+		profile.Database != before.Database ||
 		profile.RecoveryHash != before.RecoveryHash || profile.OAuth["gmail"] != before.OAuth["gmail"] {
 		t.Fatal("ChangePassword did not preserve unrelated profile fields")
 	}

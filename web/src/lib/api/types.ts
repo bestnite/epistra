@@ -857,7 +857,7 @@ export interface StatusResponse {
   version: string;
   startedAt?: string;
   setupComplete: boolean;
-  database: { engine: string; healthy: boolean; message?: string };
+  database: { healthy: boolean; message?: string };
   workersPaused: boolean;
   mailboxes: StatusMailbox[];
   syncStates?: SyncState[];
@@ -923,7 +923,6 @@ export interface SetupStatus {
   listener?: { host: string; port: number };
   publicBaseUrl?: string;
   dataDir?: string;
-  dbEngines?: string[];
 }
 
 export interface ValidationCheck {
@@ -938,21 +937,8 @@ export interface SetupValidateResult {
   callbacks?: { gmail?: string; graph?: string };
 }
 
-export interface PostgresConfig {
-  host: string;
-  port: number;
-  database: string;
-  user: string;
-  sslMode: string;
-  caCert?: string;
-  connectTimeoutSeconds?: number;
-  poolSize?: number;
-}
-
 export interface DatabaseConfigInput {
-  engine: 'sqlite' | 'postgres' | string;
   sqlitePath?: string;
-  postgres?: PostgresConfig;
 }
 
 export interface SetupValidateInput {
@@ -960,8 +946,6 @@ export interface SetupValidateInput {
   publicBaseUrl: string;
   dataDir: string;
   database: DatabaseConfigInput;
-  databasePassword?: string;
-  approvePrivate?: boolean;
 }
 
 export interface SetupMasterKeyResult {
@@ -971,10 +955,6 @@ export interface SetupMasterKeyResult {
 
 export interface RecoveryStatus {
   database: {
-    engine: string;
-    host?: string;
-    port?: number;
-    database?: string;
     sqlitePath?: string;
   };
   healthy: boolean;
@@ -1044,18 +1024,7 @@ export interface InstanceResponse {
   publicBaseUrl: string;
   dataDir: string;
   database: {
-    engine: 'sqlite' | 'postgres' | string;
     sqlitePath?: string;
-    postgres?: {
-      host?: string;
-      port?: number;
-      database?: string;
-      user?: string;
-      sslMode?: string;
-      caCertConfigured?: boolean;
-      connectTimeoutSeconds?: number;
-      poolSize?: number;
-    };
   };
   allowlist: AllowlistEntry[];
   callbacks: { gmail?: string; graph?: string };

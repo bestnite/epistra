@@ -285,7 +285,7 @@ export function errorCategory(raw?: string | null): string {
   if (s.includes('timeout') || s.includes('network') || s.includes('dial') || s.includes('dns') || s.includes('connect')) {
     return t('category.network');
   }
-  if (s.includes('database') || s.includes('sql') || s.includes('postgres')) return t('category.database');
+  if (s.includes('database') || s.includes('sql')) return t('category.database');
   if (s.includes('gap')) return t('category.gap');
   if (s.includes('provider') || s.includes('upstream') || s.includes('5')) return t('category.upstream');
   return t('category.unknown');

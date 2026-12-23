@@ -42,7 +42,6 @@ const (
 	sessionKindRecovery = "recovery"
 
 	metaInstallationID = "installation_id"
-	dbPasswordAAD      = "profile:db-password"
 
 	defaultListenerHost = "127.0.0.1"
 	defaultListenerPort = 8080
@@ -81,15 +80,14 @@ type SetupStatus = Status
 // Pending; only hashes and the selected master key remain in memory until
 // activation or expiry.
 type PendingSetup struct {
-	PasswordHash    string
-	RecoveryHash    string
-	Listener        bootstrap.ListenerConfig
-	PublicBaseURL   string
-	DataDir         string
-	Database        bootstrap.DBConfig
-	DBPasswordPlain string
-	MasterKey       []byte
-	MasterKeyMode   string
+	PasswordHash  string
+	RecoveryHash  string
+	Listener      bootstrap.ListenerConfig
+	PublicBaseURL string
+	DataDir       string
+	Database      bootstrap.DBConfig
+	MasterKey     []byte
+	MasterKeyMode string
 }
 
 // SessionInfo is the safe, non-secret view of one active web session.

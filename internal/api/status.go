@@ -14,7 +14,6 @@ import (
 )
 
 type statusDatabase struct {
-	Engine  string `json:"engine"`
 	Healthy bool   `json:"healthy"`
 	Message string `json:"message,omitempty"`
 }
@@ -125,7 +124,6 @@ func (s *Server) buildStatus(ctx context.Context, core *app.Core) (*statusRespon
 		resp.StartedAt = apiTimePtr(s.StartedAt)
 	}
 	resp.Database = statusDatabase{
-		Engine:  core.Store.Engine(),
 		Healthy: s.RT.Ready(),
 	}
 	if !resp.Database.Healthy {

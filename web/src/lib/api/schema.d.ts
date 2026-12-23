@@ -2318,15 +2318,9 @@ export interface components {
             ok: boolean;
         };
         DatabaseConfigInput: {
-            engine: string;
-            postgres?: components["schemas"]["PostgresConfigInput"];
             sqlitePath?: string;
         };
         DatabaseRequestInput: {
-            approvePrivate?: boolean;
-            engine: string;
-            password?: string;
-            postgres?: components["schemas"]["PostgresConfigInput"];
             sqlitePath?: string;
         };
         DatabaseTestOutputBody: {
@@ -2500,26 +2494,11 @@ export interface components {
             uploadId: string;
         };
         InstanceDatabaseView: {
-            engine: string;
-            postgres?: components["schemas"]["InstancePostgresView"];
             sqlitePath?: string;
         };
         InstanceNetworkInputBody: {
             privateAllowlist?: components["schemas"]["AllowEntry"][];
             publicBaseUrl?: string;
-        };
-        InstancePostgresView: {
-            caCertConfigured: boolean;
-            /** Format: int64 */
-            connectTimeoutSeconds?: number;
-            database: string;
-            host: string;
-            /** Format: int64 */
-            poolSize?: number;
-            /** Format: int64 */
-            port: number;
-            sslMode: string;
-            user: string;
         };
         InstanceResponse: {
             allowlist: components["schemas"]["AllowEntry"][] | null;
@@ -3222,20 +3201,6 @@ export interface components {
             port: number;
             url?: string;
         };
-        PostgresConfigInput: {
-            caCert?: string;
-            caCertPem?: string;
-            /** Format: int64 */
-            connectTimeoutSeconds?: number;
-            database: string;
-            host: string;
-            /** Format: int64 */
-            poolSize?: number;
-            /** Format: int64 */
-            port: number;
-            sslMode: string;
-            user: string;
-        };
         PrepareResult: {
             actionId?: string;
             draftId?: string;
@@ -3393,20 +3358,10 @@ export interface components {
             ok: boolean;
         };
         RecoveryDatabaseInput: {
-            approvePrivate?: boolean;
             database: components["schemas"]["DatabaseConfigInput"];
-            databasePassword?: string;
         };
         RecoveryDatabaseView: {
-            caCertConfigured?: boolean;
-            database?: string;
-            engine?: string;
-            host?: string;
-            /** Format: int64 */
-            port?: number;
             sqlitePath?: string;
-            sslMode?: string;
-            user?: string;
         };
         RecoveryMasterKeyInputBody: {
             masterKey: string;
@@ -3667,7 +3622,6 @@ export interface components {
         };
         SetupStatusOutputBody: {
             dataDir: string;
-            dbEngines: string[] | null;
             hasMasterKey: boolean;
             initError?: string;
             listener: components["schemas"]["ListenerConfig"];
@@ -3690,10 +3644,8 @@ export interface components {
             sessionId: string;
         };
         SetupValidateInputBody: {
-            approvePrivate?: boolean;
             dataDir: string;
             database: components["schemas"]["DatabaseConfigInput"];
-            databasePassword?: string;
             listener: components["schemas"]["ListenerConfig"];
             publicBaseUrl: string;
         };
@@ -3723,7 +3675,6 @@ export interface components {
             mailboxId: string;
         };
         StatusDatabase: {
-            engine: string;
             healthy: boolean;
             message?: string;
         };

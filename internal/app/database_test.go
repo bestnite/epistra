@@ -103,17 +103,14 @@ func TestDegradedStartupDatabaseTestAndApply(t *testing.T) {
 	}
 
 	info := rt.RecoveryInfo()
-	if info.Healthy || info.Message != initErrDatabaseUnavailable || info.Engine != "sqlite" ||
+	if info.Healthy || info.Message != initErrDatabaseUnavailable ||
 		info.SQLitePath != dbPath || info.InstallationID != installationID {
 		t.Fatalf("RecoveryInfo = %+v", info)
-	}
-	if info.PostgresHost != "" || info.PostgresPort != 0 || info.PostgresDatabase != "" || info.CACertConfigured {
-		t.Fatalf("RecoveryInfo leaked postgres fields: %+v", info)
 	}
 
 	// DatabaseTest: missing file is reported and never created.
 	missingPath := filepath.Join(t.TempDir(), "missing.db")
-	res, err := rt.DatabaseTest(ctx, DatabaseRequest{Engine: "sqlite", SQLitePath: missingPath})
+	res, err := rt.DatabaseTest(ctx, DatabaseRequest{SQLitePath: missingPath})
 	if err != nil {
 		t.Fatalf("DatabaseTest missing: %v", err)
 	}
@@ -125,23 +122,13 @@ func TestDegradedStartupDatabaseTestAndApply(t *testing.T) {
 		t.Fatalf("DatabaseTest created missing db file: %v", err)
 	}
 
-	// Engine mismatch is rejected without touching the DB.
-	if _, err := rt.DatabaseTest(ctx, DatabaseRequest{Engine: "postgres", SQLitePath: backupPath}); err == nil {
-		t.Fatal("engine mismatch accepted")
-	} else if !errors.Is(err, domain.ErrInvalid) {
-		t.Fatalf("engine mismatch error = %v, want ErrInvalid", err)
-	}
-	if err := rt.DatabaseApply(ctx, DatabaseRequest{Engine: "postgres", SQLitePath: backupPath}); err == nil || !errors.Is(err, domain.ErrInvalid) {
-		t.Fatalf("DatabaseApply engine mismatch = %v", err)
-	}
-
 	// Mismatched installation identity is rejected.
 	otherPath := filepath.Join(t.TempDir(), "other.db")
 	other := openTestStore(t, ctx, otherPath, "inst_other")
 	if err := other.Close(); err != nil {
 		t.Fatalf("close other: %v", err)
 	}
-	res, err = rt.DatabaseTest(ctx, DatabaseRequest{Engine: "sqlite", SQLitePath: otherPath})
+	res, err = rt.DatabaseTest(ctx, DatabaseRequest{SQLitePath: otherPath})
 	if err != nil {
 		t.Fatalf("DatabaseTest other: %v", err)
 	}
@@ -151,7 +138,7 @@ func TestDegradedStartupDatabaseTestAndApply(t *testing.T) {
 	assertCheckMessage(t, res.Checks, "installation_mismatch")
 
 	// Empty/mismatched DB must not replace the installation.
-	if err := rt.DatabaseApply(ctx, DatabaseRequest{Engine: "sqlite", SQLitePath: otherPath}); err == nil {
+	if err := rt.DatabaseApply(ctx, DatabaseRequest{SQLitePath: otherPath}); err == nil {
 		t.Fatal("DatabaseApply accepted mismatched db")
 	}
 	if rt.Ready() || rt.InitError() != initErrDatabaseUnavailable {
@@ -163,7 +150,7 @@ func TestDegradedStartupDatabaseTestAndApply(t *testing.T) {
 	}
 
 	// Apply valid restored copy repairs the installation.
-	if err := rt.DatabaseApply(ctx, DatabaseRequest{Engine: "sqlite", SQLitePath: backupPath}); err != nil {
+	if err := rt.DatabaseApply(ctx, DatabaseRequest{SQLitePath: backupPath}); err != nil {
 		t.Fatalf("DatabaseApply restored: %v", err)
 	}
 	if !rt.Ready() || rt.InitError() != "" {
@@ -181,7 +168,7 @@ func TestDegradedStartupDatabaseTestAndApply(t *testing.T) {
 		profileAfter.PublicBaseURL != profileBefore.PublicBaseURL {
 		t.Fatalf("profile after apply = %+v", profileAfter)
 	}
-	res, err = rt.DatabaseTest(ctx, DatabaseRequest{Engine: "sqlite", SQLitePath: backupPath})
+	res, err = rt.DatabaseTest(ctx, DatabaseRequest{SQLitePath: backupPath})
 	if err != nil || !res.OK {
 		t.Fatalf("DatabaseTest after apply = %+v err=%v", res, err)
 	}
@@ -192,7 +179,7 @@ func TestDegradedStartupDatabaseTestAndApply(t *testing.T) {
 
 	// A later bad apply preserves the healthy Core and profile.
 	coreBefore, _ := rt.Core()
-	if err := rt.DatabaseApply(ctx, DatabaseRequest{Engine: "sqlite", SQLitePath: otherPath}); err == nil {
+	if err := rt.DatabaseApply(ctx, DatabaseRequest{SQLitePath: otherPath}); err == nil {
 		t.Fatal("second bad apply succeeded")
 	}
 	coreAfter, err := rt.Core()
@@ -203,7 +190,7 @@ func TestDegradedStartupDatabaseTestAndApply(t *testing.T) {
 	if err != nil || profileAfter.Database.SQLitePath != backupPath {
 		t.Fatalf("failed apply changed healthy profile: %+v err=%v", profileAfter, err)
 	}
-	if err := rt.DatabaseApply(ctx, DatabaseRequest{Engine: "sqlite", SQLitePath: missingPath}); err == nil {
+	if err := rt.DatabaseApply(ctx, DatabaseRequest{SQLitePath: missingPath}); err == nil {
 		t.Fatal("apply missing path succeeded")
 	}
 	if _, err := os.Stat(missingPath); !os.IsNotExist(err) {
@@ -217,10 +204,10 @@ func TestDatabaseOperationsRequireInitializedProfile(t *testing.T) {
 	rt := mustRuntime(t, ctx, t.TempDir(), &bytes.Buffer{})
 	defer rt.Close()
 	path := filepath.Join(t.TempDir(), "db.sqlite")
-	if _, err := rt.DatabaseTest(ctx, DatabaseRequest{Engine: "sqlite", SQLitePath: path}); err == nil {
+	if _, err := rt.DatabaseTest(ctx, DatabaseRequest{SQLitePath: path}); err == nil {
 		t.Fatal("DatabaseTest on uninitialized runtime succeeded")
 	}
-	if err := rt.DatabaseApply(ctx, DatabaseRequest{Engine: "sqlite", SQLitePath: path}); err == nil {
+	if err := rt.DatabaseApply(ctx, DatabaseRequest{SQLitePath: path}); err == nil {
 		t.Fatal("DatabaseApply on uninitialized runtime succeeded")
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {

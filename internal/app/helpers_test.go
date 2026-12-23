@@ -105,7 +105,7 @@ func newInstallation(t *testing.T, ctx context.Context) *testInstallation {
 		Listener:      bootstrap.ListenerConfig{Host: "127.0.0.1", Port: port},
 		PublicBaseURL: "https://mail.example.test",
 		DataDir:       dataDir,
-		Database:      bootstrap.DBConfig{Engine: "sqlite", SQLitePath: dbPath},
+		Database:      bootstrap.DBConfig{SQLitePath: dbPath},
 	})
 	if err != nil {
 		rt.Close()

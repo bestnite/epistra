@@ -2,10 +2,8 @@ package store
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -95,42 +93,6 @@ func openTestSQLite(t testing.TB) *Store {
 	return sqlite
 }
 
-func openTestPostgres(t testing.TB) *Store {
-	t.Helper()
-	dsn := os.Getenv("MAIL_TEST_PG_DSN")
-	if dsn == "" {
-		t.Skip("MAIL_TEST_PG_DSN not set")
-	}
-	ctx := testCtx(t)
-	st, err := OpenPostgres(ctx, dsn, 4)
-	noErr(t, err)
-	s := st.(*Store)
-	t.Cleanup(func() { _ = s.Close() })
-	// Each subtest gets a fresh schema. The migration test intentionally leaves
-	// a newer schema version row behind, so drop app tables before migrating.
-	noErr(t, dropPostgresTestTables(ctx, s.db))
-	noErr(t, s.Migrate(ctx))
-	return s
-}
-
-var postgresTestTables = []string{
-	"schema_migrations", "meta", "mailboxes", "mailbox_credentials", "folders",
-	"messages", "message_folders", "message_refs", "message_headers",
-	"sync_states", "arrivals", "settings", "drafts", "uploads", "send_attempts",
-	"destinations", "rules", "notification_jobs", "notify_links", "sessions",
-	"oauth_states", "unsubscribe_attempts", "receipts", "content_jobs",
-	"mcp_tokens", "ai_summaries", "ai_config",
-}
-
-func dropPostgresTestTables(ctx context.Context, db *sql.DB) error {
-	quoted := make([]string, len(postgresTestTables))
-	for i, name := range postgresTestTables {
-		quoted[i] = name
-	}
-	_, err := db.ExecContext(ctx, `DROP TABLE IF EXISTS `+strings.Join(quoted, ", ")+` CASCADE`)
-	return err
-}
-
 func runStoreSuite(t *testing.T, open storeOpener) {
 	tests := []struct {
 		name string
@@ -162,13 +124,6 @@ func runStoreSuite(t *testing.T, open storeOpener) {
 
 func TestSQLiteStore(t *testing.T) {
 	runStoreSuite(t, openTestSQLite)
-}
-
-func TestPostgresStore(t *testing.T) {
-	if os.Getenv("MAIL_TEST_PG_DSN") == "" {
-		t.Skip("MAIL_TEST_PG_DSN not set")
-	}
-	runStoreSuite(t, openTestPostgres)
 }
 
 func TestSQLitePragmasAndPathSafety(t *testing.T) {
@@ -205,13 +160,7 @@ func TestSQLitePragmasAndPathSafety(t *testing.T) {
 	if _, err := OpenSQLite(ctx, dir, 1); err == nil {
 		t.Fatal("OpenSQLite on a directory succeeded")
 	}
-	if _, err := Open(ctx, OpenOptions{Engine: "unknown"}); err == nil {
-		t.Fatal("Open with unknown engine succeeded")
-	}
-	if _, err := Open(ctx, OpenOptions{Engine: EnginePostgres, PostgresDSN: ""}); err == nil {
-		t.Fatal("OpenPostgres with empty dsn succeeded")
-	}
-	mem, err := Open(ctx, OpenOptions{Engine: EngineSQLite, SQLitePath: ":memory:", MaxOpenConns: 1})
+	mem, err := OpenSQLite(ctx, ":memory:", 1)
 	noErr(t, err)
 	defer mem.Close()
 	noErr(t, mem.Migrate(ctx))
@@ -228,9 +177,6 @@ func testMigrationsMetaInstallation(t *testing.T, s *Store) {
 	noErr(t, Migrate(ctx, s))
 	noErr(t, s.Migrate(ctx))
 	noErr(t, s.Ping(ctx))
-	if s.Engine() != EngineSQLite && s.Engine() != EnginePostgres {
-		t.Fatalf("unexpected engine %q", s.Engine())
-	}
 
 	version, err := s.Meta().Get(ctx, "schema_version")
 	noErr(t, err)
@@ -256,11 +202,7 @@ func testMigrationsMetaInstallation(t *testing.T, s *Store) {
 	}
 	inList := strings.Join(quoted, ",")
 	var tableCount int64
-	if s.Engine() == EngineSQLite {
-		noErr(t, s.queryRow(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN (`+inList+`)`).Scan(&tableCount))
-	} else {
-		noErr(t, s.queryRow(ctx, `SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = current_schema() AND table_name IN (`+inList+`)`).Scan(&tableCount))
-	}
+	noErr(t, s.queryRow(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN (`+inList+`)`).Scan(&tableCount))
 	if tableCount != int64(len(wantTables)) {
 		t.Fatalf("table count = %d, want %d", tableCount, len(wantTables))
 	}

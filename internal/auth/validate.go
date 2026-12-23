@@ -1,8 +1,6 @@
 package auth
 
 import (
-	"crypto/x509"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"net"
@@ -17,14 +15,7 @@ import (
 	"mail/internal/domain"
 )
 
-const (
-	minConnectTimeoutSeconds = 1
-	maxConnectTimeoutSeconds = 120
-	minPoolSize              = 1
-	maxPoolSize              = 64
-	maxPostgresFieldLen      = 128
-	maxCACertPEMBytes        = 1 << 20
-)
+const ()
 
 func validatePassword(field, password string) error {
 	if strings.TrimSpace(password) == "" {
@@ -178,122 +169,9 @@ func validateAbsoluteCleanPath(field, value string) error {
 	return nil
 }
 
-func validateRequiredText(field, value string, maxLen int) error {
-	if value == "" || strings.TrimSpace(value) == "" {
-		return domain.WrapField(field, "value is required")
+func validateDatabaseConfig(db bootstrap.DBConfig) (bootstrap.DBConfig, error) {
+	if err := validateAbsoluteCleanPath("database.sqlitePath", db.SQLitePath); err != nil {
+		return bootstrap.DBConfig{}, err
 	}
-	if !utf8.ValidString(value) || containsControl(value) {
-		return domain.WrapField(field, "value contains invalid characters")
-	}
-	if value != strings.TrimSpace(value) {
-		return domain.WrapField(field, "value must not have leading or trailing whitespace")
-	}
-	if utf8.RuneCountInString(value) > maxLen {
-		return domain.WrapField(field, fmt.Sprintf("value must be at most %d characters", maxLen))
-	}
-	return nil
-}
-
-func validateCACertPEM(text string) error {
-	if strings.TrimSpace(text) == "" {
-		return errors.New("CA certificate PEM is required")
-	}
-	if len(text) > maxCACertPEMBytes {
-		return errors.New("CA certificate PEM is too large")
-	}
-	rest := []byte(text)
-	count := 0
-	for {
-		var block *pem.Block
-		block, rest = pem.Decode(rest)
-		if block == nil {
-			break
-		}
-		if block.Type != "CERTIFICATE" {
-			return errors.New("CA certificate PEM must contain only CERTIFICATE blocks")
-		}
-		cert, err := x509.ParseCertificate(block.Bytes)
-		if err != nil || cert == nil {
-			return errors.New("CA certificate PEM is invalid")
-		}
-		count++
-	}
-	if count == 0 {
-		return errors.New("CA certificate PEM is invalid")
-	}
-	if strings.TrimSpace(string(rest)) != "" {
-		return errors.New("CA certificate PEM contains unrecognized data")
-	}
-	return nil
-}
-
-func validateDatabaseConfig(db bootstrap.DBConfig, dbPassword string) (bootstrap.DBConfig, string, error) {
-	switch db.Engine {
-	case "sqlite":
-		if err := validateAbsoluteCleanPath("database.sqlitePath", db.SQLitePath); err != nil {
-			return bootstrap.DBConfig{}, "", err
-		}
-		return bootstrap.DBConfig{Engine: "sqlite", SQLitePath: db.SQLitePath}, "", nil
-	case "postgres":
-		var fields []domain.FieldError
-		pg := db.Postgres
-		if err := validateHostValue(pg.Host, false); err != nil {
-			fields = append(fields, domain.FieldError{Field: "database.postgres.host", Message: err.Error()})
-		}
-		if pg.Port < 1 || pg.Port > 65535 {
-			fields = append(fields, domain.FieldError{Field: "database.postgres.port", Message: "port must be between 1 and 65535"})
-		}
-		if err := validateRequiredText("database.postgres.database", pg.Database, maxPostgresFieldLen); err != nil {
-			fields = appendValidationField(fields, err, "database.postgres.database")
-		}
-		if err := validateRequiredText("database.postgres.user", pg.User, maxPostgresFieldLen); err != nil {
-			fields = appendValidationField(fields, err, "database.postgres.user")
-		}
-		if pg.SSLMode != "verify-ca" && pg.SSLMode != "verify-full" {
-			fields = append(fields, domain.FieldError{Field: "database.postgres.sslMode", Message: "sslMode must be verify-ca or verify-full"})
-		}
-		if err := validateCACertPEM(pg.CACertPEM); err != nil {
-			fields = append(fields, domain.FieldError{Field: "database.postgres.caCertPem", Message: err.Error()})
-		}
-		if pg.ConnectTimeoutSeconds < minConnectTimeoutSeconds || pg.ConnectTimeoutSeconds > maxConnectTimeoutSeconds {
-			fields = append(fields, domain.FieldError{
-				Field:   "database.postgres.connectTimeoutSeconds",
-				Message: fmt.Sprintf("connectTimeoutSeconds must be between %d and %d", minConnectTimeoutSeconds, maxConnectTimeoutSeconds),
-			})
-		}
-		if pg.PoolSize < minPoolSize || pg.PoolSize > maxPoolSize {
-			fields = append(fields, domain.FieldError{
-				Field:   "database.postgres.poolSize",
-				Message: fmt.Sprintf("poolSize must be between %d and %d", minPoolSize, maxPoolSize),
-			})
-		}
-		if len(fields) > 0 {
-			return bootstrap.DBConfig{}, "", &domain.ValidationError{Fields: fields}
-		}
-		normalized := bootstrap.DBConfig{
-			Engine: "postgres",
-			Postgres: bootstrap.PostgresConfig{
-				Host:                  pg.Host,
-				Port:                  pg.Port,
-				Database:              pg.Database,
-				User:                  pg.User,
-				PasswordCipher:        "",
-				SSLMode:               pg.SSLMode,
-				CACertPEM:             strings.TrimSpace(pg.CACertPEM),
-				ConnectTimeoutSeconds: pg.ConnectTimeoutSeconds,
-				PoolSize:              pg.PoolSize,
-			},
-		}
-		return normalized, dbPassword, nil
-	default:
-		return bootstrap.DBConfig{}, "", domain.WrapField("database.engine", `engine must be "sqlite" or "postgres"`)
-	}
-}
-
-func appendValidationField(fields []domain.FieldError, err error, fallbackField string) []domain.FieldError {
-	var verr *domain.ValidationError
-	if errors.As(err, &verr) {
-		return append(fields, verr.Fields...)
-	}
-	return append(fields, domain.FieldError{Field: fallbackField, Message: err.Error()})
+	return bootstrap.DBConfig{SQLitePath: db.SQLitePath}, nil
 }

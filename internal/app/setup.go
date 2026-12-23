@@ -35,12 +35,10 @@ type Check struct {
 
 // SetupValidateRequest carries the wizard fields validated together.
 type SetupValidateRequest struct {
-	Listener         bootstrap.ListenerConfig `json:"listener"`
-	PublicBaseURL    string                   `json:"publicBaseUrl"`
-	DataDir          string                   `json:"dataDir"`
-	Database         bootstrap.DBConfig       `json:"database"`
-	DatabasePassword string                   `json:"databasePassword"`
-	ApprovePrivate   bool                     `json:"approvePrivate"`
+	Listener      bootstrap.ListenerConfig `json:"listener"`
+	PublicBaseURL string                   `json:"publicBaseUrl"`
+	DataDir       string                   `json:"dataDir"`
+	Database      bootstrap.DBConfig       `json:"database"`
 }
 
 // SetupValidation is the result of SetupValidate.
@@ -52,7 +50,6 @@ type SetupValidation struct {
 
 type setupValidationRecord struct {
 	Fingerprint string
-	Approved    bool
 	ValidatedAt time.Time
 }
 
@@ -69,14 +66,9 @@ func setupPendingFingerprint(p *auth.PendingSetup) string {
 		return ""
 	}
 	h := sha256.New()
-	pg := p.Database.Postgres
-	fmt.Fprintf(h, "listener\x00%s\x00%d\x00public\x00%s\x00data\x00%s\x00engine\x00%s\x00sqlite\x00%s\x00pg\x00%s\x00%d\x00%s\x00%s\x00%s\x00%d\x00%d\x00%s\x00",
+	fmt.Fprintf(h, "listener\x00%s\x00%d\x00public\x00%s\x00data\x00%s\x00sqlite\x00%s\x00",
 		p.Listener.Host, p.Listener.Port, p.PublicBaseURL, p.DataDir,
-		p.Database.Engine, p.Database.SQLitePath,
-		pg.Host, pg.Port, pg.Database, pg.User, pg.SSLMode,
-		pg.ConnectTimeoutSeconds, pg.PoolSize, pg.CACertPEM)
-	pw := sha256.Sum256([]byte(p.DBPasswordPlain))
-	h.Write(pw[:])
+		p.Database.SQLitePath)
 	return hex.EncodeToString(h.Sum(nil))
 }
 
@@ -154,7 +146,7 @@ func (r *Runtime) SetupValidate(ctx context.Context, setupSessionID string, req 
 	if err := collect(r.localAut.SetSetupDataDir(ctx, setupSessionID, req.DataDir)); err != nil {
 		return nil, err
 	}
-	if err := collect(r.localAut.SetSetupDatabase(ctx, setupSessionID, req.Database, req.DatabasePassword)); err != nil {
+	if err := collect(r.localAut.SetSetupDatabase(ctx, setupSessionID, req.Database)); err != nil {
 		return nil, err
 	}
 	if len(fields) > 0 {
@@ -171,7 +163,7 @@ func (r *Runtime) SetupValidate(ctx context.Context, setupSessionID string, req 
 	checks = append(checks, r.checkSetupListenerBind(pending.Listener))
 	checks = append(checks, Check{Name: "public_url", OK: true})
 	checks = append(checks, checkDataDirWritable(pending.DataDir))
-	dbCheck, err := r.checkSetupDatabase(ctx, pending, req.ApprovePrivate)
+	dbCheck, err := r.checkSetupDatabase(ctx, pending)
 	if err != nil {
 		return nil, err
 	}
@@ -188,7 +180,6 @@ func (r *Runtime) SetupValidate(ctx context.Context, setupSessionID string, req 
 	if allOK {
 		r.rememberSetupValidated(setupSessionID, &setupValidationRecord{
 			Fingerprint: setupPendingFingerprint(pending),
-			Approved:    req.ApprovePrivate,
 			ValidatedAt: time.Now().UTC(),
 		})
 	} else {
@@ -255,129 +246,73 @@ func checkDataDirWritable(dir string) Check {
 	return check
 }
 
-func (r *Runtime) checkSetupDatabase(ctx context.Context, pending *auth.PendingSetup, approvePrivate bool) (Check, error) {
+func (r *Runtime) checkSetupDatabase(ctx context.Context, pending *auth.PendingSetup) (Check, error) {
 	check := Check{Name: "database"}
 	db := pending.Database
-	switch db.Engine {
-	case store.EngineSQLite:
-		path := db.SQLitePath
-		if err := validateAbsoluteCleanPath(path); err != nil {
-			check.Message = msgDatabaseUnavailable
-			return check, nil
-		}
-		parent := filepath.Dir(path)
-		if fi, err := os.Stat(parent); err == nil {
-			if !fi.IsDir() {
-				check.Message = msgDatabaseNotWritable2
-				return check, nil
-			}
-		} else if errors.Is(err, os.ErrNotExist) {
-			if err := os.MkdirAll(parent, 0o700); err != nil {
-				check.Message = msgDatabaseNotWritable2
-				return check, nil
-			}
-		} else {
-			check.Message = msgDatabaseNotWritable2
-			return check, nil
-		}
-		tmp, err := os.CreateTemp(parent, ".mail-db-check-*")
-		if err != nil {
-			check.Message = msgDatabaseNotWritable2
-			return check, nil
-		}
-		name := tmp.Name()
-		_ = tmp.Close()
-		_ = os.Remove(name)
-
-		fi, err := os.Stat(path)
-		if errors.Is(err, os.ErrNotExist) {
-			check.OK = true
-			return check, nil
-		}
-		if err != nil {
-			check.Message = msgDatabaseUnavailable
-			return check, nil
-		}
-		if fi.IsDir() {
-			check.Message = msgDatabaseNotEmpty
-			return check, nil
-		}
-		if fi.Size() == 0 {
-			check.OK = true
-			return check, nil
-		}
-		insp, err := inspectSQLiteFile(ctx, path)
-		if err != nil {
-			if ctx.Err() != nil {
-				return check, ctx.Err()
-			}
-			check.Message = msgDatabaseUnavailable
-			return check, nil
-		}
-		if insp.NotSQLite {
-			check.Message = msgDatabaseNotEmpty
-			return check, nil
-		}
-		if msg := setupSchemaProblem(insp); msg != "" {
-			check.Message = msg
-			return check, nil
-		}
-		check.OK = true
-		return check, nil
-	case store.EnginePostgres:
-		pg := db.Postgres
-		private, err := resolveEndpointPrivacy(ctx, pg.Host)
-		if err != nil {
-			if ctx.Err() != nil {
-				return check, ctx.Err()
-			}
-			check.Message = msgConnectionFailed
-			return check, nil
-		}
-		if private && !approvePrivate {
-			check.Message = msgPrivateNeedsApproval
-			return check, nil
-		}
-		probe, cleanup, err := openPGProbe(ctx, pg, pending.DBPasswordPlain)
-		if err != nil {
-			if ctx.Err() != nil {
-				return check, ctx.Err()
-			}
-			check.Message = msgConnectionFailed
-			return check, nil
-		}
-		defer cleanup()
-		qctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-		defer cancel()
-		if err := checkPGPrivileges(qctx, probe); err != nil {
-			if ctx.Err() != nil {
-				return check, ctx.Err()
-			}
-			if errors.Is(err, errInsufficientPrivileges) {
-				check.Message = msgInsufficientPrivs
-			} else {
-				check.Message = msgConnectionFailed
-			}
-			return check, nil
-		}
-		insp, err := inspectPostgresDB(qctx, probe)
-		if err != nil {
-			if ctx.Err() != nil {
-				return check, ctx.Err()
-			}
-			check.Message = msgConnectionFailed
-			return check, nil
-		}
-		if msg := setupSchemaProblem(insp); msg != "" {
-			check.Message = msg
-			return check, nil
-		}
-		check.OK = true
-		return check, nil
-	default:
+	path := db.SQLitePath
+	if err := validateAbsoluteCleanPath(path); err != nil {
 		check.Message = msgDatabaseUnavailable
 		return check, nil
 	}
+	parent := filepath.Dir(path)
+	if fi, err := os.Stat(parent); err == nil {
+		if !fi.IsDir() {
+			check.Message = msgDatabaseNotWritable2
+			return check, nil
+		}
+	} else if errors.Is(err, os.ErrNotExist) {
+		if err := os.MkdirAll(parent, 0o700); err != nil {
+			check.Message = msgDatabaseNotWritable2
+			return check, nil
+		}
+	} else {
+		check.Message = msgDatabaseNotWritable2
+		return check, nil
+	}
+	tmp, err := os.CreateTemp(parent, ".mail-db-check-*")
+	if err != nil {
+		check.Message = msgDatabaseNotWritable2
+		return check, nil
+	}
+	name := tmp.Name()
+	_ = tmp.Close()
+	_ = os.Remove(name)
+
+	fi, err := os.Stat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		check.OK = true
+		return check, nil
+	}
+	if err != nil {
+		check.Message = msgDatabaseUnavailable
+		return check, nil
+	}
+	if fi.IsDir() {
+		check.Message = msgDatabaseNotEmpty
+		return check, nil
+	}
+	if fi.Size() == 0 {
+		check.OK = true
+		return check, nil
+	}
+	insp, err := inspectSQLiteFile(ctx, path)
+	if err != nil {
+		if ctx.Err() != nil {
+			return check, ctx.Err()
+		}
+		check.Message = msgDatabaseUnavailable
+		return check, nil
+	}
+	if insp.NotSQLite {
+		check.Message = msgDatabaseNotEmpty
+		return check, nil
+	}
+	if msg := setupSchemaProblem(insp); msg != "" {
+		check.Message = msg
+		return check, nil
+	}
+	check.OK = true
+	return check, nil
 }
 
 // setupSchemaProblem applies the same acceptance rule during validation and
@@ -418,16 +353,7 @@ func validatePendingComplete(p *auth.PendingSetup) error {
 		fields = append(fields, domain.FieldError{Field: "dataDir", Message: "data directory has not been set"})
 	}
 	db := p.Database
-	okDB := false
-	switch db.Engine {
-	case store.EngineSQLite:
-		okDB = db.SQLitePath != ""
-	case store.EnginePostgres:
-		pg := db.Postgres
-		okDB = pg.Host != "" && pg.Port > 0 && pg.Database != "" && pg.User != "" &&
-			(pg.SSLMode == "verify-ca" || pg.SSLMode == "verify-full") && pg.CACertPEM != ""
-	}
-	if !okDB {
+	if db.SQLitePath == "" {
 		fields = append(fields, domain.FieldError{Field: "database", Message: "database has not been validated"})
 	}
 	if len(p.MasterKey) != 32 || p.RecoveryHash == "" {
@@ -484,20 +410,9 @@ func (r *Runtime) SetupActivate(ctx context.Context, setupSessionID string) erro
 		}
 	}()
 
-	var st domain.Store
-	switch pending.Database.Engine {
-	case store.EngineSQLite:
-		st, err = openSetupSQLite(ctx, pending.Database.SQLitePath)
-		if err != nil {
-			return err
-		}
-	case store.EnginePostgres:
-		st, err = r.openSetupPostgres(ctx, pending, rec)
-		if err != nil {
-			return err
-		}
-	default:
-		return domain.WrapField("database.engine", `engine must be "sqlite" or "postgres"`)
+	st, err := openSetupSQLite(ctx, pending.Database.SQLitePath)
+	if err != nil {
+		return err
 	}
 	closeStore := func() {
 		if st != nil {
@@ -597,50 +512,6 @@ func openSetupSQLite(ctx context.Context, path string) (domain.Store, error) {
 	st, err := store.OpenSQLite(ctx, path, 2)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %s", domain.ErrUnavailable, msgDatabaseUnavailable)
-	}
-	if err := st.Migrate(ctx); err != nil {
-		_ = st.Close()
-		if errors.Is(err, domain.ErrUnsupported) {
-			return nil, fmt.Errorf("%w: %s", domain.ErrConflict, msgSchemaIncompatible)
-		}
-		return nil, fmt.Errorf("%w: %s", domain.ErrUnavailable, msgDatabaseUnavailable)
-	}
-	return st, nil
-}
-
-func (r *Runtime) openSetupPostgres(ctx context.Context, pending *auth.PendingSetup, rec *setupValidationRecord) (domain.Store, error) {
-	pg := pending.Database.Postgres
-	private, err := resolveEndpointPrivacy(ctx, pg.Host)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %s", domain.ErrUnavailable, msgConnectionFailed)
-	}
-	if private && !rec.Approved {
-		return nil, domain.NewFieldError("approvePrivate", msgPrivateNeedsApproval)
-	}
-	probe, cleanup, err := openPGProbe(ctx, pg, pending.DBPasswordPlain)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %s", domain.ErrUnavailable, msgConnectionFailed)
-	}
-	qctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	err = checkPGPrivileges(qctx, probe)
-	var insp dbInspection
-	if err == nil {
-		insp, err = inspectPostgresDB(qctx, probe)
-	}
-	cancel()
-	cleanup()
-	if err != nil {
-		if errors.Is(err, errInsufficientPrivileges) {
-			return nil, fmt.Errorf("%w: %s", domain.ErrForbidden, msgInsufficientPrivs)
-		}
-		return nil, fmt.Errorf("%w: %s", domain.ErrUnavailable, msgConnectionFailed)
-	}
-	if msg := setupSchemaProblem(insp); msg != "" {
-		return nil, fmt.Errorf("%w: %s", domain.ErrConflict, msg)
-	}
-	st, err := openPostgresStore(ctx, pg, pending.DBPasswordPlain, pg.PoolSize)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %s", domain.ErrUnavailable, msgConnectionFailed)
 	}
 	if err := st.Migrate(ctx); err != nil {
 		_ = st.Close()

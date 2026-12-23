@@ -6,8 +6,6 @@
   import { cn, copyText, isEmail } from '$lib/utils';
   import Button from '$lib/components/ui/Button.svelte';
   import Input from '$lib/components/ui/Input.svelte';
-  import Textarea from '$lib/components/ui/Textarea.svelte';
-  import Select from '$lib/components/ui/Select.svelte';
   import Checkbox from '$lib/components/ui/Checkbox.svelte';
   import Badge from '$lib/components/ui/Badge.svelte';
   import Link from '$lib/components/ui/Link.svelte';
@@ -50,20 +48,9 @@
   let serverError = $state('');
 
   // Step 3
-  let engine = $state<'sqlite' | 'postgres'>('sqlite');
   let customSQLitePath = $state<string>();
   const defaultSQLitePath = $derived(`${dataDir.trim().replace(/\/+$/, '')}/mail.db`);
   const sqlitePath = $derived(customSQLitePath ?? defaultSQLitePath);
-  let pgHost = $state('');
-  let pgPort = $state(5432);
-  let pgDatabase = $state('');
-  let pgUser = $state('');
-  let pgPassword = $state('');
-  let pgSslMode = $state('verify-full');
-  let pgCaCert = $state('');
-  let pgTimeout = $state(10);
-  let pgPoolSize = $state(8);
-  let approvePrivate = $state(false);
   let dbBusy = $state(false);
   let dbError = $state('');
   let validation = $state<SetupValidateResult | null>(null);
@@ -102,19 +89,7 @@
   const listenerValid = $derived(
     host.trim().length > 0 && Number.isInteger(port) && port >= 1 && port <= 65535 && isValidBaseUrl(publicBaseUrl) && dataDir.trim().length > 0
   );
-  const dbFieldsValid = $derived.by(() => {
-    if (engine === 'sqlite') return sqlitePath.trim().length > 0;
-    return (
-      pgHost.trim().length > 0 &&
-      Number.isInteger(pgPort) &&
-      pgPort >= 1 &&
-      pgPort <= 65535 &&
-      pgDatabase.trim().length > 0 &&
-      pgUser.trim().length > 0 &&
-      pgPassword.length > 0 &&
-      (pgSslMode === 'verify-full' || pgSslMode === 'verify-ca')
-    );
-  });
+  const dbFieldsValid = $derived(sqlitePath.trim().length > 0);
 
   $effect(() => {
     void loadStatus();
@@ -252,32 +227,14 @@
       dbError = t('setup.validateFailed');
       return;
     }
-    if (engine === 'sqlite' && !sqlitePath.trim().startsWith('/')) return;
+    if (!sqlitePath.trim().startsWith('/')) return;
     dbBusy = true;
     try {
-      const database =
-        engine === 'sqlite'
-          ? { engine, sqlitePath: sqlitePath.trim() }
-          : {
-              engine,
-              postgres: {
-                host: pgHost.trim(),
-                port: pgPort,
-                database: pgDatabase.trim(),
-                user: pgUser.trim(),
-                sslMode: pgSslMode,
-                caCert: pgCaCert.trim() || undefined,
-                connectTimeoutSeconds: pgTimeout,
-                poolSize: pgPoolSize
-              }
-            };
       const res = await api.setup.validate({
         listener: { host: host.trim(), port },
         publicBaseUrl: publicBaseUrl.trim(),
         dataDir: dataDir.trim(),
-        database,
-        databasePassword: engine === 'postgres' ? pgPassword : undefined,
-        approvePrivate: engine === 'postgres' ? approvePrivate : undefined
+        database: { sqlitePath: sqlitePath.trim() }
       });
       validation = res;
       if (!res.ok) {
@@ -502,61 +459,13 @@
         {:else if step === 3}
           <div>
             <h2 class="text-base font-semibold">{t('setup.databaseTitle')}</h2>
-            <p class="mt-1 text-xs text-muted-foreground">{t('setup.databaseHint')}</p>
           </div>
           {#if dbError}<Banner variant="destructive">{dbError}</Banner>{/if}
-          <div class="grid max-w-3xl gap-3 sm:grid-cols-2" role="radiogroup" aria-label={t('setup.databaseTitle')} inert={dbBusy}>
-            <button type="button" role="radio" aria-checked={engine === 'sqlite'} onclick={() => { engine = 'sqlite'; validation = null; }}
-              class={cn('flex items-start gap-2.5 rounded-lg border p-3 text-left transition-colors', engine === 'sqlite' ? 'border-primary bg-accent' : 'border-border hover:bg-muted/60')}>
-              <Database class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-              <span><span class="block text-sm font-medium">{t('setup.databaseSqlite')}</span><span class="mt-0.5 block text-xs text-muted-foreground">{t('setup.databaseSqliteHint')}</span></span>
-            </button>
-            <button type="button" role="radio" aria-checked={engine === 'postgres'} onclick={() => { engine = 'postgres'; validation = null; }}
-              class={cn('flex items-start gap-2.5 rounded-lg border p-3 text-left transition-colors', engine === 'postgres' ? 'border-primary bg-accent' : 'border-border hover:bg-muted/60')}>
-              <Database class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-              <span><span class="block text-sm font-medium">{t('setup.databasePostgres')}</span><span class="mt-0.5 block text-xs text-muted-foreground">{t('setup.databasePostgresHint')}</span></span>
-            </button>
-          </div>
-
           <form class="grid max-w-3xl gap-4 sm:grid-cols-2" inert={dbBusy} onsubmit={(e) => { e.preventDefault(); testDatabase(); }} oninput={() => { if (validation) validation = null; }}>
-            {#if engine === 'sqlite'}
-              <FormField label={t('setup.sqlitePath')} id="setup-sqlite" required className="sm:col-span-2" error={pathError(sqlitePath, 'database.sqlitePath')}>
-                <Input id="setup-sqlite" className="font-mono" bind:value={() => sqlitePath, (v: string) => customSQLitePath = v === defaultSQLitePath ? undefined : v}
-                  oninput={() => delete fieldErrors['database.sqlitePath']} invalid={!!pathError(sqlitePath, 'database.sqlitePath')} />
-              </FormField>
-            {:else}
-              <FormField label={t('setup.pgHost')} id="setup-pghost" required error={fieldErrors['database.postgres.host'] || ''}>
-                <Input id="setup-pghost" bind:value={pgHost} invalid={!pgHost.trim()} />
-              </FormField>
-              <FormField label={t('setup.pgPort')} id="setup-pgport" required error={fieldErrors['database.postgres.port'] || ''}>
-                <Input id="setup-pgport" type="number" bind:value={pgPort} min={1} max={65535} />
-              </FormField>
-              <FormField label={t('setup.pgDatabase')} id="setup-pgdb" required error={fieldErrors['database.postgres.database'] || ''}>
-                <Input id="setup-pgdb" bind:value={pgDatabase} />
-              </FormField>
-              <FormField label={t('setup.pgUser')} id="setup-pguser" required error={fieldErrors['database.postgres.user'] || ''}>
-                <Input id="setup-pguser" bind:value={pgUser} autocomplete="off" />
-              </FormField>
-              <FormField label={t('setup.pgPassword')} id="setup-pgpass" required error={fieldErrors.databasePassword || ''}>
-                <Input id="setup-pgpass" type="password" bind:value={pgPassword} autocomplete="new-password" />
-              </FormField>
-              <FormField label={t('setup.pgSslMode')} id="setup-pgssl" required>
-                <Select bind:value={pgSslMode} onValueChange={() => validation = null} options={[{ value: 'verify-full', label: t('option.verify-full') }, { value: 'verify-ca', label: t('option.verify-ca') }]} />
-              </FormField>
-              <FormField label={t('setup.pgCaCert')} id="setup-pgca" className="sm:col-span-2" error={fieldErrors['database.postgres.caCert'] || ''}>
-                <Textarea id="setup-pgca" className="font-mono text-xs" rows={3} bind:value={pgCaCert} placeholder="-----BEGIN CERTIFICATE-----" />
-              </FormField>
-              <FormField label={t('setup.pgTimeout')} id="setup-pgtimeout">
-                <Input id="setup-pgtimeout" type="number" bind:value={pgTimeout} min={1} max={120} />
-              </FormField>
-              <FormField label={t('setup.pgPoolSize')} id="setup-pgpool">
-                <Input id="setup-pgpool" type="number" bind:value={pgPoolSize} min={1} max={64} />
-              </FormField>
-              <label class="flex items-start gap-2.5 rounded-md border border-border bg-muted/40 p-2.5 text-xs leading-relaxed sm:col-span-2">
-                <Checkbox bind:checked={approvePrivate} onCheckedChange={() => validation = null} ariaLabel={t('setup.approvePrivate')} />
-                <span>{t('setup.approvePrivate')}</span>
-              </label>
-            {/if}
+            <FormField label={t('setup.sqlitePath')} id="setup-sqlite" required className="sm:col-span-2" error={pathError(sqlitePath, 'database.sqlitePath')}>
+              <Input id="setup-sqlite" className="font-mono" bind:value={() => sqlitePath, (v: string) => customSQLitePath = v === defaultSQLitePath ? undefined : v}
+                oninput={() => delete fieldErrors['database.sqlitePath']} invalid={!!pathError(sqlitePath, 'database.sqlitePath')} />
+            </FormField>
             <div class="flex flex-wrap items-center gap-2 sm:col-span-2">
               <Button variant="outline" type="button" onclick={goPrev}><ArrowLeft class="size-4" aria-hidden="true" /> {t('common.previous')}</Button>
               <Button variant="secondary" type="submit" loading={dbBusy} disabled={!dbFieldsValid}>{dbBusy ? t('setup.testing') : t('setup.testDatabase')}</Button>
@@ -650,7 +559,7 @@
             <dt class="text-muted-foreground">{t('setup.summaryServer')}</dt>
             <dd class="font-mono">{host}:{port} · {publicBaseUrl} · {dataDir}</dd>
             <dt class="text-muted-foreground">{t('setup.summaryDatabase')}</dt>
-            <dd>{engine === 'sqlite' ? `SQLite · ${sqlitePath}` : `PostgreSQL · ${pgHost}:${pgPort}/${pgDatabase}`}</dd>
+            <dd>SQLite · {sqlitePath}</dd>
             <dt class="text-muted-foreground">{t('setup.summaryMasterKey')}</dt>
             <dd>{keyResult?.fingerprint || t('setup.summaryReady')}</dd>
             <dt class="text-muted-foreground">{t('setup.recoveryTitle')}</dt>

@@ -1,5 +1,5 @@
-// Package store implements the persistence contract in internal/domain for
-// both pure-Go SQLite and PostgreSQL.
+// Package store implements the persistence contract in internal/domain with
+// pure-Go SQLite.
 package store
 
 import (
@@ -15,26 +15,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgconn"
-	_ "github.com/jackc/pgx/v5/stdlib"
 	"modernc.org/sqlite"
 
 	"mail/internal/domain"
 )
-
-// Engine names accepted by OpenOptions.
-const (
-	EngineSQLite   = "sqlite"
-	EnginePostgres = "postgres"
-)
-
-// OpenOptions selects the database engine and connection settings.
-type OpenOptions struct {
-	Engine       string // "sqlite" or "postgres"
-	SQLitePath   string
-	PostgresDSN  string
-	MaxOpenConns int
-}
 
 // UniqueError reports a uniqueness/primary-key violation as a conflict. It
 // wraps domain.ErrConflict so callers may use either errors.Is or errors.As.
@@ -54,11 +38,9 @@ func (e *UniqueError) Unwrap() error { return domain.ErrConflict }
 
 // Store is a root or transaction-scoped domain.Store.
 type Store struct {
-	db      *sql.DB
-	dialect dialect
-	engine  string
-	tx      *sql.Tx
-	search  *searchIndexState
+	db     *sql.DB
+	tx     *sql.Tx
+	search *searchIndexState
 	// searchReadyLocal records that this transaction created or verified the
 	// optional search index. Readiness is published to the root store only
 	// after the transaction commits so a rollback cannot leave a false
@@ -67,25 +49,6 @@ type Store struct {
 }
 
 var _ domain.Store = (*Store)(nil)
-
-type dialect int
-
-const (
-	dialectSQLite dialect = iota
-	dialectPostgres
-)
-
-// Open opens a store for the selected engine without running migrations.
-func Open(ctx context.Context, opts OpenOptions) (domain.Store, error) {
-	switch opts.Engine {
-	case EngineSQLite:
-		return OpenSQLite(ctx, opts.SQLitePath, opts.MaxOpenConns)
-	case EnginePostgres:
-		return OpenPostgres(ctx, opts.PostgresDSN, opts.MaxOpenConns)
-	default:
-		return nil, fmt.Errorf("%w: unknown database engine", domain.ErrInvalid)
-	}
-}
 
 // OpenSQLite opens a SQLite database using modernc.org/sqlite. The parent
 // directory must already exist.
@@ -108,37 +71,8 @@ func OpenSQLite(ctx context.Context, path string, maxConns int) (domain.Store, e
 		return nil, err
 	}
 	return &Store{
-		db:      db,
-		dialect: dialectSQLite,
-		engine:  EngineSQLite,
-		search:  &searchIndexState{},
-	}, nil
-}
-
-// OpenPostgres opens a PostgreSQL database using pgx/v5's pure-Go stdlib
-// driver. DSN/TLS validation is the caller's responsibility.
-func OpenPostgres(ctx context.Context, dsn string, maxConns int) (domain.Store, error) {
-	if strings.TrimSpace(dsn) == "" {
-		return nil, fmt.Errorf("%w: empty postgres dsn", domain.ErrInvalid)
-	}
-	db, err := sql.Open("pgx", dsn)
-	if err != nil {
-		return nil, err
-	}
-	if maxConns <= 0 {
-		maxConns = 4
-	}
-	db.SetMaxOpenConns(maxConns)
-	db.SetMaxIdleConns(maxConns)
-	if err := db.PingContext(ctx); err != nil {
-		_ = db.Close()
-		return nil, err
-	}
-	return &Store{
-		db:      db,
-		dialect: dialectPostgres,
-		engine:  EnginePostgres,
-		search:  &searchIndexState{},
+		db:     db,
+		search: &searchIndexState{},
 	}, nil
 }
 
@@ -184,9 +118,6 @@ func sqliteDSN(path string) (string, error) {
 	return u.String(), nil
 }
 
-// Engine reports "sqlite" or "postgres".
-func (s *Store) Engine() string { return s.engine }
-
 func (s *Store) Ping(ctx context.Context) error {
 	var one int
 	return s.queryRow(ctx, "SELECT 1").Scan(&one)
@@ -223,11 +154,9 @@ func (s *Store) InTx(ctx context.Context, fn func(domain.Store) error) error {
 		state = &searchIndexState{}
 	}
 	ts := &Store{
-		db:      s.db,
-		dialect: s.dialect,
-		engine:  s.engine,
-		tx:      tx,
-		search:  state,
+		db:     s.db,
+		tx:     tx,
+		search: state,
 	}
 	if err := fn(ts); err != nil {
 		return err
@@ -237,11 +166,7 @@ func (s *Store) InTx(ctx context.Context, fn func(domain.Store) error) error {
 	}
 	done = true
 	if ts.searchReadyLocal {
-		if ts.dialect == dialectPostgres {
-			state.pgReady.Store(true)
-		} else {
-			state.sqliteReady.Store(true)
-		}
+		state.sqliteReady.Store(true)
 	}
 	return nil
 }
@@ -257,41 +182,12 @@ func (s *Store) withTx(ctx context.Context, fn func(*Store) error) error {
 
 // Migrate ensures the schema is at the latest known version. It is idempotent.
 func (s *Store) Migrate(ctx context.Context) error {
-	if s.dialect == dialectPostgres && s.tx == nil {
-		// PostgreSQL can build the optional pg_trgm index with
-		// CREATE INDEX CONCURRENTLY, which must run outside a transaction
-		// block. The schema migration commits first, then the index build
-		// runs under its own cross-instance advisory lock without holding
-		// the schema migration transaction open.
-		if err := s.withTx(ctx, func(ts *Store) error { return ts.migrateSchema(ctx) }); err != nil {
-			return err
-		}
-		s.ensurePostgresSearchIndex(ctx)
-		return ctx.Err()
-	}
 	return s.withTx(ctx, func(ts *Store) error {
-		if err := ts.migrateSchema(ctx); err != nil {
-			return err
-		}
-		if ts.dialect == dialectPostgres {
-			// A caller-provided transaction cannot run CREATE INDEX
-			// CONCURRENTLY; ensurePostgresSearchIndex falls back to the
-			// savepoint-guarded transactional form.
-			ts.ensurePostgresSearchIndex(ctx)
-		}
-		return nil
+		return ts.migrateSchema(ctx)
 	})
 }
 
 func (s *Store) migrateSchema(ctx context.Context) error {
-	if s.dialect == dialectPostgres {
-		// Serialize migrations across processes. The transaction-scoped
-		// advisory lock is released on commit or rollback, so concurrent
-		// instances re-read schema_migrations after the winner finishes.
-		if _, err := s.exec(ctx, `SELECT pg_advisory_xact_lock(?)`, pgMigrationAdvisoryLock); err != nil {
-			return err
-		}
-	}
 	if _, err := s.exec(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (
 		version BIGINT PRIMARY KEY,
 		applied_at BIGINT NOT NULL
@@ -349,16 +245,14 @@ func (s *Store) migrateSchema(ctx context.Context) error {
 		}
 		applied[m.Version] = true
 	}
-	if s.dialect == dialectSQLite {
-		var messageCount int64
-		if err := s.queryRow(ctx, `SELECT COUNT(*) FROM messages`).Scan(&messageCount); err != nil {
-			return err
-		}
-		if messageCount > 0 {
-			// Search is an optional acceleration path: never fail a
-			// migration when FTS5/trigram is unavailable.
-			s.ensureMessageSearchIndex(ctx)
-		}
+	var messageCount int64
+	if err := s.queryRow(ctx, `SELECT COUNT(*) FROM messages`).Scan(&messageCount); err != nil {
+		return err
+	}
+	if messageCount > 0 {
+		// Search is an optional acceleration path: never fail a
+		// migration when FTS5/trigram is unavailable.
+		s.ensureMessageSearchIndex(ctx)
 	}
 	var maxApplied sql.NullInt64
 	if err := s.queryRow(ctx, `SELECT MAX(version) FROM schema_migrations`).Scan(&maxApplied); err != nil {
@@ -439,59 +333,25 @@ func EnsureInstallation(ctx context.Context, st domain.Store, installationID str
 	}
 }
 
-func (s *Store) rebind(query string) string {
-	if s.dialect != dialectPostgres {
-		return query
-	}
-	var b strings.Builder
-	b.Grow(len(query) + 8)
-	n := 0
-	inString := false
-	for i := 0; i < len(query); i++ {
-		c := query[i]
-		if c == '\'' {
-			b.WriteByte(c)
-			if inString && i+1 < len(query) && query[i+1] == '\'' {
-				b.WriteByte(query[i+1])
-				i++
-				continue
-			}
-			inString = !inString
-			continue
-		}
-		if c == '?' && !inString {
-			n++
-			b.WriteByte('$')
-			b.WriteString(strconv.Itoa(n))
-			continue
-		}
-		b.WriteByte(c)
-	}
-	return b.String()
-}
-
 func (s *Store) exec(ctx context.Context, query string, args ...any) (sql.Result, error) {
-	q := s.rebind(query)
 	if s.tx != nil {
-		return s.tx.ExecContext(ctx, q, args...)
+		return s.tx.ExecContext(ctx, query, args...)
 	}
-	return s.db.ExecContext(ctx, q, args...)
+	return s.db.ExecContext(ctx, query, args...)
 }
 
 func (s *Store) query(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
-	q := s.rebind(query)
 	if s.tx != nil {
-		return s.tx.QueryContext(ctx, q, args...)
+		return s.tx.QueryContext(ctx, query, args...)
 	}
-	return s.db.QueryContext(ctx, q, args...)
+	return s.db.QueryContext(ctx, query, args...)
 }
 
 func (s *Store) queryRow(ctx context.Context, query string, args ...any) *sql.Row {
-	q := s.rebind(query)
 	if s.tx != nil {
-		return s.tx.QueryRowContext(ctx, q, args...)
+		return s.tx.QueryRowContext(ctx, query, args...)
 	}
-	return s.db.QueryRowContext(ctx, q, args...)
+	return s.db.QueryRowContext(ctx, query, args...)
 }
 
 func mapNotFound(err error) error {
@@ -525,10 +385,6 @@ func uniqueViolation(err error) (string, bool) {
 				return "", true
 			}
 		}
-	}
-	var pe *pgconn.PgError
-	if errors.As(err, &pe) && pe.Code == "23505" {
-		return pe.ConstraintName, true
 	}
 	msg := strings.ToLower(err.Error())
 	if strings.Contains(msg, "unique constraint") ||

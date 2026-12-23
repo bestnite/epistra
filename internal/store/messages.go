@@ -463,12 +463,6 @@ func (r *messageRepo) ListMessages(ctx context.Context, q domain.MessageQuery) (
 			messageSearchCandidateBudget(q, false)); ok {
 			searchFTSQuery = ftsQuery
 		}
-		if searchFTSQuery == "" && r.s.postgresSearchReady() && postgresSearchQueryable(q.Search) &&
-			r.postgresSearchCandidate(ctx, q.Search, baseWhere, baseArgs,
-				messageSearchCandidateBudget(q, false)) {
-			where = append(where, `(`+messageSearchPostgresExpr("m")+` LIKE ?)`)
-			args = append(args, postgresLikeContains(q.Search))
-		}
 	}
 	query := `SELECT ` + messageCols
 	queryArgs := args
@@ -702,9 +696,8 @@ func (r *messageRepo) CountMessages(ctx context.Context, mailboxID string) (int6
 	return count, err
 }
 
-// batchINChunk bounds IN-list parameters for bulk reader queries. Both SQLite
-// and PostgreSQL accept larger lists, but a small fixed chunk keeps statement
-// text and parameter counts predictable.
+// batchINChunk bounds IN-list parameters for bulk reader queries so statement
+// text and parameter counts stay predictable.
 const batchINChunk = 200
 
 // CredentialMailboxIDs implements domain.MailboxBatchReader. It selects only
@@ -775,7 +768,7 @@ func (s *Store) ListFoldersByMailbox(ctx context.Context, mailboxIDs []string) (
 
 // MetaKeysByPrefix implements domain.MetaKeyReader. The meta table is small,
 // so one prefix predicate per key with an explicit Go-side prefix check keeps
-// exact case semantics on both SQLite and PostgreSQL.
+// exact case semantics.
 func (s *Store) MetaKeysByPrefix(ctx context.Context, prefixes []string) (map[string]bool, error) {
 	out := make(map[string]bool)
 	cleaned := make([]string, 0, len(prefixes))

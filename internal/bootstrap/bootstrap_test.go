@@ -29,23 +29,9 @@ func fullProfile() *Profile {
 		PendingListenerDeadline: t0.Add(10 * time.Minute),
 		PublicBaseURL:           "https://mail.example.test",
 		DataDir:                 "/var/lib/mail-data",
-		Database: DBConfig{
-			Engine:     "postgres",
-			SQLitePath: "/var/lib/mail-data/mail.db",
-			Postgres: PostgresConfig{
-				Host:                  "db.internal.example",
-				Port:                  5432,
-				Database:              "mail",
-				User:                  "mail_app",
-				PasswordCipher:        "v1:c2VhbGVkLXBhc3N3b3Jk",
-				SSLMode:               "verify-full",
-				CACertPEM:             "-----BEGIN CERTIFICATE-----\nTEST\n-----END CERTIFICATE-----\n",
-				ConnectTimeoutSeconds: 7,
-				PoolSize:              8,
-			},
-		},
-		PasswordHash: "$argon2id$v=19$m=65536,t=3,p=2$c2FsdA$aGFzaA",
-		RecoveryHash: "$argon2id$v=19$m=65536,t=3,p=2$c2FsdDI$aGFzaDI",
+		Database:                DBConfig{SQLitePath: "/var/lib/mail-data/mail.db"},
+		PasswordHash:            "$argon2id$v=19$m=65536,t=3,p=2$c2FsdA$aGFzaA",
+		RecoveryHash:            "$argon2id$v=19$m=65536,t=3,p=2$c2FsdDI$aGFzaDI",
 		OAuth: map[string]OAuthClientConfig{
 			"gmail": {ClientID: "gmail-client-id", ClientSecretCipher: "v1:Z2NpcA"},
 			"graph": {ClientID: "graph-client-id", ClientSecretCipher: "v1:Z3JhcGg"},
@@ -244,22 +230,8 @@ func TestProfileJSONFieldNames(t *testing.T) {
 
 	var db map[string]json.RawMessage
 	decode(root["database"], &db)
-	if db["engine"] == nil || db["sqlitePath"] == nil || db["postgres"] == nil {
+	if len(db) != 1 || db["sqlitePath"] == nil {
 		t.Fatalf("database JSON keys = %v", db)
-	}
-	var pg map[string]any
-	decode(db["postgres"], &pg)
-	pgKeys := []string{
-		"host", "port", "database", "user", "passwordCipher", "sslMode",
-		"caCertPem", "connectTimeoutSeconds", "poolSize",
-	}
-	if len(pg) != len(pgKeys) {
-		t.Fatalf("postgres JSON keys = %v, want %v", pg, pgKeys)
-	}
-	for _, key := range pgKeys {
-		if _, ok := pg[key]; !ok {
-			t.Errorf("postgres JSON missing %q", key)
-		}
 	}
 
 	var oauth map[string]map[string]any
@@ -297,7 +269,7 @@ func TestProfileOmitsOptionalFields(t *testing.T) {
 		Version:        1,
 		InstallationID: "inst_min",
 		Listener:       ListenerConfig{Host: "127.0.0.1", Port: 8080},
-		Database:       DBConfig{Engine: "sqlite", SQLitePath: "/tmp/mail.db"},
+		Database:       DBConfig{SQLitePath: "/tmp/mail.db"},
 		PublicBaseURL:  "https://mail.example.test",
 		DataDir:        "/tmp/mail-data",
 	}

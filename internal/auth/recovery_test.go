@@ -151,7 +151,7 @@ func TestRenewRecoveryCredential(t *testing.T) {
 		t.Fatal("renewal changed password hash")
 	}
 	if profile.InstallationID != initial.InstallationID || profile.Listener != initial.Listener ||
-		profile.PublicBaseURL != initial.PublicBaseURL || profile.Database.Engine != initial.Database.Engine ||
+		profile.PublicBaseURL != initial.PublicBaseURL || profile.Database != initial.Database ||
 		profile.OAuth["gmail"] != initial.OAuth["gmail"] {
 		t.Fatal("renewal did not preserve unrelated profile fields")
 	}
