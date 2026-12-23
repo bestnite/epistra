@@ -5,6 +5,7 @@
   import { app } from '$lib/state.svelte';
   import Button from '$lib/components/ui/Button.svelte';
   import Input from '$lib/components/ui/Input.svelte';
+  import Select from '$lib/components/ui/Select.svelte';
   import Textarea from '$lib/components/ui/Textarea.svelte';
   import Checkbox from '$lib/components/ui/Checkbox.svelte';
   import Banner from '$lib/components/ui/Banner.svelte';
@@ -22,12 +23,14 @@
   let loadError = $state('');
   let loaded = $state(false);
 
+  let provider = $state('openai');
   let baseUrl = $state('');
   let model = $state('');
+  let thinking = $state('');
   let systemPrompt = $state('');
   let apiKey = $state('');
   let clearKey = $state(false);
-  let baseline = $state({ baseUrl: '', model: '', systemPrompt: '' });
+  let baseline = $state({ provider: 'openai', baseUrl: '', model: '', thinking: '', systemPrompt: '' });
 
   let saving = $state(false);
   let saveError = $state('');
@@ -39,12 +42,34 @@
   const keyPlaceholder = $derived(
     config?.apiKeyConfigured ? t('settings.ai.apiKey.placeholderStored') : t('settings.ai.apiKey.placeholderNew')
   );
+  const providerOptions = $derived([
+    { value: 'openai', label: t('settings.ai.protocol.openai') },
+    { value: 'anthropic', label: t('settings.ai.protocol.anthropic') }
+  ]);
+  const thinkingOptions = $derived([
+    { value: '', label: t('settings.ai.thinking.default') },
+    { value: 'low', label: t('settings.ai.thinking.low') },
+    { value: 'medium', label: t('settings.ai.thinking.medium') },
+    { value: 'high', label: t('settings.ai.thinking.high') },
+    { value: 'max', label: t('settings.ai.thinking.max') }
+  ]);
+  const baseUrlHint = $derived(
+    provider === 'anthropic' ? t('settings.ai.baseUrl.hintAnthropic') : t('settings.ai.baseUrl.hint')
+  );
+  const baseUrlPlaceholder = $derived(
+    provider === 'anthropic' ? t('settings.ai.baseUrl.placeholderAnthropic') : t('settings.ai.baseUrl.placeholder')
+  );
+  const modelPlaceholder = $derived(
+    provider === 'anthropic' ? t('settings.ai.model.placeholderAnthropic') : t('settings.ai.model.placeholder')
+  );
 
   $effect(() => {
     const storedKey = config?.apiKeyConfigured === true;
     dirty = loaded && (
+      provider !== baseline.provider ||
       baseUrl !== baseline.baseUrl ||
       model !== baseline.model ||
+      thinking !== baseline.thinking ||
       systemPrompt !== baseline.systemPrompt ||
       apiKey.trim() !== '' ||
       (clearKey && storedKey)
@@ -57,10 +82,12 @@
 
   function applyLoaded(res: AIConfig) {
     config = res;
+    provider = res.provider || 'openai';
     baseUrl = res.baseUrl || '';
     model = res.model || '';
+    thinking = res.thinking || '';
     systemPrompt = res.systemPrompt || '';
-    baseline = { baseUrl, model, systemPrompt };
+    baseline = { provider, baseUrl, model, thinking, systemPrompt };
     apiKey = '';
     clearKey = false;
     loaded = true;
@@ -84,8 +111,10 @@
 
   function fieldLabel(field: string): string {
     switch (field) {
+      case 'provider': return t('settings.ai.protocol.label');
       case 'baseUrl': return t('settings.ai.baseUrl.label');
       case 'model': return t('settings.ai.model.label');
+      case 'thinking': return t('settings.ai.thinking.label');
       case 'systemPrompt': return t('settings.ai.systemPrompt.label');
       case 'apiKey': return t('settings.ai.apiKey.label');
       default: return field;
@@ -106,8 +135,10 @@
     fieldErrors = {};
     saveError = '';
     const input: AIConfigInput = {
+      provider: provider === 'anthropic' ? 'anthropic' : 'openai',
       baseUrl: baseUrl.trim(),
       model: model.trim(),
+      thinking: thinking as AIConfigInput['thinking'],
       systemPrompt: systemPrompt.trim()
     };
     const nextKey = apiKey.trim();
@@ -116,10 +147,12 @@
     try {
       const res = await api.ai.putConfig(input);
       config = res;
+      provider = res.provider || 'openai';
       baseUrl = res.baseUrl || '';
       model = res.model || '';
+      thinking = res.thinking || '';
       systemPrompt = res.systemPrompt || '';
-      baseline = { baseUrl, model, systemPrompt };
+      baseline = { provider, baseUrl, model, thinking, systemPrompt };
       apiKey = '';
       clearKey = false;
       dirty = false;
@@ -130,7 +163,7 @@
         const known: Record<string, string> = {};
         const unknown: string[] = [];
         for (const [field, message] of Object.entries(fields)) {
-          if (field === 'baseUrl' || field === 'model' || field === 'systemPrompt' || field === 'apiKey') {
+          if (field === 'provider' || field === 'baseUrl' || field === 'model' || field === 'thinking' || field === 'systemPrompt' || field === 'apiKey') {
             known[field] = message;
           } else {
             unknown.push(message);
@@ -168,16 +201,47 @@
       {/if}
 
       <form id="ai-provider-form" class="mt-3 flex flex-col gap-3" onsubmit={(e) => { e.preventDefault(); void save(); }}>
+        <div class="grid gap-3 sm:grid-cols-2">
+          <FormField
+            label={t('settings.ai.protocol.label')}
+            id="field-provider"
+            error={fieldErrors.provider || ''}
+          >
+            <Select
+              id="field-provider"
+              value={provider}
+              options={providerOptions}
+              ariaLabel={t('settings.ai.protocol.label')}
+              onValueChange={(value) => { provider = value; }}
+            />
+          </FormField>
+
+          <FormField
+            label={t('settings.ai.thinking.label')}
+            id="field-thinking"
+            hint={t('settings.ai.thinking.hint')}
+            error={fieldErrors.thinking || ''}
+          >
+            <Select
+              id="field-thinking"
+              value={thinking}
+              options={thinkingOptions}
+              ariaLabel={t('settings.ai.thinking.label')}
+              onValueChange={(value) => { thinking = value; }}
+            />
+          </FormField>
+        </div>
+
         <FormField
           label={t('settings.ai.baseUrl.label')}
           id="field-baseUrl"
-          hint={t('settings.ai.baseUrl.hint')}
+          hint={baseUrlHint}
           error={fieldErrors.baseUrl || ''}
         >
           <Input
             id="field-baseUrl"
             bind:value={baseUrl}
-            placeholder={t('settings.ai.baseUrl.placeholder')}
+            placeholder={baseUrlPlaceholder}
             invalid={Boolean(fieldErrors.baseUrl)}
             autocomplete="url"
             spellcheck="false"
@@ -192,7 +256,7 @@
           <Input
             id="field-model"
             bind:value={model}
-            placeholder={t('settings.ai.model.placeholder')}
+            placeholder={modelPlaceholder}
             invalid={Boolean(fieldErrors.model)}
             autocomplete="off"
             spellcheck="false"

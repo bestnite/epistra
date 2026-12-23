@@ -790,7 +790,6 @@
   $effect(() => {
     const id = detail?.message.id ?? null;
     const enabled = eff.showSummaryAction;
-    const locale = currentLocale();
     if (!id) {
       summaryRefreshedKey = null;
       return;
@@ -799,7 +798,7 @@
       summaryRefreshedKey = null;
       return;
     }
-    const key = `${id}\x00${locale}`;
+    const key = id;
     if (key === summaryRefreshedKey) return;
     summaryRefreshedKey = key;
     untrack(() => { void summaryStore.refresh(id); });

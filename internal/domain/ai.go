@@ -5,25 +5,21 @@ import (
 	"time"
 )
 
-// AISummary is one persisted summary of a message body. PromptHash identifies
-// the effective system prompt that produced it, and SourceHash identifies the
-// body text it was generated from.
+// AISummary is the single persisted summary of one message. It is bound to the
+// message ID alone: configuration, language or prompt changes never invalidate
+// it, and only an explicit regeneration replaces it.
 type AISummary struct {
-	MailboxID  string
-	MessageID  string
-	PromptHash string
-	SourceHash string
-	Model      string
-	Summary    string
-	CreatedAt  time.Time
-	UpdatedAt  time.Time
+	MailboxID string
+	MessageID string
+	Model     string
+	Summary   string
+	CreatedAt time.Time
+	UpdatedAt time.Time
 }
 
-// AISummaryRepo stores at most one summary per message and prompt hash. A
-// stored row is only considered valid while its SourceHash matches the current
-// body.
+// AISummaryRepo stores at most one summary per message ID.
 type AISummaryRepo interface {
-	GetAISummary(ctx context.Context, messageID, promptHash string) (*AISummary, error)
+	GetAISummary(ctx context.Context, messageID string) (*AISummary, error)
 	PutAISummary(ctx context.Context, s *AISummary) error
 }
 
@@ -33,6 +29,8 @@ type AIConfig struct {
 	BaseURL       string
 	APIKeyCipher  string
 	Model         string
+	Provider      string
+	Thinking      string
 	SummaryPrompt string
 	UpdatedAt     time.Time
 }

@@ -1094,17 +1094,24 @@ export interface MCPToken {
   lastUsedAt?: string;
 }
 
+export type AIProvider = 'openai' | 'anthropic';
+export type AIThinking = '' | 'low' | 'medium' | 'high' | 'max';
+
 export interface AIConfig {
+  provider: AIProvider;
   baseUrl: string;
   model: string;
+  thinking: AIThinking;
   systemPrompt: string;
   apiKeyConfigured: boolean;
   configured: boolean;
 }
 
 export interface AIConfigInput {
+  provider?: AIProvider;
   baseUrl: string;
   model: string;
+  thinking?: AIThinking;
   systemPrompt?: string;
   apiKey?: string;
   clearApiKey?: boolean;

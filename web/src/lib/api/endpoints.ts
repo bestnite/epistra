@@ -256,7 +256,7 @@ export const api = {
         imageIds
       }),
     remoteRevoke: (id: string) => DELETE<{ ok: boolean }>(`/api/messages/${enc(id)}/remote-grant`),
-    summary: (id: string, uiLocale: string) => GET<SummaryStateResponse>(`/api/messages/${enc(id)}/summary`, { uiLocale }),
+    summary: (id: string) => GET<SummaryStateResponse>(`/api/messages/${enc(id)}/summary`),
     summarize: (id: string, input: SummarizeInput = {}) => POST<SummaryStateResponse>(`/api/messages/${enc(id)}/summary`, input)
   },
   privacy: {
