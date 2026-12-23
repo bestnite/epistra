@@ -246,6 +246,9 @@ func createIMAPMailboxFromProbes(ctx context.Context, core *app.Core, form *norm
 	}); err != nil {
 		return nil, MapError(err)
 	}
+	if core.Factory != nil {
+		invalidateFactoryToken(core.Factory, mailboxID)
+	}
 	return mb, nil
 }
 

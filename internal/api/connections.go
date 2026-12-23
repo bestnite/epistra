@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"net/http"
 	"net/url"
@@ -13,6 +14,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/go-chi/chi/v5"
 
+	"mail/internal/app"
 	"mail/internal/bootstrap"
 	"mail/internal/domain"
 )
@@ -367,6 +369,67 @@ func truncateUTF8Runes(s string, max int) string {
 	return s
 }
 
+type credentialDigest [sha256.Size]byte
+
+func digestCredential(c *domain.MailboxCredential) credentialDigest {
+	h := sha256.New()
+	_, _ = h.Write([]byte(c.Kind))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write([]byte(c.Ciphertext))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write(c.UpdatedAt.UTC().AppendFormat(nil, time.RFC3339Nano))
+	var out credentialDigest
+	copy(out[:], h.Sum(nil))
+	return out
+}
+
+// snapshotCredentialDigests records the stored credential envelopes without
+// decrypting them. The OAuth callback uses it to invalidate only mailboxes
+// whose credential changed, even when a later step in the callback failed.
+func snapshotCredentialDigests(ctx context.Context, core *app.Core) (map[string]credentialDigest, bool) {
+	if core == nil || core.Store == nil {
+		return nil, false
+	}
+	mailboxes, err := core.Store.Mailboxes().ListMailboxes(ctx)
+	if err != nil {
+		return nil, false
+	}
+	out := make(map[string]credentialDigest, len(mailboxes))
+	for i := range mailboxes {
+		cred, credErr := core.Store.Mailboxes().GetCredential(ctx, mailboxes[i].ID)
+		if credErr != nil {
+			if errors.Is(credErr, domain.ErrNotFound) {
+				continue
+			}
+			return nil, false
+		}
+		if cred != nil {
+			out[mailboxes[i].ID] = digestCredential(cred)
+		}
+	}
+	return out, true
+}
+
+func invalidateChangedCredentials(core *app.Core, before, after map[string]credentialDigest) {
+	if core == nil || core.Factory == nil {
+		return
+	}
+	ids := make(map[string]struct{}, len(before)+len(after))
+	for id := range before {
+		ids[id] = struct{}{}
+	}
+	for id := range after {
+		ids[id] = struct{}{}
+	}
+	for id := range ids {
+		b, beforeOK := before[id]
+		a, afterOK := after[id]
+		if beforeOK != afterOK || (beforeOK && b != a) {
+			invalidateFactoryToken(core.Factory, id)
+		}
+	}
+}
+
 // handleOAuthCallback is a browser navigation endpoint. Every failure is
 // reported by redirecting to a fixed local route with a short reason token and,
 // for provider denials, sanitized provider error code and description query
@@ -421,11 +484,25 @@ func (s *Server) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	opCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
+	var credentialBefore map[string]credentialDigest
+	var credentialSnapshotOK bool
+	if core.Factory != nil {
+		credentialBefore, credentialSnapshotOK = snapshotCredentialDigests(opCtx, core)
+	}
 	result, err := core.OAuth.HandleCallbackForSession(opCtx, sess.ID, provider, state, code)
 	if err != nil || result == nil || strings.TrimSpace(result.MailboxID) == "" {
+		if credentialSnapshotOK {
+			afterCtx, cancelAfter := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			credentialAfter, ok := snapshotCredentialDigests(afterCtx, core)
+			cancelAfter()
+			if ok {
+				invalidateChangedCredentials(core, credentialBefore, credentialAfter)
+			}
+		}
 		redirectError(oauthCallbackErrorReason(err))
 		return
 	}
+	invalidateFactoryToken(core.Factory, result.MailboxID)
 	mb := result.Mailbox
 	if mb == nil {
 		if loaded, lerr := core.Store.Mailboxes().GetMailbox(ctx, result.MailboxID); lerr == nil {

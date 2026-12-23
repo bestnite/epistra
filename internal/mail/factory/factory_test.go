@@ -102,6 +102,39 @@ func TestFactoryCachesProviderHTTPClients(t *testing.T) {
 	}
 }
 
+func TestFactoryMailboxAPIHTTPClientSharesBaseTransportAndPolicies(t *testing.T) {
+	baseTransport := &http.Transport{}
+	redirect := func(*http.Request, []*http.Request) error { return nil }
+	base := &http.Client{
+		Transport:     baseTransport,
+		Timeout:       7 * time.Second,
+		CheckRedirect: redirect,
+	}
+	f := New(Deps{HTTPClient: base})
+	first := f.mailboxAPIHTTPClient("mb_first", "gmail")
+	second := f.mailboxAPIHTTPClient("mb_second", "graph")
+	if first == nil || second == nil || first == base || second == base {
+		t.Fatalf("mailbox clients were not wrapped: first=%p second=%p base=%p", first, second, base)
+	}
+	for name, client := range map[string]*http.Client{"first": first, "second": second} {
+		if client.Timeout != base.Timeout {
+			t.Fatalf("%s timeout = %v, want %v", name, client.Timeout, base.Timeout)
+		}
+		if client.CheckRedirect == nil || client.CheckRedirect(nil, nil) != nil {
+			t.Fatalf("%s redirect policy was not preserved", name)
+		}
+		transport, ok := client.Transport.(*mailboxAuthTransport)
+		if !ok || transport.base != baseTransport {
+			t.Fatalf("%s transport = %#v, want shared base transport", name, client.Transport)
+		}
+		client.CloseIdleConnections()
+	}
+	if first.Transport.(*mailboxAuthTransport).mailboxID != "mb_first" ||
+		second.Transport.(*mailboxAuthTransport).mailboxID != "mb_second" {
+		t.Fatal("mailbox transport did not retain its mailbox identity")
+	}
+}
+
 func TestFactorySharesGmailQuotaLimiterPerMailbox(t *testing.T) {
 	f := New(Deps{})
 	first := f.gmailQuota("mb1")
@@ -220,6 +253,20 @@ func (r *countingMailboxRepo) GetMailbox(ctx context.Context, id string) (*domai
 func (r *countingMailboxRepo) GetCredential(ctx context.Context, mailboxID string) (*domain.MailboxCredential, error) {
 	r.store.credentialReads.Add(1)
 	return r.MailboxRepo.GetCredential(ctx, mailboxID)
+}
+
+type metadataCountingStore struct {
+	*countingMailboxStore
+	metadataReads atomic.Int32
+}
+
+func (s *metadataCountingStore) CredentialMeta(ctx context.Context, mailboxID string) (string, time.Time, error) {
+	s.metadataReads.Add(1)
+	reader, ok := s.Store.(credentialMetaReader)
+	if !ok {
+		return "", time.Time{}, fmt.Errorf("credential metadata capability is unavailable")
+	}
+	return reader.CredentialMeta(ctx, mailboxID)
 }
 
 type fakeFactoryServer struct {
@@ -1208,6 +1255,341 @@ func TestFactoryInvalidateTokenEvictsCachedAccessToken(t *testing.T) {
 	}
 	if secret := env.readOAuthSecret(t, mb.ID); secret.AccessToken != "forced-1" {
 		t.Fatalf("persisted token after invalidation = %+v", secret)
+	}
+}
+
+func TestFactoryCacheValidatesCredentialVersionNotCallerMailboxPointer(t *testing.T) {
+	env := newFactoryEnv(t)
+	fake := newFakeFactoryServer(t)
+	var tokenCalls, profileCalls atomic.Int32
+	var expectedAuth atomic.Value
+	expectedAuth.Store("Bearer old-access")
+	fake.setHandle(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/token/gmail":
+			tokenCalls.Add(1)
+			http.Error(w, "unexpected refresh", http.StatusInternalServerError)
+		case "/gmail/v1/users/me/profile":
+			profileCalls.Add(1)
+			if got := r.Header.Get("Authorization"); got != expectedAuth.Load().(string) {
+				t.Errorf("profile Authorization = %q", got)
+			}
+			_, _ = w.Write([]byte(`{"emailAddress":"owner@example.com","historyId":"11"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	mb := env.createOAuthMailbox(t, domain.ProviderGmail, "owner@example.com", domain.OAuthSecret{
+		AccessToken: "old-access", RefreshToken: "refresh-1", ExpiresAt: env.now.Add(2 * time.Hour),
+	})
+	stores := &metadataCountingStore{countingMailboxStore: &countingMailboxStore{Store: env.st}}
+	f := New(Deps{
+		Store: stores, Cipher: env.cipher, Bootstrap: env.bs, HTTPClient: fake.server.Client(),
+		GmailBaseURL: fake.server.URL + "/gmail/v1", GmailTokenURL: fake.server.URL + "/token/gmail",
+		Now: func() time.Time { return env.now },
+	})
+	ctx := context.Background()
+	warm, err := f.ForMailbox(ctx, mb)
+	if err != nil {
+		t.Fatalf("warm ForMailbox: %v", err)
+	}
+	if _, err := warm.CaptureBoundary(ctx, "INBOX"); err != nil {
+		t.Fatalf("warm CaptureBoundary: %v", err)
+	}
+	_ = warm.Close()
+	if got := stores.credentialReads.Load(); got != 1 {
+		t.Fatalf("credential reads after warm = %d, want 1", got)
+	}
+	if stores.metadataReads.Load() == 0 {
+		t.Fatal("credential metadata was not consulted for cache validation")
+	}
+
+	// Replace the stored credential without touching the old *Mailbox pointer.
+	updatedAt := env.now.Add(time.Second)
+	raw, err := json.Marshal(domain.OAuthSecret{
+		AccessToken: "replacement-access", RefreshToken: "refresh-2",
+		ExpiresAt: env.now.Add(3 * time.Hour), Email: mb.Email, AccountID: mb.ProviderAccountID,
+	})
+	if err != nil {
+		t.Fatalf("marshal replacement secret: %v", err)
+	}
+	sealed, err := env.cipher.Seal(raw, "mailbox-credential:"+mb.ID)
+	if err != nil {
+		t.Fatalf("seal replacement secret: %v", err)
+	}
+	if err := env.st.Mailboxes().PutCredential(ctx, &domain.MailboxCredential{
+		MailboxID: mb.ID, Kind: "oauth", Ciphertext: sealed, UpdatedAt: updatedAt,
+	}); err != nil {
+		t.Fatalf("PutCredential replacement: %v", err)
+	}
+	if !mb.UpdatedAt.Equal(env.now) {
+		t.Fatalf("test mailbox pointer UpdatedAt = %v, want stale %v", mb.UpdatedAt, env.now)
+	}
+	expectedAuth.Store("Bearer replacement-access")
+	updated, err := f.ForMailbox(ctx, mb)
+	if err != nil {
+		t.Fatalf("ForMailbox with stale pointer: %v", err)
+	}
+	if _, err := updated.CaptureBoundary(ctx, "INBOX"); err != nil {
+		t.Fatalf("CaptureBoundary with stale pointer: %v", err)
+	}
+	_ = updated.Close()
+	if got := stores.credentialReads.Load(); got != 2 {
+		t.Fatalf("credential reads after replacement = %d, want 2", got)
+	}
+	if got := tokenCalls.Load(); got != 0 {
+		t.Fatalf("token calls after fresh replacement = %d, want 0", got)
+	}
+	// The replacement version is now cached: another lookup with the same old
+	// pointer validates against metadata and does not decrypt again.
+	again, err := f.ForMailbox(ctx, mb)
+	if err != nil {
+		t.Fatalf("cached replacement ForMailbox: %v", err)
+	}
+	if _, err := again.CaptureBoundary(ctx, "INBOX"); err != nil {
+		t.Fatalf("cached replacement CaptureBoundary: %v", err)
+	}
+	_ = again.Close()
+	if got := stores.credentialReads.Load(); got != 2 {
+		t.Fatalf("credential reads on cached replacement = %d, want 2", got)
+	}
+	if got := tokenCalls.Load(); got != 0 {
+		t.Fatalf("token calls on cached replacement = %d, want 0", got)
+	}
+	if got := profileCalls.Load(); got != 3 {
+		t.Fatalf("profile calls = %d, want 3", got)
+	}
+}
+
+func TestFactoryProvider401EvictsRejectedTokenWithoutRetry(t *testing.T) {
+	t.Run("gmail", func(t *testing.T) {
+		env := newFactoryEnv(t)
+		fake := newFakeFactoryServer(t)
+		var tokenCalls, profileCalls atomic.Int32
+		fake.setHandle(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/token/gmail":
+				tokenCalls.Add(1)
+				_ = r.ParseForm()
+				if r.Form.Get("grant_type") != "refresh_token" || r.Form.Get("refresh_token") != "refresh-1" {
+					t.Errorf("refresh form = %v", r.Form)
+				}
+				_, _ = w.Write([]byte(`{"access_token":"after-401","refresh_token":"refresh-2","expires_in":3600,"token_type":"Bearer"}`))
+			case "/gmail/v1/users/me/profile":
+				profileCalls.Add(1)
+				if r.Header.Get("Authorization") == "Bearer stale-access" {
+					w.WriteHeader(http.StatusUnauthorized)
+					_, _ = w.Write([]byte(`{"error":{"code":401}}`))
+					return
+				}
+				if got := r.Header.Get("Authorization"); got != "Bearer after-401" {
+					t.Errorf("profile Authorization = %q", got)
+				}
+				_, _ = w.Write([]byte(`{"emailAddress":"owner@example.com","historyId":"12"}`))
+			default:
+				http.NotFound(w, r)
+			}
+		})
+		mb := env.createOAuthMailbox(t, domain.ProviderGmail, "owner@example.com", domain.OAuthSecret{
+			AccessToken: "stale-access", RefreshToken: "refresh-1", ExpiresAt: env.now.Add(2 * time.Hour),
+		})
+		f := New(Deps{
+			Store: env.st, Cipher: env.cipher, Bootstrap: env.bs, HTTPClient: fake.server.Client(),
+			GmailBaseURL: fake.server.URL + "/gmail/v1", GmailTokenURL: fake.server.URL + "/token/gmail",
+			Now: func() time.Time { return env.now },
+		})
+		ctx := context.Background()
+		prov, err := f.ForMailbox(ctx, mb)
+		if err != nil {
+			t.Fatalf("ForMailbox: %v", err)
+		}
+		defer func() { _ = prov.Close() }()
+		if _, err := prov.CaptureBoundary(ctx, "INBOX"); !errors.Is(err, domain.ErrUnauthorized) {
+			t.Fatalf("401 CaptureBoundary error = %v, want ErrUnauthorized", err)
+		}
+		if got := profileCalls.Load(); got != 1 {
+			t.Fatalf("profile calls after 401 = %d, want 1 (no transport retry)", got)
+		}
+		if got := tokenCalls.Load(); got != 0 {
+			t.Fatalf("token calls inside failed 401 request = %d, want 0", got)
+		}
+		if _, err := prov.CaptureBoundary(ctx, "INBOX"); err != nil {
+			t.Fatalf("CaptureBoundary after 401 eviction: %v", err)
+		}
+		if got := tokenCalls.Load(); got != 1 {
+			t.Fatalf("token calls after 401 eviction = %d, want 1", got)
+		}
+		if got := profileCalls.Load(); got != 2 {
+			t.Fatalf("profile calls after refresh = %d, want 2", got)
+		}
+		secret := env.readOAuthSecret(t, mb.ID)
+		if secret.AccessToken != "after-401" || secret.RefreshToken != "refresh-2" {
+			t.Fatalf("credential after 401 refresh = %+v", secret)
+		}
+		// A late 401 for the already-superseded token must not evict the newer
+		// token or trigger another refresh.
+		f.invalidateRejectedToken(mb.ID, "stale-access")
+		if _, err := prov.CaptureBoundary(ctx, "INBOX"); err != nil {
+			t.Fatalf("CaptureBoundary with newer cached token: %v", err)
+		}
+		if got := tokenCalls.Load(); got != 1 {
+			t.Fatalf("token calls after superseded 401 = %d, want 1", got)
+		}
+		if got := profileCalls.Load(); got != 3 {
+			t.Fatalf("profile calls after superseded 401 = %d, want 3", got)
+		}
+	})
+
+	t.Run("graph", func(t *testing.T) {
+		env := newFactoryEnv(t)
+		fake := newFakeFactoryServer(t)
+		var tokenCalls, folderCalls atomic.Int32
+		fake.setHandle(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/token/graph":
+				tokenCalls.Add(1)
+				_ = r.ParseForm()
+				if r.Form.Get("grant_type") != "refresh_token" || r.Form.Get("refresh_token") != "graph-refresh-1" {
+					t.Errorf("refresh form = %v", r.Form)
+				}
+				_, _ = w.Write([]byte(`{"access_token":"graph-after-401","refresh_token":"graph-refresh-2","expires_in":3600,"token_type":"Bearer"}`))
+			case "/graph/v1.0/me/mailFolders":
+				folderCalls.Add(1)
+				if r.Header.Get("Authorization") == "Bearer graph-stale" {
+					w.WriteHeader(http.StatusUnauthorized)
+					_, _ = w.Write([]byte(`{"error":{"code":"InvalidAuthenticationToken"}}`))
+					return
+				}
+				if got := r.Header.Get("Authorization"); got != "Bearer graph-after-401" {
+					t.Errorf("Graph Authorization = %q", got)
+				}
+				_, _ = w.Write([]byte(`{"value":[]}`))
+			default:
+				http.NotFound(w, r)
+			}
+		})
+		mb := env.createOAuthMailbox(t, domain.ProviderGraph, "owner@example.com", domain.OAuthSecret{
+			AccessToken: "graph-stale", RefreshToken: "graph-refresh-1", ExpiresAt: env.now.Add(2 * time.Hour),
+		})
+		f := New(Deps{
+			Store: env.st, Cipher: env.cipher, Bootstrap: env.bs, HTTPClient: fake.server.Client(),
+			GraphBaseURL: fake.server.URL + "/graph/v1.0", GraphTokenURL: fake.server.URL + "/token/graph",
+			Now: func() time.Time { return env.now },
+		})
+		ctx := context.Background()
+		prov, err := f.ForMailbox(ctx, mb)
+		if err != nil {
+			t.Fatalf("ForMailbox graph: %v", err)
+		}
+		defer func() { _ = prov.Close() }()
+		if _, err := prov.ListFolders(ctx); !errors.Is(err, domain.ErrUnauthorized) {
+			t.Fatalf("401 ListFolders error = %v, want ErrUnauthorized", err)
+		}
+		if got := folderCalls.Load(); got != 1 {
+			t.Fatalf("folder calls after 401 = %d, want 1", got)
+		}
+		if got := tokenCalls.Load(); got != 0 {
+			t.Fatalf("token calls inside failed Graph request = %d, want 0", got)
+		}
+		if _, err := prov.ListFolders(ctx); err != nil {
+			t.Fatalf("ListFolders after 401 eviction: %v", err)
+		}
+		if got := tokenCalls.Load(); got != 1 {
+			t.Fatalf("Graph token calls after 401 eviction = %d, want 1", got)
+		}
+		if got := folderCalls.Load(); got != 2 {
+			t.Fatalf("Graph folder calls after refresh = %d, want 2", got)
+		}
+		secret := env.readOAuthSecret(t, mb.ID)
+		if secret.AccessToken != "graph-after-401" || secret.RefreshToken != "graph-refresh-2" {
+			t.Fatalf("Graph credential after 401 refresh = %+v", secret)
+		}
+	})
+}
+
+func TestFactoryConcurrent401RefreshesOnce(t *testing.T) {
+	env := newFactoryEnv(t)
+	fake := newFakeFactoryServer(t)
+	const workers = 8
+	var tokenCalls atomic.Int32
+	var staleStarted atomic.Int32
+	allStarted := make(chan struct{})
+	releaseStale := make(chan struct{})
+	fake.setHandle(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/token/gmail":
+			n := tokenCalls.Add(1)
+			if n > 1 {
+				t.Errorf("token endpoint called %d times, want 1", n)
+			}
+			_, _ = w.Write([]byte(`{"access_token":"concurrent-after-401","refresh_token":"refresh-2","expires_in":3600,"token_type":"Bearer"}`))
+		case "/gmail/v1/users/me/profile":
+			if r.Header.Get("Authorization") == "Bearer stale-access" {
+				if int(staleStarted.Add(1)) == workers {
+					close(allStarted)
+				}
+				<-releaseStale
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = w.Write([]byte(`{"error":{"code":401}}`))
+				return
+			}
+			if got := r.Header.Get("Authorization"); got != "Bearer concurrent-after-401" {
+				t.Errorf("profile Authorization = %q", got)
+			}
+			_, _ = w.Write([]byte(`{"emailAddress":"owner@example.com","historyId":"13"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	mb := env.createOAuthMailbox(t, domain.ProviderGmail, "owner@example.com", domain.OAuthSecret{
+		AccessToken: "stale-access", RefreshToken: "refresh-1", ExpiresAt: env.now.Add(2 * time.Hour),
+	})
+	f := New(Deps{
+		Store: env.st, Cipher: env.cipher, Bootstrap: env.bs, HTTPClient: fake.server.Client(),
+		GmailBaseURL: fake.server.URL + "/gmail/v1", GmailTokenURL: fake.server.URL + "/token/gmail",
+		Now: func() time.Time { return env.now },
+	})
+	ctx := context.Background()
+	prov, err := f.ForMailbox(ctx, mb)
+	if err != nil {
+		t.Fatalf("ForMailbox: %v", err)
+	}
+	defer func() { _ = prov.Close() }()
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := prov.CaptureBoundary(ctx, "INBOX"); !errors.Is(err, domain.ErrUnauthorized) {
+				t.Errorf("concurrent 401 CaptureBoundary error = %v, want ErrUnauthorized", err)
+			}
+		}()
+	}
+	select {
+	case <-allStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("concurrent requests did not reach the provider")
+	}
+	close(releaseStale)
+	wg.Wait()
+	if got := tokenCalls.Load(); got != 0 {
+		t.Fatalf("token calls during 401 responses = %d, want 0", got)
+	}
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := prov.CaptureBoundary(ctx, "INBOX"); err != nil {
+				t.Errorf("CaptureBoundary after 401 eviction: %v", err)
+			}
+		}()
+	}
+	wg.Wait()
+	if got := tokenCalls.Load(); got != 1 {
+		t.Fatalf("token calls after concurrent 401 recovery = %d, want 1", got)
+	}
+	if secret := env.readOAuthSecret(t, mb.ID); secret.AccessToken != "concurrent-after-401" {
+		t.Fatalf("credential after concurrent 401 recovery = %+v", secret)
 	}
 }
 
