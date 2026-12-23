@@ -174,6 +174,18 @@ func TestMutateBatchDoesNotAmplifyThrottleOrServerErrors(t *testing.T) {
 			body:    `{"error":{"code":500,"message":"backend failure","status":"INTERNAL"}}`,
 			wantErr: domain.ErrUnavailable,
 		},
+		{
+			name:    "unauthorized",
+			status:  http.StatusUnauthorized,
+			body:    `{"error":{"code":401,"message":"bad token","status":"UNAUTHENTICATED"}}`,
+			wantErr: domain.ErrUnauthorized,
+		},
+		{
+			name:    "forbidden",
+			status:  http.StatusForbidden,
+			body:    `{"error":{"code":403,"message":"forbidden","status":"PERMISSION_DENIED"}}`,
+			wantErr: domain.ErrForbidden,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := newGmailTestServer(t)
@@ -246,5 +258,248 @@ func TestMutateBatchValidationAndMissingFolder(t *testing.T) {
 	}
 	if reqs := srv.requests(); len(reqs) != 1 {
 		t.Fatalf("requests = %d, want 1 batch for valid ids only", len(reqs))
+	}
+}
+
+func TestMutateBatchFallbackBudgetBoundsWorstCaseRequests(t *testing.T) {
+	srv := newGmailTestServer(t)
+	srv.setHandler(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/gmail/v1/users/me/messages/batchModify":
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, `{"error":{"code":400,"message":"bad batch","status":"INVALID_ARGUMENT"}}`)
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/modify"):
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, `{"error":{"code":404,"message":"not found","status":"NOT_FOUND"}}`)
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	})
+	p := srv.provider(time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC))
+	ids := make([]string, 1000)
+	for i := range ids {
+		ids[i] = fmt.Sprintf("bad-%d", i)
+	}
+	results, err := p.MutateBatch(context.Background(), ids, domain.Mutation{Op: "read"})
+	if err != nil {
+		t.Fatalf("MutateBatch: %v", err)
+	}
+	if len(results) != len(ids) {
+		t.Fatalf("results len = %d, want %d", len(results), len(ids))
+	}
+	for i, result := range results {
+		if result == nil {
+			t.Fatalf("result[%d] = nil, want an error for rejected batch", i)
+		}
+	}
+	reqs := srv.requests()
+	// One initial batchModify plus the bounded fallback isolation budget.
+	if len(reqs) > 1+gmailBatchFallbackMaxRequests {
+		t.Fatalf("requests = %d, want at most %d", len(reqs), 1+gmailBatchFallbackMaxRequests)
+	}
+}
+
+func TestMutateBatchIsolatesBadIDWithinFallbackBudget(t *testing.T) {
+	srv := newGmailTestServer(t)
+	const badID = "m7"
+	srv.setHandler(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodPost && r.URL.Path == "/gmail/v1/users/me/messages/batchModify" {
+			body, _ := io.ReadAll(r.Body)
+			var parsed gmailBatchBody
+			if err := json.Unmarshal(body, &parsed); err != nil {
+				t.Errorf("batchModify body: %v", err)
+			}
+			for _, id := range parsed.IDs {
+				if id == badID {
+					w.WriteHeader(http.StatusBadRequest)
+					_, _ = io.WriteString(w, `{"error":{"code":400,"message":"bad batch","status":"INVALID_ARGUMENT"}}`)
+					return
+				}
+			}
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/modify") {
+			id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/gmail/v1/users/me/messages/"), "/modify")
+			if id == badID {
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = io.WriteString(w, `{"error":{"code":404,"message":"not found","status":"NOT_FOUND"}}`)
+				return
+			}
+			_, _ = io.WriteString(w, `{"id":"ok"}`)
+			return
+		}
+		t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+		http.NotFound(w, r)
+	})
+	p := srv.provider(time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC))
+	ids := make([]string, 16)
+	for i := range ids {
+		ids[i] = fmt.Sprintf("m%d", i)
+	}
+	results, err := p.MutateBatch(context.Background(), ids, domain.Mutation{Op: "read"})
+	if err != nil {
+		t.Fatalf("MutateBatch: %v", err)
+	}
+	if len(results) != len(ids) {
+		t.Fatalf("results len = %d, want %d", len(results), len(ids))
+	}
+	for i, result := range results {
+		if ids[i] == badID {
+			if !errors.Is(result, domain.ErrNotFound) {
+				t.Fatalf("bad result[%d] = %v, want ErrNotFound", i, result)
+			}
+			continue
+		}
+		if result != nil {
+			t.Fatalf("valid result[%d] = %v, want nil", i, result)
+		}
+	}
+	if reqs := srv.requests(); len(reqs) > 1+gmailBatchFallbackMaxRequests {
+		t.Fatalf("requests = %d, want at most %d", len(reqs), 1+gmailBatchFallbackMaxRequests)
+	}
+}
+
+func TestMutateBatchBudgetExhaustionIsClassifiable(t *testing.T) {
+	srv := newGmailTestServer(t)
+	srv.setHandler(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/gmail/v1/users/me/messages/batchModify" {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, `{"error":{"code":400,"message":"bad batch","status":"INVALID_ARGUMENT"}}`)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = io.WriteString(w, `{"error":{"code":404,"message":"not found","status":"NOT_FOUND"}}`)
+	})
+	p := srv.provider(time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC))
+	ids := make([]string, 64)
+	for i := range ids {
+		ids[i] = fmt.Sprintf("m%d", i)
+	}
+	results, err := p.MutateBatch(context.Background(), ids, domain.Mutation{Op: "read"})
+	if err != nil {
+		t.Fatalf("MutateBatch: %v", err)
+	}
+	exhausted := 0
+	for i, result := range results {
+		if result == nil {
+			t.Fatalf("result[%d] = nil, want error", i)
+		}
+		if errors.Is(result, domain.ErrUnavailable) {
+			exhausted++
+			if !strings.Contains(result.Error(), "fallback budget exhausted") {
+				t.Fatalf("result[%d] = %v, want explicit budget exhaustion", i, result)
+			}
+		}
+	}
+	if exhausted == 0 {
+		t.Fatal("expected at least one fallback-budget exhausted result")
+	}
+	if reqs := srv.requests(); len(reqs) > 1+gmailBatchFallbackMaxRequests {
+		t.Fatalf("requests = %d, want at most %d", len(reqs), 1+gmailBatchFallbackMaxRequests)
+	}
+}
+
+func TestMutateBatchDeadlineDoesNotAmplify(t *testing.T) {
+	srv := newGmailTestServer(t)
+	srv.setHandler(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/gmail/v1/users/me/messages/batchModify" {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		select {
+		case <-r.Context().Done():
+		case <-time.After(2 * time.Second):
+		}
+	})
+	p := srv.provider(time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC))
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	results, err := p.MutateBatch(ctx, []string{"m1", "m2", "m3"}, domain.Mutation{Op: "read"})
+	if err != nil {
+		t.Fatalf("MutateBatch: %v", err)
+	}
+	for i, result := range results {
+		if !errors.Is(result, context.DeadlineExceeded) {
+			t.Fatalf("result[%d] = %v, want DeadlineExceeded", i, result)
+		}
+	}
+	if reqs := srv.requests(); len(reqs) != 1 {
+		t.Fatalf("requests = %d, want 1 batch only", len(reqs))
+	}
+}
+
+func TestMutateBatchStopsFallbackOnRateLimitDuringIsolation(t *testing.T) {
+	srv := newGmailTestServer(t)
+	srv.setHandler(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path != "/gmail/v1/users/me/messages/batchModify" {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		body, _ := io.ReadAll(r.Body)
+		var parsed gmailBatchBody
+		_ = json.Unmarshal(body, &parsed)
+		if len(parsed.IDs) == 32 {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, `{"error":{"code":400,"message":"bad batch","status":"INVALID_ARGUMENT"}}`)
+			return
+		}
+		w.Header().Set("Retry-After", "30")
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = io.WriteString(w, `{"error":{"code":429,"message":"quota exceeded","status":"RESOURCE_EXHAUSTED"}}`)
+	})
+	p := srv.provider(time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC))
+	ids := make([]string, 32)
+	for i := range ids {
+		ids[i] = fmt.Sprintf("m%d", i)
+	}
+	results, err := p.MutateBatch(context.Background(), ids, domain.Mutation{Op: "read"})
+	if err != nil {
+		t.Fatalf("MutateBatch: %v", err)
+	}
+	for i, result := range results {
+		if !errors.Is(result, domain.ErrRateLimited) {
+			t.Fatalf("result[%d] = %v, want ErrRateLimited", i, result)
+		}
+	}
+	if reqs := srv.requests(); len(reqs) != 2 {
+		t.Fatalf("requests = %d, want 2 (initial chunk + one throttled isolation attempt)", len(reqs))
+	}
+}
+
+func TestMutateBatchStopsSmallFallbackOnServerError(t *testing.T) {
+	srv := newGmailTestServer(t)
+	srv.setHandler(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/gmail/v1/users/me/messages/batchModify":
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, `{"error":{"code":400,"message":"bad batch","status":"INVALID_ARGUMENT"}}`)
+		case strings.HasSuffix(r.URL.Path, "/modify"):
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = io.WriteString(w, `{"error":{"code":500,"message":"backend failure","status":"INTERNAL"}}`)
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	p := srv.provider(time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC))
+	results, err := p.MutateBatch(context.Background(), []string{"m1", "m2", "m3"}, domain.Mutation{Op: "read"})
+	if err != nil {
+		t.Fatalf("MutateBatch: %v", err)
+	}
+	for i, result := range results {
+		if !errors.Is(result, domain.ErrUnavailable) {
+			t.Fatalf("result[%d] = %v, want ErrUnavailable", i, result)
+		}
+	}
+	if reqs := srv.requests(); len(reqs) != 2 {
+		t.Fatalf("requests = %d, want 2 (batch + first failing fallback only)", len(reqs))
 	}
 }
