@@ -542,7 +542,7 @@ func (s *Scheduler) runBaselinePages(ctx context.Context, mb *domain.Mailbox, pr
 			cur.PossibleGap = true
 			cur.GapNote = state.GapNote
 		}
-		if err := metaDelete(ctx, st.Meta(), initDueKey(mb.ID)); err != nil {
+		if err := metaDelete(ctx, st.Meta(), domain.SyncInitDueMetaKey(mb.ID)); err != nil {
 			return err
 		}
 		return st.SyncStates().PutSyncState(ctx, cur)

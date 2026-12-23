@@ -234,8 +234,10 @@ export async function apiRequest<T>(method: string, path: string, opts: RequestO
 }
 
 /** Raw authenticated fetch for blobs (eml, attachments, upload previews). */
-export async function apiFetchBlob(path: string): Promise<Blob> {
-  const res = await performRequest(new Request(path, { method: 'GET' }));
+export async function apiFetchBlob(path: string, signal?: AbortSignal): Promise<Blob> {
+  const init: RequestInit = { method: 'GET' };
+  if (signal) init.signal = signal;
+  const res = await performRequest(new Request(path, init));
   if (!res.ok) {
     throw new ApiError(res.status, await readErrorBody(res));
   }

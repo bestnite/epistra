@@ -79,7 +79,9 @@ func (s *Service) queue(st domain.Store) domain.ContentQueueRepo {
 	return cq.ContentJobs()
 }
 
-func (s *Service) metaKey(mailboxID string) string { return "offline.archive.state." + mailboxID }
+func (s *Service) metaKey(mailboxID string) string {
+	return domain.OfflineArchiveStateMetaKey(mailboxID)
+}
 
 func (s *Service) loadState(ctx context.Context, mailboxID string) (*domain.ArchiveState, error) {
 	raw, err := s.opts.Store.Meta().Get(ctx, s.metaKey(mailboxID))

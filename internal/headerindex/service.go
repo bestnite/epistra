@@ -21,7 +21,6 @@ import (
 )
 
 const (
-	metaPrefix      = "header.index.state."
 	reconcilePeriod = 12 * time.Hour
 	defaultInterval = 30 * time.Minute
 	requestTimeout  = 30 * time.Second
@@ -112,7 +111,7 @@ func New(opts Options) *Service {
 	return s
 }
 
-func (s *Service) metaKey(mailboxID string) string { return metaPrefix + mailboxID }
+func (s *Service) metaKey(mailboxID string) string { return domain.HeaderIndexStateMetaKey(mailboxID) }
 
 func (s *Service) paused() bool {
 	return s.opts.Paused != nil && s.opts.Paused()

@@ -257,8 +257,8 @@ export const api = {
     }),
     eml: (id: string) => apiFetchBlob(`/api/messages/${enc(id)}/eml`),
     attachment: (id: string, partId: string) => apiFetchBlob(`/api/messages/${enc(id)}/attachments/${enc(partId)}`),
-    remoteImage: (id: string, imageId: string | number) =>
-      apiFetchBlob(`/api/messages/${enc(id)}/remote-images/${enc(String(imageId))}`),
+    remoteImage: (id: string, imageId: string | number, signal?: AbortSignal) =>
+      apiFetchBlob(`/api/messages/${enc(id)}/remote-images/${enc(String(imageId))}`, signal),
     remoteGrant: (
       id: string,
       target:
