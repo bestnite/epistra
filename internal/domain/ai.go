@@ -32,6 +32,8 @@ type AIConfig struct {
 	Provider      string
 	Thinking      string
 	SummaryPrompt string
+	ComposePrompt string
+	PolishPrompt  string
 	UpdatedAt     time.Time
 }
 

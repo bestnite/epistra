@@ -11,6 +11,19 @@ import (
 )
 
 func mapAIError(err error) error {
+	var genErr *ai.GenerationError
+	if errors.As(err, &genErr) {
+		switch genErr.Code {
+		case "timeout":
+			return APIError(http.StatusGatewayTimeout, "ai_timeout", "AI request timed out")
+		case "invalid_response":
+			return APIError(http.StatusBadGateway, "ai_invalid_response", "AI provider returned an invalid response")
+		case "unavailable":
+			return APIError(http.StatusServiceUnavailable, "ai_unavailable", "AI service is unavailable")
+		default:
+			return APIError(http.StatusBadGateway, "ai_upstream", "AI provider request failed")
+		}
+	}
 	switch {
 	case errors.Is(err, ai.ErrNotConfigured):
 		return APIError(http.StatusConflict, "ai_not_configured", "AI summary is not configured")
@@ -116,6 +129,56 @@ func (s *Server) handleMessageSummaryStart(ctx context.Context, in *messageSumma
 	return &messageSummaryOutput{Body: *view}, nil
 }
 
+type aiComposeWriteInput struct {
+	Session string `cookie:"mail_session"`
+	CSRF    string `header:"X-CSRF-Token"`
+	Body    ai.ComposeWriteInput
+}
+
+type aiComposePolishInput struct {
+	Session string `cookie:"mail_session"`
+	CSRF    string `header:"X-CSRF-Token"`
+	Body    ai.ComposePolishInput
+}
+
+type aiComposeTextBody struct {
+	Text string `json:"text"`
+}
+
+type aiComposeTextOutput struct {
+	Body aiComposeTextBody
+}
+
+func (s *Server) handleAIComposeWrite(ctx context.Context, in *aiComposeWriteInput) (*aiComposeTextOutput, error) {
+	_, core, err := s.authWeb(ctx, in.Session, in.CSRF, true)
+	if err != nil {
+		return nil, err
+	}
+	if core.AI == nil {
+		return nil, APIError(http.StatusServiceUnavailable, "unavailable", "AI service is unavailable")
+	}
+	text, err := core.AI.WriteCompose(ctx, in.Body)
+	if err != nil {
+		return nil, mapAIError(err)
+	}
+	return &aiComposeTextOutput{Body: aiComposeTextBody{Text: text}}, nil
+}
+
+func (s *Server) handleAIComposePolish(ctx context.Context, in *aiComposePolishInput) (*aiComposeTextOutput, error) {
+	_, core, err := s.authWeb(ctx, in.Session, in.CSRF, true)
+	if err != nil {
+		return nil, err
+	}
+	if core.AI == nil {
+		return nil, APIError(http.StatusServiceUnavailable, "unavailable", "AI service is unavailable")
+	}
+	text, err := core.AI.PolishCompose(ctx, in.Body)
+	if err != nil {
+		return nil, mapAIError(err)
+	}
+	return &aiComposeTextOutput{Body: aiComposeTextBody{Text: text}}, nil
+}
+
 func init() {
 	registerMount(func(api huma.API, s *Server) {
 		huma.Register(api, huma.Operation{
@@ -153,5 +216,24 @@ func init() {
 			Tags:        []string{"ai"},
 			Errors:      []int{400, 401, 403, 404, 409, 422, 503},
 		}), s.handleMessageSummaryStart)
+
+		composeErrors := []int{400, 401, 403, 409, 422, 502, 503, 504}
+		huma.Register(api, WithJSONBodyLimit(huma.Operation{
+			OperationID: "ai-compose-write",
+			Method:      http.MethodPost,
+			Path:        "/api/ai/compose/write",
+			Summary:     "Draft an email body with the configured AI provider",
+			Tags:        []string{"ai"},
+			Errors:      composeErrors,
+		}), s.handleAIComposeWrite)
+
+		huma.Register(api, WithJSONBodyLimit(huma.Operation{
+			OperationID: "ai-compose-polish",
+			Method:      http.MethodPost,
+			Path:        "/api/ai/compose/polish",
+			Summary:     "Correct an email draft with the configured AI provider",
+			Tags:        []string{"ai"},
+			Errors:      composeErrors,
+		}), s.handleAIComposePolish)
 	})
 }

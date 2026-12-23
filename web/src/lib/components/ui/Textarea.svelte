@@ -14,6 +14,12 @@
     invalid?: boolean;
     [key: string]: unknown;
   } = $props();
+
+  let el = $state<HTMLTextAreaElement | null>(null);
+
+  export function getTextarea(): HTMLTextAreaElement | null {
+    return el;
+  }
 </script>
 
-<textarea class={cn('textarea', className)} {rows} bind:value aria-invalid={invalid || undefined} {...rest}></textarea>
+<textarea bind:this={el} class={cn('textarea', className)} {rows} bind:value aria-invalid={invalid || undefined} {...rest}></textarea>

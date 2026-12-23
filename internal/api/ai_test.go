@@ -1,8 +1,11 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"mail/internal/domain"
@@ -28,6 +31,12 @@ func TestAIConfigAndSummaryEndpoints(t *testing.T) {
 	}
 	if prompt, _ := doc["systemPrompt"].(string); !strings.Contains(prompt, "untrusted data") || !strings.Contains(prompt, "{{language}}") {
 		t.Fatalf("default config missing systemPrompt placeholder: %v", doc)
+	}
+	if prompt, _ := doc["composePrompt"].(string); !strings.Contains(prompt, "untrusted data") || !strings.Contains(prompt, "{{language}}") {
+		t.Fatalf("default config missing composePrompt placeholder: %v", doc)
+	}
+	if prompt, _ := doc["polishPrompt"].(string); !strings.Contains(prompt, "untrusted data") || !strings.Contains(prompt, "spelling") {
+		t.Fatalf("default config missing polishPrompt: %v", doc)
 	}
 
 	status, _, body = env.do(http.MethodPut, "/api/ai/config", map[string]any{
@@ -77,14 +86,16 @@ func TestAIConfigAndSummaryEndpoints(t *testing.T) {
 	}
 
 	customPrompt := "Summarize this message in two sentences."
+	customComposePrompt := "Write a compose draft in {{language}}."
+	customPolishPrompt := "Fix only clear errors."
 	status, _, body = env.do(http.MethodPut, "/api/ai/config", map[string]any{
 		"baseUrl": "https://api.example.test/v1", "model": "test-model-2",
-		"systemPrompt": customPrompt,
+		"systemPrompt": customPrompt, "composePrompt": customComposePrompt, "polishPrompt": customPolishPrompt,
 	}, true, true)
 	mailTestWantStatus(t, "config update system prompt", status, http.StatusOK, body)
 	doc = mailTestJSON(t, "config update system prompt", body)
-	if doc["systemPrompt"] != customPrompt {
-		t.Fatalf("unexpected system prompt: %v", doc)
+	if doc["systemPrompt"] != customPrompt || doc["composePrompt"] != customComposePrompt || doc["polishPrompt"] != customPolishPrompt {
+		t.Fatalf("unexpected custom prompts: %v", doc)
 	}
 
 	// Omitting systemPrompt preserves the saved prompt.
@@ -93,8 +104,8 @@ func TestAIConfigAndSummaryEndpoints(t *testing.T) {
 	}, true, true)
 	mailTestWantStatus(t, "config update without system prompt", status, http.StatusOK, body)
 	doc = mailTestJSON(t, "config update without system prompt", body)
-	if doc["systemPrompt"] != customPrompt {
-		t.Fatalf("system prompt was not preserved: %v", doc)
+	if doc["systemPrompt"] != customPrompt || doc["composePrompt"] != customComposePrompt || doc["polishPrompt"] != customPolishPrompt {
+		t.Fatalf("saved prompts were not preserved: %v", doc)
 	}
 
 	missingID := domain.MessageID("mb_missing", "p1")
@@ -106,5 +117,75 @@ func TestAIConfigAndSummaryEndpoints(t *testing.T) {
 	mailTestWantStatus(t, "summary start missing locale", status, http.StatusUnprocessableEntity, body)
 	if fields := mailTestFieldNames(t, "summary start missing locale", mailTestJSON(t, "summary start missing locale", body)); !fields["uiLocale"] {
 		t.Fatalf("missing uiLocale field error: %v", fields)
+	}
+}
+
+func TestAIComposeEndpoints(t *testing.T) {
+	env := newMailTestEnv(t)
+
+	status, _, body := env.do(http.MethodPost, "/api/ai/compose/write", map[string]any{
+		"subject": "Friday meeting", "uiLocale": "en",
+	}, false, false)
+	mailTestWantStatus(t, "compose write without session", status, http.StatusUnauthorized, body)
+
+	status, _, body = env.do(http.MethodPost, "/api/ai/compose/write", map[string]any{
+		"subject": "Friday meeting", "uiLocale": "en",
+	}, true, true)
+	mailTestWantStatus(t, "compose write unconfigured", status, http.StatusConflict, body)
+	if doc := mailTestJSON(t, "compose write unconfigured", body); doc["title"] != "ai_not_configured" {
+		t.Fatalf("unconfigured compose title = %v", doc)
+	}
+
+	var fail atomic.Bool
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if fail.Load() {
+			http.Error(w, "upstream secret body", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprint(w, `{"id":"cmpl_1","object":"chat.completion","created":1,"model":"model-a","choices":[{"index":0,"message":{"role":"assistant","content":"Composed body"},"finish_reason":"stop"}]}`)
+	}))
+	defer upstream.Close()
+	status, _, body = env.do(http.MethodPut, "/api/ai/config", map[string]any{
+		"provider": "openai", "baseUrl": upstream.URL + "/v1", "model": "model-a", "apiKey": "sk-test-secret",
+	}, true, true)
+	mailTestWantStatus(t, "compose configure", status, http.StatusOK, body)
+
+	status, _, body = env.do(http.MethodPost, "/api/ai/compose/write", map[string]any{
+		"subject": "Friday meeting", "instruction": "Politely decline.", "quote": "Can you join?", "uiLocale": "en",
+	}, true, true)
+	mailTestWantStatus(t, "compose write", status, http.StatusOK, body)
+	if doc := mailTestJSON(t, "compose write", body); doc["text"] != "Composed body" {
+		t.Fatalf("compose write response = %v", doc)
+	}
+	status, _, body = env.do(http.MethodPost, "/api/ai/compose/polish", map[string]any{
+		"text": "This is teh draft.", "uiLocale": "en",
+	}, true, true)
+	mailTestWantStatus(t, "compose polish", status, http.StatusOK, body)
+	if doc := mailTestJSON(t, "compose polish", body); doc["text"] != "Composed body" {
+		t.Fatalf("compose polish response = %v", doc)
+	}
+
+	status, _, body = env.do(http.MethodPost, "/api/ai/compose/write", map[string]any{"uiLocale": "en"}, true, true)
+	mailTestWantStatus(t, "compose write empty", status, http.StatusUnprocessableEntity, body)
+	if fields := mailTestFieldNames(t, "compose write empty", mailTestJSON(t, "compose write empty", body)); !fields["instruction"] {
+		t.Fatalf("missing instruction field error: %v", fields)
+	}
+	status, _, body = env.do(http.MethodPost, "/api/ai/compose/write", map[string]any{"subject": "Hi", "uiLocale": "xx"}, true, true)
+	mailTestWantStatus(t, "compose write invalid locale", status, http.StatusUnprocessableEntity, body)
+	if fields := mailTestFieldNames(t, "compose write invalid locale", mailTestJSON(t, "compose write invalid locale", body)); !fields["uiLocale"] {
+		t.Fatalf("missing uiLocale field error: %v", fields)
+	}
+
+	fail.Store(true)
+	status, _, body = env.do(http.MethodPost, "/api/ai/compose/write", map[string]any{
+		"subject": "Friday meeting", "uiLocale": "en",
+	}, true, true)
+	mailTestWantStatus(t, "compose write upstream error", status, http.StatusBadGateway, body)
+	if doc := mailTestJSON(t, "compose write upstream error", body); doc["title"] != "ai_upstream" {
+		t.Fatalf("compose upstream error = %v", doc)
+	}
+	if strings.Contains(string(body), "secret") {
+		t.Fatalf("compose error leaked upstream body: %s", body)
 	}
 }

@@ -197,6 +197,7 @@ export interface RequestOptions {
   query?: QueryParams;
   body?: unknown;
   headers?: Record<string, string>;
+  signal?: AbortSignal;
 }
 
 export async function apiRequest<T>(method: string, path: string, opts: RequestOptions = {}): Promise<T> {
@@ -206,6 +207,7 @@ export async function apiRequest<T>(method: string, path: string, opts: RequestO
   const init: Record<string, unknown> = {};
   if (opts.body !== undefined) init.body = opts.body;
   if (opts.headers) init.headers = opts.headers;
+  if (opts.signal) init.signal = opts.signal;
   const client = openapi as unknown as {
     request: (
       method: string,

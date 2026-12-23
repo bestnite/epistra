@@ -4,6 +4,9 @@ import type { AuthenticationResponseJSON, RegistrationResponseJSON } from '@simp
 import type {
   AIConfig,
   AIConfigInput,
+  AIComposePolishInput,
+  AIComposeTextResponse,
+  AIComposeWriteInput,
   ConnectionsResponse,
   ConvertPreview,
   DatabaseConfigInput,
@@ -453,7 +456,11 @@ export const api = {
   },
   ai: {
     getConfig: () => GET<AIConfig>('/api/ai/config'),
-    putConfig: (input: AIConfigInput) => PUT<AIConfig>('/api/ai/config', input)
+    putConfig: (input: AIConfigInput) => PUT<AIConfig>('/api/ai/config', input),
+    composeWrite: (input: AIComposeWriteInput, signal?: AbortSignal) =>
+      apiRequest<AIComposeTextResponse>('POST', '/api/ai/compose/write', { body: input, signal }),
+    composePolish: (input: AIComposePolishInput, signal?: AbortSignal) =>
+      apiRequest<AIComposeTextResponse>('POST', '/api/ai/compose/polish', { body: input, signal })
   }
 };
 
