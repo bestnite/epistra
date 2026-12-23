@@ -7,7 +7,6 @@ import (
 	"net/url"
 	"sort"
 	"strings"
-	"time"
 
 	"mail/internal/domain"
 )
@@ -16,8 +15,6 @@ const (
 	maxFolderPages   = 50
 	maxFolderCount   = 2000
 	maxFolderFetches = 2500
-
-	folderCacheFreshFor = 5 * time.Second
 )
 
 type graphFolder struct {
@@ -76,11 +73,9 @@ func cloneFolders(in []domain.Folder) []domain.Folder {
 }
 
 func (p *Provider) invalidateFolderCache() {
-	p.folderMu.Lock()
-	p.folderCache = nil
-	p.folderCacheAt = time.Time{}
-	p.folderReusable = false
-	p.folderMu.Unlock()
+	// Completed folder traversals are never reused across calls, so there is
+	// no cached result to invalidate. In-flight traversals are coalesced and
+	// finish independently.
 }
 
 // fetchFolderCollection follows @odata.nextLink pages for one folder
@@ -133,9 +128,10 @@ func (p *Provider) ListFolders(ctx context.Context) ([]domain.Folder, error) {
 	return p.listFolders(ctx)
 }
 
-// listFolders coalesces concurrent traversals. A completed traversal can be
-// reused once by a following listing or counts refresh, then the next call
-// fetches fresh provider counts. Mutations and delta events invalidate it.
+// listFolders coalesces concurrent traversals that share one in-flight fetch.
+// Completed traversals are never reused: every independent ListFolders or
+// FolderCounts call fetches fresh provider counts because another client or
+// process may have changed them since the previous call.
 func (p *Provider) listFolders(ctx context.Context) ([]domain.Folder, error) {
 	p.folderMu.Lock()
 	if load := p.folderLoad; load != nil {
@@ -150,13 +146,6 @@ func (p *Provider) listFolders(ctx context.Context) ([]domain.Folder, error) {
 			return nil, ctx.Err()
 		}
 	}
-	if p.folderCache != nil && p.folderReusable &&
-		time.Since(p.folderCacheAt) < folderCacheFreshFor {
-		out := cloneFolders(p.folderCache)
-		p.folderReusable = false
-		p.folderMu.Unlock()
-		return out, nil
-	}
 	load := &folderLoad{done: make(chan struct{})}
 	p.folderLoad = load
 	p.folderMu.Unlock()
@@ -166,11 +155,6 @@ func (p *Provider) listFolders(ctx context.Context) ([]domain.Folder, error) {
 	p.folderMu.Lock()
 	load.folders = folders
 	load.err = err
-	if err == nil {
-		p.folderCache = cloneFolders(folders)
-		p.folderCacheAt = time.Now()
-		p.folderReusable = true
-	}
 	p.folderLoad = nil
 	close(load.done)
 	p.folderMu.Unlock()

@@ -25,13 +25,20 @@ func TestListOlderUsesNextTokenWithoutExtraMetadata(t *testing.T) {
 	var metadataCalls atomic.Int32
 	srv.setHandler(func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case r.URL.Path == "/gmail/v1/users/me/messages":
+		case r.URL.Path == "/gmail/v1/users/me/messages" && r.URL.Query().Get("pageToken") == "":
 			listCalls.Add(1)
 			q := r.URL.Query()
 			if q.Get("maxResults") != "3" || q.Get("pageToken") != "" {
-				t.Errorf("list query = %v", q)
+				t.Errorf("first list query = %v", q)
 			}
 			jsonReply(http.StatusOK, `{"messages":[{"id":"m1"},{"id":"m2"},{"id":"m3"}],"nextPageToken":"older-page"}`)(w, r)
+		case r.URL.Path == "/gmail/v1/users/me/messages" && r.URL.Query().Get("pageToken") == "older-page":
+			listCalls.Add(1)
+			q := r.URL.Query()
+			if q.Get("maxResults") != "1" {
+				t.Errorf("probe list query = %v", q)
+			}
+			jsonReply(http.StatusOK, `{"messages":[{"id":"m4"}]}`)(w, r)
 		case strings.HasPrefix(r.URL.Path, "/gmail/v1/users/me/messages/"):
 			metadataCalls.Add(1)
 			id := strings.TrimPrefix(r.URL.Path, "/gmail/v1/users/me/messages/")
@@ -48,8 +55,8 @@ func TestListOlderUsesNextTokenWithoutExtraMetadata(t *testing.T) {
 	if len(page.Messages) != 3 || !page.HasMore {
 		t.Fatalf("ListOlder page = %+v, want 3 messages and HasMore", page)
 	}
-	if metadataCalls.Load() != 3 || listCalls.Load() != 1 {
-		t.Fatalf("metadata requests = %d, list requests = %d, want 3 and 1", metadataCalls.Load(), listCalls.Load())
+	if metadataCalls.Load() != 3 || listCalls.Load() != 2 {
+		t.Fatalf("metadata requests = %d, list requests = %d, want 3 and 2", metadataCalls.Load(), listCalls.Load())
 	}
 }
 
@@ -295,5 +302,187 @@ func TestListOlderStopsBeforeQuotaExhaustedDeadline(t *testing.T) {
 	}
 	if metadataCalls.Load() != 4 {
 		t.Fatalf("metadata requests = %d, want 4 (fifth must be skipped as over budget)", metadataCalls.Load())
+	}
+}
+
+func TestListOlderRemainingCandidatesAllFilteredIsExhausted(t *testing.T) {
+	srv := newGmailTestServer(t)
+	boundary := time.Date(2026, 3, 10, 12, 0, 0, 0, time.UTC)
+	var listCalls atomic.Int32
+	var metadataCalls atomic.Int32
+	at := map[string]time.Time{
+		"a": boundary.Add(-time.Minute),
+		"b": boundary.Add(-2 * time.Minute),
+		"c": boundary.Add(-3 * time.Minute),
+		"d": boundary.Add(time.Hour),
+	}
+	labels := map[string]string{
+		"a": `["INBOX","UNREAD"]`,
+		"b": `["INBOX","UNREAD"]`,
+		"c": `["INBOX"]`,
+		"d": `["INBOX","UNREAD"]`,
+	}
+	srv.setHandler(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/gmail/v1/users/me/messages":
+			listCalls.Add(1)
+			jsonReply(http.StatusOK, `{"messages":[{"id":"a"},{"id":"b"},{"id":"c"},{"id":"d"}]}`)(w, r)
+		case strings.HasPrefix(r.URL.Path, "/gmail/v1/users/me/messages/"):
+			metadataCalls.Add(1)
+			id := strings.TrimPrefix(r.URL.Path, "/gmail/v1/users/me/messages/")
+			jsonReply(http.StatusOK, listOlderFixtureMessage(id, at[id], labels[id]))(w, r)
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	page, err := srv.provider(time.Time{}).ListOlder(context.Background(), domain.ListOlderQuery{
+		FolderID: "INBOX", Before: boundary, UnreadOnly: true, Limit: 2,
+	})
+	if err != nil {
+		t.Fatalf("ListOlder: %v", err)
+	}
+	if len(page.Messages) != 2 || page.Messages[0].ProviderID != "a" || page.Messages[1].ProviderID != "b" {
+		t.Fatalf("ListOlder messages = %+v", page.Messages)
+	}
+	if page.HasMore {
+		t.Fatal("ListOlder HasMore = true, want false when all remaining candidates are filtered")
+	}
+	if metadataCalls.Load() != 4 || listCalls.Load() != 1 {
+		t.Fatalf("metadata requests = %d, list requests = %d, want 4 and 1", metadataCalls.Load(), listCalls.Load())
+	}
+}
+
+func TestListOlderProbeStopsAtFirstValidExtraWithoutOverfetch(t *testing.T) {
+	srv := newGmailTestServer(t)
+	base := time.Date(2026, 3, 10, 12, 0, 0, 0, time.UTC)
+	var metadataCalls atomic.Int32
+	var fetched sync.Map
+	srv.setHandler(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/gmail/v1/users/me/messages":
+			jsonReply(http.StatusOK, `{"messages":[
+				{"id":"m1"},{"id":"m2"},{"id":"m3"},{"id":"m4"},
+				{"id":"m5"},{"id":"m6"},{"id":"m7"},{"id":"m8"}
+			]}`)(w, r)
+		case strings.HasPrefix(r.URL.Path, "/gmail/v1/users/me/messages/"):
+			metadataCalls.Add(1)
+			id := strings.TrimPrefix(r.URL.Path, "/gmail/v1/users/me/messages/")
+			fetched.Store(id, true)
+			labels := `["INBOX","UNREAD"]`
+			if id == "m3" {
+				labels = `["INBOX"]`
+			}
+			jsonReply(http.StatusOK, listOlderFixtureMessage(id, base.Add(-time.Minute), labels))(w, r)
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	page, err := srv.provider(time.Time{}).ListOlder(context.Background(), domain.ListOlderQuery{
+		FolderID: "INBOX", UnreadOnly: true, Limit: 2,
+	})
+	if err != nil {
+		t.Fatalf("ListOlder: %v", err)
+	}
+	if len(page.Messages) != 2 || !page.HasMore {
+		t.Fatalf("ListOlder page = %+v, want 2 messages and HasMore", page)
+	}
+	if metadataCalls.Load() != 4 {
+		t.Fatalf("metadata requests = %d, want 4 (m1, m2, filtered m3, valid m4 only)", metadataCalls.Load())
+	}
+	for _, id := range []string{"m5", "m6", "m7", "m8"} {
+		if _, ok := fetched.Load(id); ok {
+			t.Fatalf("probe fetched %s after finding valid extra candidate m4", id)
+		}
+	}
+}
+
+func TestListOlderProbeNextPageWithFilters(t *testing.T) {
+	srv := newGmailTestServer(t)
+	base := time.Date(2026, 3, 10, 12, 0, 0, 0, time.UTC)
+	var listCalls atomic.Int32
+	var metadataCalls atomic.Int32
+	srv.setHandler(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/gmail/v1/users/me/messages":
+			call := listCalls.Add(1)
+			q := r.URL.Query()
+			switch call {
+			case 1:
+				if q.Get("maxResults") != "2" || q.Get("pageToken") != "" {
+					t.Errorf("first list query = %v", q)
+				}
+				jsonReply(http.StatusOK, `{"messages":[{"id":"a"},{"id":"b"}],"nextPageToken":"p2"}`)(w, r)
+			case 2:
+				if q.Get("maxResults") != "1" || q.Get("pageToken") != "p2" {
+					t.Errorf("probe list query = %v", q)
+				}
+				jsonReply(http.StatusOK, `{"messages":[{"id":"c"}]}`)(w, r)
+			default:
+				t.Errorf("unexpected list request %d", call)
+				http.NotFound(w, r)
+			}
+		case strings.HasPrefix(r.URL.Path, "/gmail/v1/users/me/messages/"):
+			metadataCalls.Add(1)
+			id := strings.TrimPrefix(r.URL.Path, "/gmail/v1/users/me/messages/")
+			jsonReply(http.StatusOK, listOlderFixtureMessage(id, base.Add(-time.Minute), `["INBOX","UNREAD"]`))(w, r)
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	page, err := srv.provider(time.Time{}).ListOlder(context.Background(), domain.ListOlderQuery{
+		FolderID: "INBOX", UnreadOnly: true, Limit: 2,
+	})
+	if err != nil {
+		t.Fatalf("ListOlder: %v", err)
+	}
+	if len(page.Messages) != 2 || !page.HasMore {
+		t.Fatalf("ListOlder page = %+v, want 2 messages and HasMore", page)
+	}
+	if metadataCalls.Load() != 3 || listCalls.Load() != 2 {
+		t.Fatalf("metadata requests = %d, list requests = %d, want 3 and 2", metadataCalls.Load(), listCalls.Load())
+	}
+}
+
+func TestListOlderProbeDeadlineKeepsPartialPage(t *testing.T) {
+	srv := newGmailTestServer(t)
+	base := time.Date(2026, 3, 10, 12, 0, 0, 0, time.UTC)
+	var metadataCalls atomic.Int32
+	srv.setHandler(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/gmail/v1/users/me/messages" {
+			jsonReply(http.StatusOK, `{"messages":[{"id":"a"},{"id":"b"},{"id":"c"}]}`)(w, r)
+			return
+		}
+		if !strings.HasPrefix(r.URL.Path, "/gmail/v1/users/me/messages/") {
+			http.NotFound(w, r)
+			return
+		}
+		metadataCalls.Add(1)
+		id := strings.TrimPrefix(r.URL.Path, "/gmail/v1/users/me/messages/")
+		if id == "c" {
+			select {
+			case <-r.Context().Done():
+			case <-time.After(2 * time.Second):
+			}
+			return
+		}
+		at := base
+		if id == "b" {
+			at = base.Add(-time.Minute)
+		}
+		jsonReply(http.StatusOK, listOlderFixtureMessage(id, at, `["INBOX","UNREAD"]`))(w, r)
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	page, err := srv.provider(time.Time{}).ListOlder(ctx, domain.ListOlderQuery{
+		FolderID: "INBOX", UnreadOnly: true, Limit: 2,
+	})
+	if err != nil {
+		t.Fatalf("ListOlder: %v", err)
+	}
+	if len(page.Messages) != 2 || page.Messages[0].ProviderID != "a" || page.Messages[1].ProviderID != "b" || !page.HasMore {
+		t.Fatalf("ListOlder page = %+v, want a,b with HasMore", page)
+	}
+	if metadataCalls.Load() != 3 {
+		t.Fatalf("metadata requests = %d, want 3 (probe c must be attempted and time out)", metadataCalls.Load())
 	}
 }

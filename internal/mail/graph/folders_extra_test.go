@@ -8,6 +8,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"mail/internal/domain"
 )
 
 func TestListFoldersSkipsKnownLeafChildRequests(t *testing.T) {
@@ -62,7 +64,7 @@ func TestListFoldersSkipsKnownLeafChildRequests(t *testing.T) {
 	}
 }
 
-func TestFolderCountsReusesListedCountsThenRefreshes(t *testing.T) {
+func TestFolderCountsFetchesFreshCountsAcrossCalls(t *testing.T) {
 	srv := newGraphTestServer(t)
 	var mu sync.Mutex
 	total, unread := 5, 2
@@ -83,34 +85,57 @@ func TestFolderCountsReusesListedCountsThenRefreshes(t *testing.T) {
 	if err != nil || len(folders) != 1 || folders[0].TotalCount != 5 || folders[0].UnreadCount != 2 {
 		t.Fatalf("ListFolders = %+v, %v", folders, err)
 	}
-	counts, err := p.FolderCounts(context.Background())
-	if err != nil || len(counts) != 1 || counts[0].TotalCount != 5 || counts[0].UnreadCount != 2 {
-		t.Fatalf("FolderCounts reuse = %+v, %v", counts, err)
-	}
 	mu.Lock()
-	if topCalls != 1 {
-		t.Fatalf("top folder requests = %d, want 1 after FolderCounts reuse", topCalls)
-	}
 	total, unread = 9, 4
 	mu.Unlock()
-	counts, err = p.FolderCounts(context.Background())
+	counts, err := p.FolderCounts(context.Background())
 	if err != nil || len(counts) != 1 || counts[0].TotalCount != 9 || counts[0].UnreadCount != 4 {
-		t.Fatalf("FolderCounts refresh = %+v, %v", counts, err)
+		t.Fatalf("FolderCounts = %+v, %v (independent call must not reuse stale counts)", counts, err)
 	}
 	mu.Lock()
 	gotCalls := topCalls
+	total, unread = 12, 6
 	mu.Unlock()
 	if gotCalls != 2 {
-		t.Fatalf("top folder requests = %d, want 2 after refresh", gotCalls)
+		t.Fatalf("top folder requests = %d, want 2 after independent FolderCounts", gotCalls)
 	}
 	listed, err := p.ListFolders(context.Background())
-	if err != nil || len(listed) != 1 || listed[0].TotalCount != 9 || listed[0].UnreadCount != 4 {
-		t.Fatalf("ListFolders reuse = %+v, %v", listed, err)
+	if err != nil || len(listed) != 1 || listed[0].TotalCount != 12 || listed[0].UnreadCount != 6 {
+		t.Fatalf("ListFolders = %+v, %v (independent call must fetch fresh counts)", listed, err)
 	}
 	mu.Lock()
 	gotCalls = topCalls
 	mu.Unlock()
-	if gotCalls != 2 {
-		t.Fatalf("top folder requests = %d, want 2 after list reuse", gotCalls)
+	if gotCalls != 3 {
+		t.Fatalf("top folder requests = %d, want 3 after independent ListFolders", gotCalls)
+	}
+}
+
+func TestListFoldersCoalescesOnlyInFlightTraversal(t *testing.T) {
+	srv := newGraphTestServer(t)
+	p := srv.provider(time.Now())
+	load := &folderLoad{done: make(chan struct{})}
+	load.folders = []domain.Folder{{ID: "fld-1", ProviderID: "f-1", Name: "Inbox"}}
+	p.folderMu.Lock()
+	p.folderLoad = load
+	p.folderMu.Unlock()
+
+	type result struct {
+		folders []domain.Folder
+		err     error
+	}
+	done := make(chan result, 1)
+	go func() {
+		folders, err := p.FolderCounts(context.Background())
+		done <- result{folders: folders, err: err}
+	}()
+	close(load.done)
+
+	res := <-done
+	if res.err != nil || len(res.folders) != 1 || res.folders[0].ProviderID != "f-1" {
+		t.Fatalf("FolderCounts = %+v, %v, want in-flight traversal result", res.folders, res.err)
+	}
+	if n := len(srv.requests()); n != 0 {
+		t.Fatalf("HTTP requests = %d, want 0 when joining an in-flight traversal", n)
 	}
 }
