@@ -26,7 +26,7 @@ func TestCreateInboxSubscriptionIncludesUpdatedChanges(t *testing.T) {
 		if body.ChangeType != "created,updated" {
 			t.Errorf("changeType = %q, want created,updated", body.ChangeType)
 		}
-		if body.Resource != "/me/mailfolders('inbox')/messages" {
+		if body.Resource != "/me/messages" {
 			t.Errorf("resource = %q", body.Resource)
 		}
 		jsonReply(http.StatusCreated, `{"id":"sub-1","expirationDateTime":"2026-12-28T00:00:00Z"}`)(w, r)

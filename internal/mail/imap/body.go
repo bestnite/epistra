@@ -9,6 +9,7 @@ import (
 	"net"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/emersion/go-imap/v2"
 	"github.com/emersion/go-imap/v2/imapclient"
@@ -378,15 +379,21 @@ func (a *adapter) FetchAttachment(ctx context.Context, providerID, partID string
 	return decoded, "", nil
 }
 
-// WatchInbox holds a dedicated IDLE connection on INBOX.
-func (a *adapter) WatchInbox(ctx context.Context, notify func()) error {
+// WatchFolder holds a dedicated connection on the requested folder with
+// periodic version probing.
+func (a *adapter) WatchFolder(ctx context.Context, folderID string, notify func()) error {
 	host := a.imapCfg.Host
 	port := a.imapCfg.Port
-	return idlewatch.WatchInbox(ctx, idlewatch.Config{
+	return idlewatch.WatchFolder(ctx, idlewatch.Config{
 		Host: host, Port: port, TLSMode: a.imapCfg.TLSMode, Username: a.imapCfg.Username,
 		Password: a.imapPass, TLSConfig: a.baseTLS,
 		Dial: func(c context.Context, network, address string) (net.Conn, error) {
 			return a.dialRaw(c, "imap", host, port)
 		},
-	}, notify)
+	}, idlewatch.Target{Folder: folderID, ProbeEvery: 15 * time.Second}, notify)
+}
+
+// WatchInbox holds a dedicated IDLE connection on INBOX.
+func (a *adapter) WatchInbox(ctx context.Context, notify func()) error {
+	return a.WatchFolder(ctx, "INBOX", notify)
 }

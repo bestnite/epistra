@@ -329,7 +329,7 @@ func (p *Provider) CreateInboxSubscription(ctx context.Context, notificationURL,
 		ChangeType:               "created,updated",
 		NotificationURL:          notificationURL,
 		LifecycleNotificationURL: lifecycleURL,
-		Resource:                 "/me/mailfolders('inbox')/messages",
+		Resource:                 "/me/messages",
 		ExpirationDateTime:       expiration.UTC().Format(time.RFC3339),
 		ClientState:              clientState,
 	})

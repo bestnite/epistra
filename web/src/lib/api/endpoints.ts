@@ -476,6 +476,24 @@ export const api = {
       apiRequest<AIComposeTextResponse>('POST', '/api/ai/compose/write', { body: input, signal }),
     composePolish: (input: AIComposePolishInput, signal?: AbortSignal) =>
       apiRequest<AIComposeTextResponse>('POST', '/api/ai/compose/polish', { body: input, signal })
+  },
+  activeView: {
+    put: (
+      viewId: string,
+      input: { scope: 'unified-inbox' } | { scope: 'folder'; mailboxId: string; folderId: string }
+    ) => apiRequest<void>('PUT', `/api/active-view/${enc(viewId)}`, { body: input }),
+    remove: (viewId: string, opts?: { keepalive?: boolean }): Promise<void> => {
+      if (!opts?.keepalive) return apiRequest<void>('DELETE', `/api/active-view/${enc(viewId)}`);
+      const headers: Record<string, string> = { Accept: 'application/json' };
+      const token = apiHooks.getCsrf();
+      if (token) headers['X-CSRF-Token'] = token;
+      return fetch(`/api/active-view/${enc(viewId)}`, {
+        method: 'DELETE',
+        credentials: 'same-origin',
+        keepalive: true,
+        headers
+      }).then(() => undefined, () => undefined);
+    }
   }
 };
 

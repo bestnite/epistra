@@ -26,6 +26,7 @@ import (
 	"mail/internal/domain"
 	"mail/internal/events"
 	"mail/internal/files"
+	"mail/internal/flagsrefresh"
 	"mail/internal/headerindex"
 	"mail/internal/mail/factory"
 	"mail/internal/mail/oauth"
@@ -37,6 +38,7 @@ import (
 	"mail/internal/settings"
 	"mail/internal/store"
 	mailsync "mail/internal/sync"
+	"mail/internal/viewstate"
 )
 
 // Options configures a Runtime.
@@ -64,6 +66,7 @@ type Core struct {
 	Offline     *offline.Service
 	HeaderIndex *headerindex.Service
 	Realtime    *realtime.Service
+	Views       *viewstate.Service
 	AI          *ai.Service
 
 	bgCancel context.CancelFunc
@@ -369,6 +372,12 @@ func (r *Runtime) assembleCore(profile *bootstrap.Profile, st domain.Store, ciph
 	if err != nil {
 		return nil, err
 	}
+	viewsSvc := viewstate.New(90*time.Second, time.Now)
+	flagsSvc := flagsrefresh.New(flagsrefresh.Options{
+		Store:     st,
+		Providers: fac,
+		Events:    r.events,
+	})
 	realtimeSvc := realtime.New(realtime.Options{
 		Store:     st,
 		Providers: fac,
@@ -387,6 +396,8 @@ func (r *Runtime) assembleCore(profile *bootstrap.Profile, st domain.Store, ciph
 		Events:        r.events,
 		PublicBaseURL: r.publicBaseURL,
 		Paused:        r.Paused,
+		Flags:         flagsSvc,
+		Views:         viewsSvc,
 	})
 	aiSvc := ai.New(ai.Config{
 		Store:  st,
@@ -410,6 +421,7 @@ func (r *Runtime) assembleCore(profile *bootstrap.Profile, st domain.Store, ciph
 		Offline:     offlineSvc,
 		HeaderIndex: headerIndexSvc,
 		Realtime:    realtimeSvc,
+		Views:       viewsSvc,
 		AI:          aiSvc,
 	}, nil
 }

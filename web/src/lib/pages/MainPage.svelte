@@ -62,6 +62,9 @@
   type Filter = 'all' | 'unread' | 'flagged';
   type BatchOp = 'read' | 'unread' | 'flag' | 'unflag' | 'archive' | 'trash' | 'junk';
   type SingleOp = 'read' | 'unread' | 'flag' | 'unflag' | 'archive' | 'trash' | 'junk' | 'not_junk' | 'move';
+  type ActiveViewTarget =
+    | { scope: 'unified-inbox' }
+    | { scope: 'folder'; mailboxId: string; folderId: string };
   type ThreadGroup = {
     key: string;
     messages: MessageRow[];
@@ -159,6 +162,121 @@
   const unified = $derived(!mailboxId && !folderId);
   const singlePane = $derived(isNarrow || layout === 'single');
   const contextKey = $derived(inboxContextKey({ mailboxId, folderId, folderRole, filter }));
+
+  // Current active view heartbeat: each tab registers the list view it shows
+  // so realtime updates can be scoped to what is open on screen.
+  const activeViewId = loadActiveViewId();
+  const ACTIVE_VIEW_INTERVAL_MS = 30000;
+  let pageVisible = $state(typeof document === 'undefined' ? true : !document.hidden);
+  let activeViewTimer: ReturnType<typeof setInterval> | null = null;
+  let activeViewKey = '';
+  let activeViewWasVisible = false;
+  let activeViewSent = false;
+  let activeViewCurrent: ActiveViewTarget | null = null;
+  let activeViewPump: Promise<unknown> = Promise.resolve();
+
+  const activeViewTarget = $derived.by<ActiveViewTarget | null>(() => {
+    if (draftsMode || searchMode) return null;
+    if (!mailboxId && !folderId) {
+      return folderRole === 'inbox' ? { scope: 'unified-inbox' } : null;
+    }
+    if (mailboxId && folderId) {
+      return { scope: 'folder', mailboxId, folderId };
+    }
+    if (mailboxId && !folderId && folderRole === 'inbox') {
+      const mailbox = mailboxes.find((m) => m.id === mailboxId);
+      const inbox = (mailbox?.folders || []).find(
+        (f) => f.role === 'inbox' || (f.name || '').toUpperCase() === 'INBOX'
+      );
+      if (inbox) return { scope: 'folder', mailboxId, folderId: inbox.id };
+      return { scope: 'unified-inbox' };
+    }
+    return null;
+  });
+
+  function loadActiveViewId(): string {
+    const storageKey = 'mail.activeViewId.v1';
+    const valid = /^[A-Za-z0-9_-]{1,128}$/;
+    try {
+      const existing = sessionStorage.getItem(storageKey);
+      if (existing && valid.test(existing)) return existing;
+    } catch { /* Storage unavailable. */ }
+    let id = '';
+    try {
+      if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+        id = crypto.randomUUID();
+      }
+    } catch { /* Fall through to time-based id. */ }
+    if (!id) {
+      id = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}-${Math.random().toString(36).slice(2, 10)}`;
+    }
+    try {
+      sessionStorage.setItem(storageKey, id);
+    } catch { /* Storage unavailable. */ }
+    return id;
+  }
+
+  function activeViewSignature(target: ActiveViewTarget): string {
+    return target.scope === 'folder'
+      ? `folder|${target.mailboxId}|${target.folderId}`
+      : 'unified-inbox';
+  }
+
+  function stopActiveViewTimer() {
+    if (activeViewTimer !== null) {
+      clearInterval(activeViewTimer);
+      activeViewTimer = null;
+    }
+  }
+
+  function startActiveViewTimer() {
+    if (activeViewTimer !== null) return;
+    activeViewTimer = setInterval(() => {
+      if (document.hidden) {
+        stopActiveViewTimer();
+        return;
+      }
+      if (activeViewCurrent) putActiveView(activeViewCurrent);
+    }, ACTIVE_VIEW_INTERVAL_MS);
+  }
+
+  function putActiveView(target: ActiveViewTarget) {
+    activeViewSent = true;
+    activeViewPump = activeViewPump
+      .then(() => api.activeView.put(activeViewId, target))
+      .catch(() => undefined);
+  }
+
+  function deleteActiveView() {
+    if (!activeViewSent) return;
+    activeViewSent = false;
+    activeViewPump = activeViewPump
+      .then(() => api.activeView.remove(activeViewId, { keepalive: true }))
+      .catch(() => undefined);
+  }
+
+  $effect(() => {
+    const target = activeViewTarget;
+    const visible = pageVisible;
+    const key = target ? activeViewSignature(target) : '';
+    activeViewCurrent = target;
+    if (key === activeViewKey && visible === activeViewWasVisible) return;
+    const keyChanged = key !== activeViewKey;
+    const becameVisible = visible && !activeViewWasVisible;
+    activeViewKey = key;
+    activeViewWasVisible = visible;
+    stopActiveViewTimer();
+    if (!target) {
+      if (keyChanged) deleteActiveView();
+      return;
+    }
+    if (!visible) return;
+    if (keyChanged || becameVisible) {
+      putActiveView(target);
+      startActiveViewTimer();
+    }
+  });
+
   const threadGroups = $derived.by<ThreadGroup[]>(() => {
     const map = new Map<string, MessageRow[]>();
     for (const m of messages) {
@@ -389,6 +507,8 @@
     isNarrow = mediaQuery.matches;
     const onMq = (e: MediaQueryListEvent) => { isNarrow = e.matches; };
     mediaQuery.addEventListener('change', onMq);
+    const onVisibility = () => { pageVisible = !document.hidden; };
+    document.addEventListener('visibilitychange', onVisibility);
     const drawerQuery = window.matchMedia('(max-width: 1120px)');
     sidebarDrawer = drawerQuery.matches;
     const onDrawerMq = (e: MediaQueryListEvent) => {
@@ -442,6 +562,7 @@
 
     return () => {
       mediaQuery?.removeEventListener('change', onMq);
+      document.removeEventListener('visibilitychange', onVisibility);
       drawerQuery?.removeEventListener('change', onDrawerMq);
       window.removeEventListener('resize', onWinResize);
       window.removeEventListener('keydown', onKey);
@@ -449,6 +570,8 @@
       stopCache();
       inboxCache.deactivate();
       releaseStatus();
+      stopActiveViewTimer();
+      deleteActiveView();
     };
   });
 

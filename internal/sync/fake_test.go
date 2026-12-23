@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"mail/internal/domain"
+	"mail/internal/events"
 	"mail/internal/notifications"
 	"mail/internal/settings"
 )
@@ -1048,6 +1049,7 @@ type syncEnv struct {
 	clock     *fakeSyncClock
 	notif     *notifications.Engine
 	sched     *Scheduler
+	broker    *events.Broker
 }
 
 type errRoundTripper struct{}
@@ -1064,6 +1066,7 @@ func newSyncEnv(t *testing.T) *syncEnv {
 		settings:  newFakeSyncSettings(),
 		providers: newFakeProviders(),
 		clock:     &fakeSyncClock{t: time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)},
+		broker:    events.New(),
 	}
 	notif, err := notifications.New(notifications.Options{
 		Store:    env.store,
@@ -1088,6 +1091,7 @@ func newSyncEnv(t *testing.T) *syncEnv {
 		Settings:      env.settings,
 		Providers:     env.providers,
 		Notifications: notif,
+		Events:        env.broker,
 		Clock:         env.clock.Now,
 		Jitter:        func(d time.Duration) time.Duration { return d },
 	})

@@ -1,5 +1,6 @@
-// Package idlewatch holds a dedicated IMAP connection in IDLE on INBOX and
-// calls notify whenever the selected mailbox's message count or flags change.
+// Package idlewatch holds a dedicated IMAP connection in IDLE on one mailbox
+// and calls notify whenever the selected mailbox's message count or flags
+// change, either from server push or from periodic version probes.
 package idlewatch
 
 import (
@@ -29,6 +30,15 @@ type Config struct {
 	Token     func(context.Context) (string, error)
 	TLSConfig *tls.Config
 	Dial      func(ctx context.Context, network, address string) (net.Conn, error)
+}
+
+// Target describes the folder to watch and its fallback probe interval.
+type Target struct {
+	// Folder is the mailbox to SELECT; empty or INBOX means INBOX.
+	Folder string
+	// ProbeEvery is the interval between read-only version probes. Zero or
+	// negative disables periodic probing (push only).
+	ProbeEvery time.Duration
 }
 
 type xoauth2 struct {
@@ -75,9 +85,47 @@ func normalize(err error) error {
 // WatchInbox blocks until ctx is canceled or the connection fails. notify is
 // invoked from the IMAP reader goroutine and must not block.
 func WatchInbox(ctx context.Context, cfg Config, notify func()) error {
+	return WatchFolder(ctx, cfg, Target{Folder: "INBOX"}, notify)
+}
+
+func targetFolder(folder string) string {
+	folder = strings.TrimSpace(folder)
+	if folder == "" || strings.EqualFold(folder, "INBOX") {
+		return "INBOX"
+	}
+	return folder
+}
+
+func selectVersion(sel *imap.SelectData) string {
+	if sel == nil {
+		return ""
+	}
+	return fmt.Sprintf("%d|%d|%d|%d", sel.UIDValidity, uint64(sel.UIDNext), sel.NumMessages, sel.HighestModSeq)
+}
+
+func statusVersion(st *imap.StatusData) string {
+	if st == nil {
+		return ""
+	}
+	var messages, unseen uint32
+	if st.NumMessages != nil {
+		messages = *st.NumMessages
+	}
+	if st.NumUnseen != nil {
+		unseen = *st.NumUnseen
+	}
+	return fmt.Sprintf("%d|%d|%d|%d", st.UIDValidity, uint64(st.UIDNext), messages, unseen)
+}
+
+// WatchFolder holds a dedicated connection on target.Folder, waiting in IDLE
+// for unilateral updates and, when target.ProbeEvery is positive, periodically
+// probing the mailbox version on the same connection. notify may be called
+// from any goroutine and must not block.
+func WatchFolder(ctx context.Context, cfg Config, target Target, notify func()) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	folder := targetFolder(target.Folder)
 	if strings.TrimSpace(cfg.Host) == "" || cfg.Port <= 0 || cfg.Port > 65535 {
 		return fmt.Errorf("%w: invalid imap host", domain.ErrInvalid)
 	}
@@ -121,6 +169,9 @@ func WatchInbox(ctx context.Context, cfg Config, notify func()) error {
 
 	var armed atomic.Bool
 	var last atomic.Uint32
+	// pushed records that a server push already notified since the last probe,
+	// so the following probe does not notify twice for the same change.
+	var pushed atomic.Bool
 	var flagPending sync.Mutex
 	flagScheduled := false
 	// notifyFlags coalesces bursts of unilateral FETCH responses into one hint.
@@ -153,6 +204,7 @@ func WatchInbox(ctx context.Context, cfg Config, notify func()) error {
 				n := *data.NumMessages
 				prev := last.Swap(n)
 				if n != prev && notify != nil {
+					pushed.Store(true)
 					notify()
 				}
 			},
@@ -169,6 +221,9 @@ func WatchInbox(ctx context.Context, cfg Config, notify func()) error {
 					}
 				}
 				if flagsChanged && armed.Load() {
+					if notify != nil {
+						pushed.Store(true)
+					}
 					notifyFlags()
 				}
 			},
@@ -217,17 +272,78 @@ func WatchInbox(ctx context.Context, cfg Config, notify func()) error {
 	if caps == nil || (!caps.Has(imap.CapIdle) && !caps.Has(imap.CapIMAP4rev2)) {
 		return domain.Errorf(domain.ErrUnsupported, "imap idle is unsupported")
 	}
-	selected, err := client.Select("INBOX", &imap.SelectOptions{ReadOnly: true}).Wait()
+	condstore := caps.Has(imap.CapCondStore)
+	var selected *imap.SelectData
+	if condstore {
+		selected, err = client.Select(folder, &imap.SelectOptions{ReadOnly: true, CondStore: true}).Wait()
+		if err != nil {
+			// Filtered servers may advertise CONDSTORE but reject the
+			// parameter; fall back to a plain read-only SELECT.
+			selected, err = client.Select(folder, &imap.SelectOptions{ReadOnly: true}).Wait()
+			if err != nil {
+				return normalize(err)
+			}
+			condstore = false
+		}
+	} else {
+		selected, err = client.Select(folder, &imap.SelectOptions{ReadOnly: true}).Wait()
+		if err != nil {
+			return normalize(err)
+		}
+	}
 	if err != nil {
 		return normalize(err)
 	}
 	if selected != nil {
 		last.Store(selected.NumMessages)
 	}
+	statusOpts := &imap.StatusOptions{NumMessages: true, NumUnseen: true, UIDNext: true, UIDValidity: true}
+	var version string
+	if condstore {
+		version = selectVersion(selected)
+	} else {
+		st, stErr := client.Status(folder, statusOpts).Wait()
+		if stErr != nil {
+			return normalize(stErr)
+		}
+		version = statusVersion(st)
+	}
 	armed.Store(true)
+	// probe reads the current mailbox version on the existing connection.
+	probe := func() error {
+		var next string
+		if condstore {
+			sel, selErr := client.Select(folder, &imap.SelectOptions{ReadOnly: true, CondStore: true}).Wait()
+			if selErr != nil {
+				return normalize(selErr)
+			}
+			if sel != nil {
+				last.Store(sel.NumMessages)
+			}
+			next = selectVersion(sel)
+		} else {
+			st, stErr := client.Status(folder, statusOpts).Wait()
+			if stErr != nil {
+				return normalize(stErr)
+			}
+			if st != nil && st.NumMessages != nil {
+				last.Store(*st.NumMessages)
+			}
+			next = statusVersion(st)
+		}
+		if next == version {
+			pushed.Store(false)
+			return nil
+		}
+		version = next
+		if !pushed.Swap(false) && notify != nil {
+			notify()
+		}
+		return nil
+	}
 	for {
-		if ctx.Err() != nil {
-			return ctx.Err()
+		if err := ctx.Err(); err != nil {
+			return err
 		}
 		idleCmd, idleErr := client.Idle()
 		if idleErr != nil {
@@ -235,14 +351,56 @@ func WatchInbox(ctx context.Context, cfg Config, notify func()) error {
 		}
 		done := make(chan error, 1)
 		go func() { done <- idleCmd.Wait() }()
+		var timer *time.Timer
+		var tick <-chan time.Time
+		if target.ProbeEvery > 0 {
+			timer = time.NewTimer(target.ProbeEvery)
+			tick = timer.C
+		}
+		stopTimer := func() {
+			if timer != nil {
+				if !timer.Stop() {
+					select {
+					case <-timer.C:
+					default:
+					}
+				}
+			}
+		}
 		select {
 		case <-ctx.Done():
 			_ = idleCmd.Close()
 			<-done
+			stopTimer()
 			return ctx.Err()
 		case waitErr := <-done:
+			stopTimer()
 			if waitErr != nil {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
 				return normalize(waitErr)
+			}
+		case <-tick:
+			stopTimer()
+			if closeErr := idleCmd.Close(); closeErr != nil {
+				<-done
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				return normalize(closeErr)
+			}
+			if waitErr := <-done; waitErr != nil {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				return normalize(waitErr)
+			}
+			if probeErr := probe(); probeErr != nil {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				return probeErr
 			}
 		}
 	}

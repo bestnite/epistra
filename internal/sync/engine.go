@@ -812,11 +812,18 @@ func (s *Scheduler) syncInboxFlags(ctx context.Context, mb *domain.Mailbox, inbo
 			return
 		}
 		applier := flagsync.Applier{Store: s.store, Now: s.clock}
-		if _, err := applier.Apply(ctx, mb.ID, inbox.ProviderID, snapshot); err != nil {
+		res, err := applier.Apply(ctx, mb.ID, inbox.ProviderID, snapshot)
+		if err != nil {
 			if ctx.Err() == nil {
 				log.Printf("sync: mailbox %s apply flag snapshot failed: %v", mb.ID, err)
 			}
 			return
+		}
+		if res.Changed && s.opts.Events != nil {
+			s.opts.Events.Publish("mailbox-changed", map[string]any{
+				"mailboxId": mb.ID,
+				"reason":    "messages-changed",
+			})
 		}
 		if nextVersion != "" {
 			if err := metaSet(ctx, s.store.Meta(), versionKey, nextVersion); err != nil {
@@ -843,11 +850,18 @@ func (s *Scheduler) syncInboxFlags(ctx context.Context, mb *domain.Mailbox, inbo
 		return
 	}
 	applier := flagsync.Applier{Store: s.store, Now: s.clock}
-	_, err = applier.Apply(ctx, mb.ID, inbox.ProviderID, snapshot)
+	res, err := applier.Apply(ctx, mb.ID, inbox.ProviderID, snapshot)
 	if err != nil {
 		if ctx.Err() == nil {
 			log.Printf("sync: mailbox %s apply flag snapshot failed: %v", mb.ID, err)
 		}
+		return
+	}
+	if res.Changed && s.opts.Events != nil {
+		s.opts.Events.Publish("mailbox-changed", map[string]any{
+			"mailboxId": mb.ID,
+			"reason":    "messages-changed",
+		})
 	}
 }
 

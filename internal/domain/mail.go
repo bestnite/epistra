@@ -138,6 +138,7 @@ type MessageFlagRow struct {
 // MessageFlagState is the provider's current state for one message.
 type MessageFlagState struct {
 	ProviderID string
+	FolderID   string
 	Unread     bool
 	Flagged    bool
 }
@@ -434,6 +435,20 @@ type ArchivePageLister interface {
 // fails permanently, and returns a domain sentinel where possible.
 type InboxWatcher interface {
 	WatchInbox(ctx context.Context, notify func()) error
+}
+
+// FolderWatcher is an optional provider capability that watches one folder
+// for mailbox and flag changes over a dedicated connection. notify must not
+// block; WatchFolder blocks until ctx is canceled or the connection fails.
+type FolderWatcher interface {
+	WatchFolder(ctx context.Context, folderID string, notify func()) error
+}
+
+// MessageFlagFetcher is an optional provider capability for refreshing one
+// message's flags from a push notification without running a folder delta.
+// found is false when the provider no longer has the message.
+type MessageFlagFetcher interface {
+	FetchMessageFlagState(ctx context.Context, providerID string) (state MessageFlagState, found bool, err error)
 }
 
 // PushSubscription is one provider push subscription.
