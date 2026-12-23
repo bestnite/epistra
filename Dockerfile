@@ -1,5 +1,8 @@
 # syntax=docker/dockerfile:1
-FROM node:22-alpine AS web
+# Build the frontend on the native builder platform: the output is platform
+# independent, and running Node/Vite under QEMU for the arm64 leg crashes with
+# SIGILL (exit 132).
+FROM --platform=$BUILDPLATFORM node:22-alpine AS web
 WORKDIR /src/web
 RUN corepack enable
 COPY web/package.json web/pnpm-lock.yaml ./
