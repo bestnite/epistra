@@ -362,6 +362,49 @@ func TestSanitizeTextOnlyEscapesMarkupAndKeepsParagraphs(t *testing.T) {
 	}
 }
 
+func TestSimplifiedViewDropsHiddenAndEmptyLayout(t *testing.T) {
+	html := `<html><body>
+<div style="display:none;font-size:1px">We have a few more exciting updates for you this year! <a href="https://hidden.example/preheader">open</a></div>
+<div>Visible intro</div>
+<div>&#x034f; &#x200c; &nbsp; &#x200c; &nbsp;</div>
+<table><tr><td>&nbsp;</td><td>&nbsp;</td></tr><tr><td><br></td></tr><tr><td><p>Real cell</p></td></tr></table>
+<div><span></span><p></p><ul><li> </li></ul></div>
+<p>Line one<br><br><br>Line two<br></p>
+<p>Kept <span style="visibility:hidden">ghost1</span><span aria-hidden="true">ghost2</span><span hidden>ghost3</span></p>
+<a href="https://visible.example/page">Visible link</a>
+</body></html>`
+	raw := []byte("From: sender@example.com\r\nTo: me@example.org\r\nSubject: Layout\r\nMIME-Version: 1.0\r\nContent-Type: text/html; charset=utf-8\r\n\r\n" + html)
+	e := newTestEnv(t, raw, baseCaps())
+	d := e.detail("html")
+	simplified := d.Viewer.SimplifiedHTML
+
+	if strings.Contains(simplified, "exciting updates") || strings.Contains(simplified, "hidden.example") {
+		t.Errorf("hidden preheader leaked into simplified view: %s", simplified)
+	}
+	for _, bad := range []string{"ghost1", "ghost2", "ghost3", "\u00a0", "\u034f", "\u200c"} {
+		if strings.Contains(simplified, bad) {
+			t.Errorf("simplified view kept invisible content %q: %s", bad, simplified)
+		}
+	}
+	for _, want := range []string{"Visible intro", "Real cell", "Line one<br>Line two", "Kept", "Visible link"} {
+		if !strings.Contains(simplified, want) {
+			t.Errorf("simplified view lost %q: %s", want, simplified)
+		}
+	}
+	if strings.Count(simplified, "<tr>") != 1 {
+		t.Errorf("empty table rows survived: %s", simplified)
+	}
+	if strings.Contains(simplified, "<span></span>") || strings.Contains(simplified, "<p></p>") {
+		t.Errorf("empty containers survived: %s", simplified)
+	}
+	if !strings.Contains(simplified, `<a data-mail-link-id="2">Visible link</a>`) {
+		t.Errorf("simplified link numbering drifted from full view: %s", simplified)
+	}
+	if !strings.Contains(d.Viewer.HTML, "exciting updates") {
+		t.Errorf("full view should keep hidden markup: %s", d.Viewer.HTML)
+	}
+}
+
 func TestSanitizeLinkHeuristics(t *testing.T) {
 	html := `<p>
 <a href="https://example.com/x">https://example.com/x</a>

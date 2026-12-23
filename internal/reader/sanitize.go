@@ -98,6 +98,14 @@ var voidTags = map[string]bool{
 	"br": true, "hr": true, "col": true, "wbr": true,
 }
 
+var simplifiedBlockTags = map[string]bool{
+	"div": true, "p": true,
+	"h1": true, "h2": true, "h3": true, "h4": true, "h5": true, "h6": true,
+	"ul": true, "ol": true, "li": true, "dl": true, "dt": true, "dd": true,
+	"blockquote": true, "table": true, "thead": true, "tbody": true, "tfoot": true,
+	"tr": true, "th": true, "td": true, "caption": true,
+}
+
 // sanitizeHTML walks the parsed HTML once for the full view (collecting links,
 // remote image placeholders and visible text markers) and once for the
 // simplified view. It never performs I/O beyond reading this message's own
@@ -240,10 +248,21 @@ func (w *htmlWalker) renderNode(n *html.Node, simp bool, quoted bool) string {
 		if !simp && !quoted && w.collecting {
 			w.markers.WriteString(n.Data)
 		}
+		if simp && simplifiedSpacerText(n.Data) {
+			return ""
+		}
 		return html.EscapeString(n.Data)
 	case html.ElementNode:
 		tag := strings.ToLower(n.Data)
 		if dropSubtreeTags[tag] {
+			return ""
+		}
+		if simp && simplifiedHiddenNode(n) {
+			// The simplified view drops inline styles, so elements hidden only
+			// by display:none/visibility:hidden would become visible. Keep
+			// link numbering aligned with the full view by consuming the IDs
+			// of anchors inside the hidden subtree.
+			w.consumeSimplifiedLinkIDs(n)
 			return ""
 		}
 		if tag == "img" {
@@ -270,6 +289,14 @@ func (w *htmlWalker) renderNode(n *html.Node, simp bool, quoted bool) string {
 		}
 		if voidTags[tag] {
 			return "<" + tag + attrs + ">"
+		}
+		if simp {
+			if simplifiedBlockTags[tag] {
+				inner = tidySimplifiedBlock(inner)
+			}
+			if !simplifiedHasContent(inner) {
+				return ""
+			}
 		}
 		return "<" + tag + attrs + ">" + inner + "</" + tag + ">"
 	default:
@@ -318,6 +345,9 @@ func (w *htmlWalker) renderAnchor(n *html.Node, simp bool, quoted bool) string {
 		w.markers.WriteString("\x00" + strconv.Itoa(id) + "\x00")
 	}
 	inner := w.renderChildren(n, simp, quoted)
+	if simp && !simplifiedHasContent(inner) {
+		return ""
+	}
 	if !valid {
 		return inner
 	}
@@ -326,6 +356,126 @@ func (w *htmlWalker) renderAnchor(n *html.Node, simp bool, quoted bool) string {
 		attrs = presentationalAttrs(n, "a")
 	}
 	return `<a data-mail-link-id="` + strconv.Itoa(id) + `"` + attrs + `>` + inner + `</a>`
+}
+
+// consumeSimplifiedLinkIDs advances the simplified link counter over a subtree
+// skipped by the simplified renderer, mirroring renderAnchor's validity check
+// so remaining link placeholders keep the numbering assigned by the full view.
+func (w *htmlWalker) consumeSimplifiedLinkIDs(n *html.Node) {
+	var walk func(*html.Node)
+	walk = func(x *html.Node) {
+		if x.Type == html.ElementNode {
+			tag := strings.ToLower(x.Data)
+			if dropSubtreeTags[tag] || tag == "img" {
+				return
+			}
+			if tag == "a" {
+				if rawHref, ok := attrValue(x, "href"); ok {
+					if _, valid := parseURLInfo(rawHref, true); valid &&
+						(w.limits.MaxLinks <= 0 || w.nextLinkID < w.limits.MaxLinks) {
+						w.nextLinkID++
+					}
+				}
+			}
+		}
+		for c := x.FirstChild; c != nil; c = c.NextSibling {
+			walk(c)
+		}
+	}
+	walk(n)
+}
+
+// simplifiedHiddenNode reports whether a node is explicitly hidden in the
+// original markup. The simplified view strips inline styles and attributes, so
+// these nodes must be discarded instead of becoming visible content.
+func simplifiedHiddenNode(n *html.Node) bool {
+	if _, ok := attrValue(n, "hidden"); ok {
+		return true
+	}
+	if v, ok := attrValue(n, "aria-hidden"); ok && strings.EqualFold(strings.TrimSpace(v), "true") {
+		return true
+	}
+	if v, ok := attrValue(n, "style"); ok && styleHidesElement(v) {
+		return true
+	}
+	return false
+}
+
+// simplifiedSpacerText reports whether a text node contains only invisible
+// spacing characters (NBSP, zero-width and other format characters) that
+// layout-oriented emails use to reserve blank space. Plain ASCII whitespace is
+// left alone so word separation between inline elements is preserved.
+func simplifiedSpacerText(s string) bool {
+	hasSpacer := false
+	for _, r := range s {
+		switch r {
+		case ' ', '\t', '\n', '\r', '\f':
+			continue
+		}
+		if unicode.IsSpace(r) || r == 0x034f || unicode.Is(unicode.Cf, r) ||
+			r == 0x115f || r == 0x1160 || r == 0x3164 || r == 0xffa0 {
+			hasSpacer = true
+			continue
+		}
+		return false
+	}
+	return hasSpacer
+}
+
+func simplifiedVisibleRune(r rune) bool {
+	if unicode.IsSpace(r) || r == 0x034f || unicode.Is(unicode.Cf, r) ||
+		r == 0x115f || r == 0x1160 || r == 0x3164 || r == 0xffa0 {
+		return false
+	}
+	return true
+}
+
+// simplifiedHasContent reports whether rendered simplified HTML carries
+// visible text or a horizontal rule. Empty containers, spacer-only cells and
+// image-only wrappers produce no readable content and are removed.
+func simplifiedHasContent(fragment string) bool {
+	for i := 0; i < len(fragment); {
+		if fragment[i] == '<' {
+			end := strings.IndexByte(fragment[i:], '>')
+			if end < 0 {
+				break
+			}
+			tag := fragment[i+1 : i+end]
+			if strings.HasPrefix(tag, "hr") {
+				return true
+			}
+			i += end + 1
+			continue
+		}
+		end := strings.IndexByte(fragment[i:], '<')
+		if end < 0 {
+			end = len(fragment) - i
+		}
+		for _, r := range html.UnescapeString(fragment[i : i+end]) {
+			if simplifiedVisibleRune(r) {
+				return true
+			}
+		}
+		i += end
+	}
+	return false
+}
+
+var simplifiedBRRunRe = regexp.MustCompile(`(?:<br>\s*){2,}`)
+
+// tidySimplifiedBlock collapses runs of line breaks and trims leading and
+// trailing breaks inside block containers so unstyled layout gaps do not turn
+// into blank lines.
+func tidySimplifiedBlock(inner string) string {
+	inner = simplifiedBRRunRe.ReplaceAllString(inner, "<br>")
+	inner = strings.TrimSpace(inner)
+	for strings.HasPrefix(inner, "<br>") {
+		inner = strings.TrimSpace(strings.TrimPrefix(inner, "<br>"))
+	}
+	for strings.HasSuffix(inner, "<br>") {
+		inner = strings.TrimSpace(strings.TrimSuffix(inner, "<br>"))
+	}
+	return inner
 }
 
 func (w *htmlWalker) renderImg(n *html.Node, simp bool, quoted bool) string {

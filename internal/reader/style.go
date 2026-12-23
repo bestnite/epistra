@@ -177,3 +177,36 @@ func containsControl(s string) bool {
 	}
 	return false
 }
+
+// styleHidesElement reports whether an inline style hides its element from
+// view. The simplified reader strips styles, so it needs this check to avoid
+// turning hidden preheader and tracking elements into visible content.
+func styleHidesElement(raw string) bool {
+	src := strings.TrimSpace(raw)
+	if src == "" || len(src) > maxStyleAttrBytes {
+		return false
+	}
+	if !strings.HasSuffix(src, ";") {
+		src += ";"
+	}
+	decls, err := parser.ParseDeclarations(src)
+	if err != nil {
+		return false
+	}
+	for _, decl := range decls {
+		prop := strings.ToLower(strings.TrimSpace(decl.Property))
+		value := strings.ToLower(strings.TrimSpace(decl.Value))
+		value = strings.TrimSpace(strings.TrimSuffix(value, "!important"))
+		switch prop {
+		case "display":
+			if value == "none" {
+				return true
+			}
+		case "visibility":
+			if value == "hidden" || value == "collapse" {
+				return true
+			}
+		}
+	}
+	return false
+}
