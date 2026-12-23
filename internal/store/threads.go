@@ -345,37 +345,60 @@ func (r *messageRepo) ListThreads(ctx context.Context, q domain.MessageQuery) ([
 	}
 	baseWhere, baseArgs := messageBaseScope(nil, nil, q, "m", folderSub, folderArgs)
 	matchWhere, matchArgs := appendMessageFilters(append([]string(nil), baseWhere...), append([]any(nil), baseArgs...), q, "m")
+	searchFTSQuery := ""
+	if q.Search != "" {
+		if ftsQuery, ok := r.messageSearchCandidate(ctx, q.Search, baseWhere, baseArgs); ok {
+			searchFTSQuery = ftsQuery
+		}
+	}
 	// Select the newest matching message per thread without ranking every
 	// matching message. A message is a thread's page representative when no
-	// newer matching message shares its (mailbox_id, thread_key); both the
-	// outer lookup and the correlated check use the mailbox received and
-	// thread indexes, and the cursor still applies to the representative so
-	// pages never split a thread.
-	existsWhere, existsArgs := messageBaseScope(nil, nil, q, "n", folderSub, folderArgs)
-	existsWhere, existsArgs = appendMessageFilters(existsWhere, existsArgs, q, "n")
+	// newer matching message shares its effective thread key. The outer lookup
+	// can use the received-order or FTS candidate path, the correlated checks
+	// can use the thread index and primary-key fallback, and the cursor still
+	// applies to the representative so pages never split a thread.
+	existsBaseWhere, existsBaseArgs := messageBaseScope(nil, nil, q, "n", folderSub, folderArgs)
+	existsBaseWhere, existsBaseArgs = appendMessageFilters(existsBaseWhere, existsBaseArgs, q, "n")
 	if q.MailboxID == "" {
-		existsWhere = append(existsWhere, `n.mailbox_id = m.mailbox_id`)
+		existsBaseWhere = append(existsBaseWhere, `n.mailbox_id = m.mailbox_id`)
 	}
+	existsBaseWhere = append(existsBaseWhere,
+		`(n.received_ms > m.received_ms OR (n.received_ms = m.received_ms AND n.id > m.id))`)
 	// A message shares m's effective thread when its stored key equals the
 	// effective key, or when an empty stored key falls back to "m:<id>" that
-	// matches a stored "m:<id>" key.
-	existsWhere = append(existsWhere,
-		`(n.thread_key = `+threadKeyExpr("m")+` OR (n.thread_key = '' AND m.thread_key LIKE 'm:%' AND n.id = substr(m.thread_key, 3)))`,
-		`(n.received_ms > m.received_ms OR (n.received_ms = m.received_ms AND n.id > m.id))`,
+	// matches a stored "m:<id>" key. Keeping the two cases as separate
+	// anti-joins lets SQLite use idx_messages_mailbox_thread for the normal
+	// stored-key case and the primary key for the legacy empty-key case.
+	existsStoredWhere := append(append([]string(nil), existsBaseWhere...),
+		`n.thread_key = `+threadKeyExpr("m"))
+	existsLegacyWhere := append(append([]string(nil), existsBaseWhere...),
+		`n.thread_key = ''`,
+		`m.thread_key LIKE 'm:%'`,
+		`n.id = substr(m.thread_key, 3)`,
 	)
 	where := append([]string(nil), matchWhere...)
 	args := append([]any(nil), matchArgs...)
-	where = append(where, `NOT EXISTS (SELECT 1 FROM messages n WHERE `+strings.Join(existsWhere, ` AND `)+`)`)
-	args = append(args, existsArgs...)
+	where = append(where, `NOT EXISTS (SELECT 1 FROM messages n WHERE `+strings.Join(existsStoredWhere, ` AND `)+`)`)
+	args = append(args, existsBaseArgs...)
+	where = append(where, `NOT EXISTS (SELECT 1 FROM messages n WHERE `+strings.Join(existsLegacyWhere, ` AND `)+`)`)
+	args = append(args, existsBaseArgs...)
 	where, args = appendMessageCursor(where, args, q)
-	query := `SELECT m.id, m.mailbox_id, ` + threadKeyExpr("m") + ` AS thread_key, m.received_ms
-		FROM messages m`
+	query := `SELECT m.id, m.mailbox_id, ` + threadKeyExpr("m") + ` AS thread_key, m.received_ms`
+	queryArgs := args
+	if searchFTSQuery != "" {
+		query += ` FROM (SELECT rowid FROM ` + messageSearchFTSTable +
+			` WHERE ` + messageSearchFTSTable + ` MATCH ?) f
+			CROSS JOIN messages m ON m.rowid = f.rowid`
+		queryArgs = append([]any{searchFTSQuery}, args...)
+	} else {
+		query += ` FROM messages m`
+	}
 	if len(where) > 0 {
 		query += ` WHERE ` + strings.Join(where, ` AND `)
 	}
 	query += ` ORDER BY m.received_ms DESC, m.id DESC LIMIT ?`
-	args = append(args, clampLimit(q.Limit))
-	rows, err := r.s.query(ctx, query, args...)
+	queryArgs = append(queryArgs, clampLimit(q.Limit))
+	rows, err := r.s.query(ctx, query, queryArgs...)
 	if err != nil {
 		return nil, err
 	}
