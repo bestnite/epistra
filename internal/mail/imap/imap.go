@@ -22,6 +22,11 @@ import (
 
 const sessionCloseTimeout = 2 * time.Second
 
+const (
+	uidSearchWindowMin = 64
+	uidSearchWindowMax = 1000
+)
+
 type imapSession struct {
 	client  *imapclient.Client
 	raw     net.Conn
@@ -588,11 +593,12 @@ func (a *adapter) CaptureBoundary(ctx context.Context, folderID string) (json.Ra
 }
 
 type pageToken struct {
-	Kind   string `json:"k"`
-	Before uint32 `json:"b,omitempty"`
-	After  uint32 `json:"a,omitempty"`
-	Floor  uint32 `json:"m,omitempty"`
-	Offset int    `json:"o,omitempty"`
+	Kind    string `json:"k"`
+	Before  uint32 `json:"b,omitempty"`
+	After   uint32 `json:"a,omitempty"`
+	Floor   uint32 `json:"m,omitempty"`
+	Offset  int    `json:"o,omitempty"`
+	Emitted int    `json:"e,omitempty"`
 }
 
 func encodePageToken(tok pageToken) string {
@@ -772,68 +778,151 @@ func (a *adapter) SyncPage(ctx context.Context, req domain.SyncPageRequest) (dom
 	}
 
 	if req.Baseline {
-		return a.baselinePage(sess, folder, state, tok, limit)
+		return a.baselinePage(sess, folder, state, tok, limit, req.Scope == domain.SyncScopeHeaders)
 	}
 	return a.incrementalPage(sess, folder, state, selected, tok, limit)
 }
 
-func (a *adapter) baselinePage(sess *imapSession, folder string, state syncCursor, tok pageToken, limit int) (domain.SyncPageResult, error) {
-	before := uint32(0)
-	floor := uint32(0)
+// uidSearchWindow returns a bounded UID range width for breakpoint paging so
+// each page searches only the next unresolved slice of the folder.
+func uidSearchWindow(limit int) int {
+	if limit <= 0 {
+		limit = defaultPageLimit
+	}
+	window := limit * 2
+	if window < uidSearchWindowMin {
+		window = uidSearchWindowMin
+	}
+	if window > uidSearchWindowMax {
+		window = uidSearchWindowMax
+	}
+	return window
+}
+
+// collectDescendingUIDs collects up to want matching UIDs below upper
+// (exclusive) down to floor (inclusive), newest first. Each iteration searches
+// one bounded UID window; empty windows double to avoid scanning sparse UID
+// spaces one window at a time.
+func collectDescendingUIDs(sess *imapSession, base *imap.SearchCriteria, upper, floor uint32, want, window int) ([]imap.UID, error) {
+	if want <= 0 || upper <= floor {
+		return nil, nil
+	}
+	if window < 1 {
+		window = 1
+	}
+	out := make([]imap.UID, 0, want)
+	cursor := upper
+	span := uint64(window)
+	for len(out) < want && cursor > floor {
+		low := floor
+		remaining := uint64(cursor) - uint64(floor)
+		if span < remaining {
+			low = cursor - uint32(span)
+		}
+		criteria := imap.SearchCriteria{}
+		if base != nil {
+			criteria = *base
+		}
+		criteria.UID = []imap.UIDSet{uidRangeSet(low, cursor-1)}
+		found, err := searchUIDs(sess, &criteria)
+		if err != nil {
+			return nil, err
+		}
+		added := 0
+		for i := len(found) - 1; i >= 0 && len(out) < want; i-- {
+			uid := uint32(found[i])
+			if uid < low || uid >= cursor {
+				continue
+			}
+			out = append(out, found[i])
+			added++
+		}
+		if added == 0 {
+			span *= 2
+			if span > 1<<30 {
+				span = 1 << 30
+			}
+		}
+		cursor = low
+	}
+	return out, nil
+}
+
+// baselinePage pages a captured UID boundary newest-first. Header-index
+// baselines (Scope=headers) enumerate every UID below the boundary and report
+// completion only after the whole folder is covered. Inbox baselines keep the
+// recent-window cap; when that cap leaves older messages behind the result is
+// not reported as complete.
+func (a *adapter) baselinePage(sess *imapSession, folder string, state syncCursor, tok pageToken, limit int, full bool) (domain.SyncPageResult, error) {
+	before := uint32(state.UIDNext)
+	emitted := 0
 	if tok.Kind != "" {
 		if tok.Kind != "baseline" {
 			return domain.SyncPageResult{}, domain.Errorf(domain.ErrInvalid, "invalid baseline page token")
 		}
+		if tok.Before == 0 {
+			return domain.SyncPageResult{}, domain.Errorf(domain.ErrInvalid, "invalid baseline page token")
+		}
 		before = tok.Before
-		floor = tok.Floor
-		if before == 0 {
+		emitted = tok.Emitted
+		if emitted < 0 {
 			return domain.SyncPageResult{}, domain.Errorf(domain.ErrInvalid, "invalid baseline page token")
 		}
 	}
-
-	uids := []imap.UID{}
-	if state.UIDNext > 1 {
-		criteria := &imap.SearchCriteria{UID: []imap.UIDSet{uidRangeSet(1, state.UIDNext-1)}}
-		found, err := searchUIDs(sess, criteria)
-		if err != nil {
-			return domain.SyncPageResult{}, err
-		}
-		filtered := make([]imap.UID, 0, len(found))
-		for _, uid := range found {
-			if uid == 0 || uint32(uid) >= state.UIDNext {
-				continue
-			}
-			if before > 0 && uint32(uid) >= before {
-				continue
-			}
-			if floor > 0 && uint32(uid) < floor {
-				continue
-			}
-			filtered = append(filtered, uid)
-		}
-		uids = reverseUIDs(filtered)
-		if len(uids) > baselineMaxUIDs {
-			uids = uids[:baselineMaxUIDs]
-			floor = uint32(uids[len(uids)-1])
-		}
+	if uint32(state.UIDNext) > 0 && before > uint32(state.UIDNext) {
+		before = uint32(state.UIDNext)
 	}
-
-	pageUIDs := uids
-	hasMore := false
-	if len(uids) > limit {
-		pageUIDs = uids[:limit]
-		hasMore = true
+	capCount := baselineMaxUIDs
+	if full {
+		capCount = 0
 	}
+	res := domain.SyncPageResult{
+		Events:   []domain.SyncEvent{},
+		Boundary: encodeSyncCursor(state.UIDValidity, state.UIDNext, folder),
+	}
+	if before <= 1 || (capCount > 0 && emitted >= capCount) {
+		res.Done = true
+		res.CompletedCursor = encodeSyncCursor(state.UIDValidity, state.UIDNext, folder)
+		return res, nil
+	}
+	need := limit
+	if capCount > 0 && emitted+need > capCount {
+		need = capCount - emitted
+	}
+	if need <= 0 {
+		res.Done = true
+		res.CompletedCursor = encodeSyncCursor(state.UIDValidity, state.UIDNext, folder)
+		return res, nil
+	}
+	found, err := collectDescendingUIDs(sess, nil, before, 1, need+1, uidSearchWindow(limit))
+	if err != nil {
+		return domain.SyncPageResult{}, err
+	}
+	pageUIDs := found
+	if len(pageUIDs) > need {
+		pageUIDs = pageUIDs[:need]
+	}
+	exhausted := len(found) <= need
+	truncated := capCount > 0 && emitted+len(pageUIDs) >= capCount && len(found) > need
 	metas, err := a.fetchMetas(sess, folder, state.UIDValidity, pageUIDs)
 	if err != nil {
 		return domain.SyncPageResult{}, err
 	}
-	res := domain.SyncPageResult{
-		Events:   eventsFor(metas, domain.SyncEventBaseline, "baseline"),
-		Boundary: encodeSyncCursor(state.UIDValidity, state.UIDNext, folder),
+	res.Events = eventsFor(metas, domain.SyncEventBaseline, "baseline")
+	if truncated {
+		// The recent-window cap stopped before the folder was fully
+		// enumerated. Done lets the inbox stream finish, but omitting the
+		// completed cursor ensures a full-folder index cannot treat this as
+		// complete coverage.
+		res.Done = true
+		return res, nil
 	}
-	if hasMore && len(pageUIDs) > 0 {
-		res.NextPageToken = encodePageToken(pageToken{Kind: "baseline", Before: uint32(pageUIDs[len(pageUIDs)-1]), Floor: floor})
+	if !exhausted && len(pageUIDs) > 0 {
+		res.NextPageToken = encodePageToken(pageToken{
+			Kind:    "baseline",
+			Before:  uint32(pageUIDs[len(pageUIDs)-1]),
+			Emitted: emitted + len(pageUIDs),
+		})
 		res.Done = false
 		return res, nil
 	}
@@ -941,20 +1030,13 @@ func (a *adapter) listFolderPage(ctx context.Context, folderID, pageTokenStr str
 	if !since.IsZero() {
 		criteria.Since = since.UTC().Add(-24 * time.Hour)
 	}
-	allUIDs, err := searchUIDs(sess, criteria)
+	upper := before
+	if upper == 0 {
+		upper = uint32(selected.UIDNext)
+	}
+	candidates, err := collectDescendingUIDs(sess, criteria, upper, 1, limit+1, uidSearchWindow(limit))
 	if err != nil {
 		return domain.MessagePage{}, err
-	}
-	totalCount := len(allUIDs)
-	descending := reverseUIDs(allUIDs)
-	candidates := descending
-	if before > 0 {
-		candidates = make([]imap.UID, 0, len(descending))
-		for _, uid := range descending {
-			if uint32(uid) < before {
-				candidates = append(candidates, uid)
-			}
-		}
 	}
 	pageUIDs := candidates
 	hasMore := false
@@ -968,8 +1050,13 @@ func (a *adapter) listFolderPage(ctx context.Context, folderID, pageTokenStr str
 	}
 	page := domain.MessagePage{
 		Messages:   metas,
-		TotalCount: totalCount,
+		TotalCount: 0,
 		Partial:    false,
+	}
+	if since.IsZero() {
+		// An unfiltered folder total comes from SELECT instead of counting all
+		// matching UIDs on every page.
+		page.TotalCount = int(selected.NumMessages)
 	}
 	if hasMore && len(pageUIDs) > 0 {
 		page.NextPageToken = encodePageToken(pageToken{Kind: "list", Before: uint32(pageUIDs[len(pageUIDs)-1])})

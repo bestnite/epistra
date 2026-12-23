@@ -1291,3 +1291,172 @@ func TestListOlderUsesDateOverlapFlagsAndLimit(t *testing.T) {
 		t.Fatalf("ListOlder flagged = %+v", flagged)
 	}
 }
+
+func TestBaselineUIDWindowPaginationAndHeaderCompleteness(t *testing.T) {
+	ctx := context.Background()
+	b := newTestIMAPBackend()
+	b.addMailbox("INBOX", 710)
+	b.addBulkMessages("INBOX", baselineMaxUIDs+1)
+	srv := startTestIMAPServer(t, b, "tls", false)
+	p := mustProvider(t, testConfig(srv, nil, "server"))
+	defer p.Close()
+
+	boundary, err := p.CaptureBoundary(ctx, "INBOX")
+	if err != nil {
+		t.Fatalf("CaptureBoundary: %v", err)
+	}
+
+	// Header-index baselines enumerate the whole folder, newest-first, using
+	// bounded UID windows instead of rescanning every earlier UID per page.
+	search0, _ := b.commandCounts()
+	token := ""
+	seen := 0
+	prev := uint32(1 << 30)
+	pages := 0
+	var completed syncCursor
+	for {
+		pages++
+		res, err := p.SyncPage(ctx, domain.SyncPageRequest{
+			Scope:     domain.SyncScopeHeaders,
+			FolderID:  "INBOX",
+			Baseline:  true,
+			State:     boundary,
+			PageToken: token,
+			Limit:     1000,
+		})
+		if err != nil {
+			t.Fatalf("headers baseline page %d: %v", pages, err)
+		}
+		for _, ev := range res.Events {
+			if ev.Kind != domain.SyncEventBaseline || ev.Message == nil {
+				t.Fatalf("unexpected baseline event %+v", ev)
+			}
+			ref, err := decodeProviderID(ev.Message.ProviderID)
+			if err != nil {
+				t.Fatalf("decode provider id: %v", err)
+			}
+			if ref.UID >= prev {
+				t.Fatalf("baseline order broke at uid %d after %d", ref.UID, prev)
+			}
+			prev = ref.UID
+			seen++
+		}
+		if res.Done {
+			if len(res.CompletedCursor) == 0 || string(res.CompletedCursor) == "null" {
+				t.Fatalf("complete headers baseline missing completed cursor: %+v", res)
+			}
+			if err := json.Unmarshal(res.CompletedCursor, &completed); err != nil {
+				t.Fatalf("completed cursor: %v", err)
+			}
+			break
+		}
+		if res.NextPageToken == "" {
+			t.Fatal("missing next page token")
+		}
+		token = res.NextPageToken
+		if pages > 20 {
+			t.Fatal("headers baseline did not finish")
+		}
+	}
+	if seen != baselineMaxUIDs+1 || prev != 1 {
+		t.Fatalf("headers baseline seen=%d lastUID=%d", seen, prev)
+	}
+	if completed.UIDValidity != 710 || completed.UIDNext != baselineMaxUIDs+2 {
+		t.Fatalf("completed cursor = %+v", completed)
+	}
+	search1, _ := b.commandCounts()
+	if searches := search1 - search0; searches > 40 {
+		t.Fatalf("headers baseline issued %d UID SEARCH calls for %d pages", searches, pages)
+	}
+
+	// Inbox baselines keep the bounded recent window and must not claim full
+	// folder completion when older messages remain.
+	token = ""
+	seen = 0
+	pages = 0
+	for {
+		pages++
+		res, err := p.SyncPage(ctx, domain.SyncPageRequest{
+			Scope:     "inbox",
+			FolderID:  "INBOX",
+			Baseline:  true,
+			State:     boundary,
+			PageToken: token,
+			Limit:     1000,
+		})
+		if err != nil {
+			t.Fatalf("inbox baseline page %d: %v", pages, err)
+		}
+		seen += len(res.Events)
+		if res.Done {
+			if len(res.CompletedCursor) != 0 && string(res.CompletedCursor) != "null" {
+				t.Fatalf("truncated inbox baseline reported completed cursor: %s", res.CompletedCursor)
+			}
+			break
+		}
+		token = res.NextPageToken
+		if token == "" {
+			t.Fatal("inbox baseline missing next token")
+		}
+		if pages > 20 {
+			t.Fatal("inbox baseline did not finish")
+		}
+	}
+	if seen != baselineMaxUIDs {
+		t.Fatalf("inbox baseline seen=%d want %d", seen, baselineMaxUIDs)
+	}
+}
+
+func TestListFolderPageUIDWindowPagination(t *testing.T) {
+	ctx := context.Background()
+	b := newTestIMAPBackend()
+	b.addMailbox("INBOX", 711)
+	b.addBulkMessages("INBOX", 600)
+	srv := startTestIMAPServer(t, b, "tls", false)
+	p := mustProvider(t, testConfig(srv, nil, "server"))
+	defer p.Close()
+
+	token := ""
+	seen := 0
+	prev := uint32(1 << 30)
+	search0, _ := b.commandCounts()
+	for pages := 0; ; pages++ {
+		beforeSearch, _ := b.commandCounts()
+		page, err := p.ListFolderPage(ctx, "INBOX", token, 100)
+		if err != nil {
+			t.Fatalf("ListFolderPage: %v", err)
+		}
+		afterSearch, _ := b.commandCounts()
+		if afterSearch-beforeSearch > 2 {
+			t.Fatalf("page %d issued %d searches, want bounded UID windows", pages, afterSearch-beforeSearch)
+		}
+		if page.TotalCount != 600 {
+			t.Fatalf("page %d totalCount=%d", pages, page.TotalCount)
+		}
+		for _, m := range page.Messages {
+			ref, err := decodeProviderID(m.ProviderID)
+			if err != nil {
+				t.Fatalf("decode: %v", err)
+			}
+			if ref.UID >= prev {
+				t.Fatalf("list order broke at uid %d after %d", ref.UID, prev)
+			}
+			prev = ref.UID
+			seen++
+		}
+		if page.NextPageToken == "" {
+			break
+		}
+		token = page.NextPageToken
+		if pages > 20 {
+			t.Fatal("list pagination did not finish")
+		}
+	}
+	if seen != 600 || prev != 1 {
+		t.Fatalf("list paging seen=%d lastUID=%d", seen, prev)
+	}
+	search1, _ := b.commandCounts()
+	if searches := search1 - search0; searches > 10 {
+		t.Fatalf("list paging used %d searches for 600 messages", searches)
+	}
+}

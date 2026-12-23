@@ -846,28 +846,31 @@ func (c *fakeSyncClock) Advance(d time.Duration) {
 }
 
 type fakeProvider struct {
-	mu                sync.Mutex
-	kind              string
-	folders           []domain.Folder
-	listFoldersErr    error
-	listFoldersHook   func(context.Context) ([]domain.Folder, error)
-	boundary          json.RawMessage
-	captureErr        error
-	captureHook       func(context.Context, string) (json.RawMessage, error)
-	syncHook          func(context.Context, domain.SyncPageRequest) (domain.SyncPageResult, error)
-	listHook          func(context.Context, string, string, int) (domain.MessagePage, error)
-	folderCalls       int
-	boundaryCalls     int
-	syncCalls         int
-	listCalls         int
-	flagSnapshot      domain.FolderFlagSnapshot
-	flagSnapshotErr   error
-	flagSnapshotHook  func(context.Context, string) (domain.FolderFlagSnapshot, error)
-	flagSnapshotCalls int
-	requests          []domain.SyncPageRequest
-	folderRequests    []string
-	listFolderTokens  []string
-	closed            bool
+	mu                    sync.Mutex
+	kind                  string
+	folders               []domain.Folder
+	listFoldersErr        error
+	listFoldersHook       func(context.Context) ([]domain.Folder, error)
+	boundary              json.RawMessage
+	captureErr            error
+	captureHook           func(context.Context, string) (json.RawMessage, error)
+	syncHook              func(context.Context, domain.SyncPageRequest) (domain.SyncPageResult, error)
+	listHook              func(context.Context, string, string, int) (domain.MessagePage, error)
+	folderCalls           int
+	boundaryCalls         int
+	syncCalls             int
+	listCalls             int
+	flagSnapshot          domain.FolderFlagSnapshot
+	flagSnapshotErr       error
+	flagSnapshotHook      func(context.Context, string) (domain.FolderFlagSnapshot, error)
+	flagSnapshotIfChanged func(context.Context, string, string, bool) (domain.FolderFlagSnapshot, string, bool, error)
+	flagSnapshotCalls     int
+	flagSnapshotVersions  []string
+	flagSnapshotForces    []bool
+	requests              []domain.SyncPageRequest
+	folderRequests        []string
+	listFolderTokens      []string
+	closed                bool
 }
 
 func (p *fakeProvider) FolderFlagSnapshot(ctx context.Context, folderID string) (domain.FolderFlagSnapshot, error) {
@@ -884,6 +887,22 @@ func (p *fakeProvider) FolderFlagSnapshot(ctx context.Context, folderID string) 
 		return domain.FolderFlagSnapshot{}, err
 	}
 	return snapshot, nil
+}
+
+func (p *fakeProvider) FolderFlagSnapshotIfChanged(ctx context.Context, folderID, since string, force bool) (domain.FolderFlagSnapshot, string, bool, error) {
+	p.mu.Lock()
+	p.flagSnapshotVersions = append(p.flagSnapshotVersions, since)
+	p.flagSnapshotForces = append(p.flagSnapshotForces, force)
+	hook := p.flagSnapshotIfChanged
+	p.mu.Unlock()
+	if hook != nil {
+		return hook(ctx, folderID, since, force)
+	}
+	snapshot, err := p.FolderFlagSnapshot(ctx, folderID)
+	if err != nil {
+		return domain.FolderFlagSnapshot{}, "", false, err
+	}
+	return snapshot, "", true, nil
 }
 
 func (p *fakeProvider) Kind() string { return p.kind }

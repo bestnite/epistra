@@ -761,15 +761,69 @@ func (s *Scheduler) runIncremental(ctx context.Context, mb *domain.Mailbox, prov
 				return err
 			}
 		}
-		s.syncInboxFlags(ctx, mb, inbox, provider)
+		s.syncInboxFlags(ctx, mb, inbox, provider, reconcileDue)
 		return nil
 	}
 }
 
+// conditionalFlagSnapshotter is optionally implemented by providers that can
+// skip a full flag scan when a folder's lightweight flag version is unchanged.
+type conditionalFlagSnapshotter interface {
+	FolderFlagSnapshotIfChanged(ctx context.Context, folderID, since string, force bool) (domain.FolderFlagSnapshot, string, bool, error)
+}
+
+func inboxFlagVersionKey(mailboxID string) string { return "sync.flagversion." + mailboxID }
+
 // syncInboxFlags applies a lightweight folder-wide flag snapshot after a
 // successful incremental pass. Failures never change the incremental cursor
-// or mark the mailbox run as failed; the next pass retries.
-func (s *Scheduler) syncInboxFlags(ctx context.Context, mb *domain.Mailbox, inbox *domain.Folder, provider domain.Provider) {
+// or mark the mailbox run as failed; the next pass retries. Providers that
+// advertise a cheap flag version skip the full scan when nothing changed, and
+// periodic reconcile passes force a full scan.
+func (s *Scheduler) syncInboxFlags(ctx context.Context, mb *domain.Mailbox, inbox *domain.Folder, provider domain.Provider, force bool) {
+	if conditional, ok := provider.(conditionalFlagSnapshotter); ok {
+		versionKey := inboxFlagVersionKey(mb.ID)
+		stored, _, err := metaGet(ctx, s.store.Meta(), versionKey)
+		if err != nil {
+			if ctx.Err() == nil {
+				log.Printf("sync: mailbox %s flag version unavailable: %v", mb.ID, err)
+			}
+			return
+		}
+		callCtx, cancel := s.withRequestTimeout(ctx)
+		snapshot, nextVersion, changed, err := conditional.FolderFlagSnapshotIfChanged(callCtx, inbox.ProviderID, stored, force)
+		cancel()
+		if err != nil {
+			if ctx.Err() == nil {
+				log.Printf("sync: mailbox %s flag snapshot failed: %v", mb.ID, err)
+			}
+			return
+		}
+		if !changed {
+			if nextVersion != "" && nextVersion != stored {
+				if err := metaSet(ctx, s.store.Meta(), versionKey, nextVersion); err != nil && ctx.Err() == nil {
+					log.Printf("sync: mailbox %s flag version store failed: %v", mb.ID, err)
+				}
+			}
+			return
+		}
+		applier := flagsync.Applier{Store: s.store, Now: s.clock}
+		if _, err := applier.Apply(ctx, mb.ID, inbox.ProviderID, snapshot); err != nil {
+			if ctx.Err() == nil {
+				log.Printf("sync: mailbox %s apply flag snapshot failed: %v", mb.ID, err)
+			}
+			return
+		}
+		if nextVersion != "" {
+			if err := metaSet(ctx, s.store.Meta(), versionKey, nextVersion); err != nil {
+				if ctx.Err() == nil {
+					log.Printf("sync: mailbox %s flag version store failed: %v", mb.ID, err)
+				}
+			}
+		} else if err := metaDelete(ctx, s.store.Meta(), versionKey); err != nil && ctx.Err() == nil {
+			log.Printf("sync: mailbox %s flag version reset failed: %v", mb.ID, err)
+		}
+		return
+	}
 	snapshotter, ok := provider.(domain.FolderFlagSnapshotter)
 	if !ok {
 		return

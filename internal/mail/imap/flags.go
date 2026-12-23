@@ -2,6 +2,9 @@ package imap
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
 
 	"github.com/emersion/go-imap/v2"
 
@@ -36,6 +39,62 @@ func (a *adapter) FolderFlagSnapshot(ctx context.Context, folderID string) (doma
 	if err != nil {
 		return domain.FolderFlagSnapshot{}, err
 	}
+	return a.folderFlagSnapshotOnConn(sess, folder, selected)
+}
+
+// FolderFlagSnapshotIfChanged returns a folder flag snapshot only when the
+// folder's lightweight flag version differs from since or force is true. The
+// version hashes UIDVALIDITY, UIDNEXT, message count and the current UNSEEN and
+// FLAGGED UID sets, so external read/star changes are still detected without
+// fetching flags for every message. Callers persist the returned version for
+// the next pass; an error leaves the stored version untouched so it retries.
+func (a *adapter) FolderFlagSnapshotIfChanged(ctx context.Context, folderID, since string, force bool) (domain.FolderFlagSnapshot, string, bool, error) {
+	folder := resolveFolder(folderID)
+	sess, err := a.connectIMAP(ctx)
+	if err != nil {
+		return domain.FolderFlagSnapshot{}, "", false, err
+	}
+	defer sess.close()
+	selected, err := a.selectFolder(sess, folder, true)
+	if err != nil {
+		return domain.FolderFlagSnapshot{}, "", false, err
+	}
+	version, err := folderFlagVersion(sess, selected)
+	if err != nil {
+		return domain.FolderFlagSnapshot{}, "", false, err
+	}
+	if !force && since != "" && version == since {
+		return domain.FolderFlagSnapshot{}, version, false, nil
+	}
+	snapshot, err := a.folderFlagSnapshotOnConn(sess, folder, selected)
+	if err != nil {
+		return domain.FolderFlagSnapshot{}, "", false, err
+	}
+	return snapshot, version, true, nil
+}
+
+func folderFlagVersion(sess *imapSession, selected *imap.SelectData) (string, error) {
+	unseen, err := searchUIDs(sess, &imap.SearchCriteria{NotFlag: []imap.Flag{imap.FlagSeen}})
+	if err != nil {
+		return "", err
+	}
+	flagged, err := searchUIDs(sess, &imap.SearchCriteria{Flag: []imap.Flag{imap.FlagFlagged}})
+	if err != nil {
+		return "", err
+	}
+	h := sha256.New()
+	fmt.Fprintf(h, "v1:%d:%d:%d|u", selected.UIDValidity, uint32(selected.UIDNext), selected.NumMessages)
+	for _, uid := range unseen {
+		fmt.Fprintf(h, ",%d", uint32(uid))
+	}
+	h.Write([]byte("|f"))
+	for _, uid := range flagged {
+		fmt.Fprintf(h, ",%d", uint32(uid))
+	}
+	return "v1:" + hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func (a *adapter) folderFlagSnapshotOnConn(sess *imapSession, folder string, selected *imap.SelectData) (domain.FolderFlagSnapshot, error) {
 	uids, err := searchUIDs(sess, &imap.SearchCriteria{})
 	if err != nil {
 		return domain.FolderFlagSnapshot{}, err

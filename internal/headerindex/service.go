@@ -5,6 +5,7 @@
 package headerindex
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -70,6 +71,7 @@ type folderState struct {
 	NextCheckAt       time.Time         `json:"nextCheckAt,omitempty"`
 	ReconcileAt       time.Time         `json:"reconcileAt,omitempty"`
 	BaselineStartedAt time.Time         `json:"baselineStartedAt,omitempty"`
+	FlagVersion       string            `json:"flagVersion,omitempty"`
 	UpdatedAt         time.Time         `json:"updatedAt,omitempty"`
 }
 
@@ -653,6 +655,7 @@ func (s *Service) runBaselinePage(ctx context.Context, mb *domain.Mailbox, snaps
 			f.Cursor = ""
 			f.PageToken = ""
 			f.BaselineStartedAt = time.Time{}
+			f.FlagVersion = ""
 			f.UpdatedAt = s.now().UTC()
 			s.recomputeStatus(st, s.now().UTC())
 		})
@@ -664,7 +667,13 @@ func (s *Service) runBaselinePage(ctx context.Context, mb *domain.Mailbox, snaps
 		s.recordBaselineFailureExpected(ctx, mb.ID, idx, expectedCursor, fs.PageToken, "apply_failed")
 		return true
 	}
-	if res.Done {
+	// A baseline is complete only when the provider enumerated the whole
+	// folder and returned the cursor that resumes from that completed
+	// enumeration. A truncated recent-window baseline has Done set for its
+	// own stream but no completed cursor; it must never prune cached rows or
+	// be reported as complete.
+	complete := res.Done && hasCompletedCursor(res.CompletedCursor)
+	if complete {
 		pruned, err := s.pruneStaleBaseline(ctx, mb, snapshot, folder)
 		if err != nil {
 			s.recordBaselineFailureExpected(ctx, mb.ID, idx, expectedCursor, fs.PageToken, "prune_failed")
@@ -677,36 +686,45 @@ func (s *Service) runBaselinePage(ctx context.Context, mb *domain.Mailbox, snaps
 	s.updateFolderState(ctx, mb.ID, idx, expectedCursor, fs.PageToken, func(f *folderState, st *indexState) {
 		f.Cursor = folder.Cursor
 		f.Processed += processed
-		if res.Done {
+		if complete {
 			f.BaselineDone = true
 			f.Status = "complete"
 			f.PageToken = ""
-			if len(res.CompletedCursor) > 0 && string(res.CompletedCursor) != "null" {
-				f.Cursor = string(res.CompletedCursor)
-			}
+			f.Cursor = string(res.CompletedCursor)
 			f.LastSuccess = now
 			f.LastError = ""
 			f.RetryCount = 0
 			f.BaselineStartedAt = time.Time{}
+			f.FlagVersion = ""
 			f.UpdatedAt = now
 			f.NextCheckAt = now.Add(s.interval(ctx, mb.ID))
 			if mb.Provider == domain.ProviderIMAP {
 				f.ReconcileAt = now.Add(reconcilePeriod)
 			}
+		} else if res.Done {
+			f.BaselineDone = false
+			f.Status = "failed"
+			f.PageToken = ""
+			f.LastError = "incomplete_baseline"
+			f.UpdatedAt = now
+		} else if res.NextPageToken == "" {
+			f.Status = "failed"
+			f.LastError = "invalid_page_response"
+			f.UpdatedAt = now
 		} else {
-			if res.NextPageToken == "" {
-				f.Status = "failed"
-				f.LastError = "invalid_page_response"
-			} else {
-				f.Status = "indexing"
-				f.PageToken = res.NextPageToken
-				f.LastError = ""
-			}
+			f.Status = "indexing"
+			f.PageToken = res.NextPageToken
+			f.LastError = ""
 			f.UpdatedAt = now
 		}
 		s.recomputeStatus(st, now)
 	})
 	return true
+}
+
+func hasCompletedCursor(raw json.RawMessage) bool {
+	trimmed := bytes.TrimSpace(raw)
+	return len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null"))
 }
 
 func (s *Service) recordBaselineFailure(ctx context.Context, mailboxID string, idx int, fs folderState, category string) {
@@ -765,6 +783,7 @@ func (s *Service) runIncrementalPage(ctx context.Context, mb *domain.Mailbox, sn
 			f.PageToken = ""
 			f.Processed = 0
 			f.BaselineStartedAt = time.Time{}
+			f.FlagVersion = ""
 			f.LastError = sanitizeReason(res.RebuildReason, "rebuild_requested")
 			f.UpdatedAt = now
 			s.recomputeStatus(st, now)
@@ -777,14 +796,19 @@ func (s *Service) runIncrementalPage(ctx context.Context, mb *domain.Mailbox, sn
 		s.recordIncrementalFailure(ctx, mb.ID, idx, fs, "apply_failed", interval)
 		return true
 	}
+	nextFlagVersion := fs.FlagVersion
+	flagSynced := false
 	if res.Done {
-		flagsChanged, snapErr := s.syncFolderFlags(ctx, mb, prov, fs.FolderID, now)
+		flagsChanged, version, snapErr := s.syncFolderFlags(ctx, mb, prov, fs.FolderID, fs.FlagVersion, now)
 		if snapErr != nil {
 			// Flag work is independent from the new-UID cursor: new mail and
 			// membership updates still commit, and the next pass retries flags.
 			if ctx.Err() == nil {
 				log.Printf("headerindex: mailbox %s folder %s flag snapshot failed: %v", mb.ID, fs.FolderID, snapErr)
 			}
+		} else {
+			flagSynced = true
+			nextFlagVersion = version
 		}
 		if flagsChanged {
 			changed = true
@@ -801,6 +825,9 @@ func (s *Service) runIncrementalPage(ctx context.Context, mb *domain.Mailbox, sn
 			f.PageToken = ""
 			if len(res.CompletedCursor) > 0 && string(res.CompletedCursor) != "null" {
 				f.Cursor = string(res.CompletedCursor)
+			}
+			if flagSynced {
+				f.FlagVersion = nextFlagVersion
 			}
 			f.LastSuccess = now
 			f.LastError = ""
@@ -822,25 +849,48 @@ func (s *Service) runIncrementalPage(ctx context.Context, mb *domain.Mailbox, sn
 	return true
 }
 
+// conditionalFlagSnapshotter mirrors the IMAP adapter's lightweight flag
+// version capability without coupling the header index to a concrete provider.
+type conditionalFlagSnapshotter interface {
+	FolderFlagSnapshotIfChanged(ctx context.Context, folderID, since string, force bool) (domain.FolderFlagSnapshot, string, bool, error)
+}
+
 // syncFolderFlags applies a lightweight UID/FLAGS snapshot for IMAP folders
 // without fetching headers. Other providers already carry flag changes in
-// their incremental streams.
-func (s *Service) syncFolderFlags(ctx context.Context, mb *domain.Mailbox, prov domain.Provider, folderID string, now time.Time) (bool, error) {
+// their incremental streams. When the provider supports a cheap flag version,
+// an unchanged version skips the full flag scan.
+func (s *Service) syncFolderFlags(ctx context.Context, mb *domain.Mailbox, prov domain.Provider, folderID, version string, now time.Time) (bool, string, error) {
+	if conditional, ok := prov.(conditionalFlagSnapshotter); ok {
+		callCtx, cancel := context.WithTimeout(ctx, requestTimeout)
+		snapshot, nextVersion, changed, err := conditional.FolderFlagSnapshotIfChanged(callCtx, folderID, version, false)
+		cancel()
+		if err != nil {
+			return false, "", err
+		}
+		if !changed {
+			return false, nextVersion, nil
+		}
+		res, err := (flagsync.Applier{Store: s.opts.Store, Now: s.now}).Apply(ctx, mb.ID, folderID, snapshot)
+		if err != nil {
+			return false, "", err
+		}
+		return res.Changed, nextVersion, nil
+	}
 	snapshotter, ok := prov.(domain.FolderFlagSnapshotter)
 	if !ok {
-		return false, nil
+		return false, "", nil
 	}
 	callCtx, cancel := context.WithTimeout(ctx, requestTimeout)
 	snapshot, err := snapshotter.FolderFlagSnapshot(callCtx, folderID)
 	cancel()
 	if err != nil {
-		return false, err
+		return false, "", err
 	}
 	res, err := (flagsync.Applier{Store: s.opts.Store, Now: s.now}).Apply(ctx, mb.ID, folderID, snapshot)
 	if err != nil {
-		return false, err
+		return false, "", err
 	}
-	return res.Changed, nil
+	return res.Changed, "", nil
 }
 
 // refreshFolderCounts asks providers with a dedicated count source for
@@ -933,6 +983,7 @@ func (s *Service) runReconcile(ctx context.Context, mb *domain.Mailbox, snapshot
 			f.PageToken = ""
 			f.Processed = 0
 			f.BaselineStartedAt = time.Time{}
+			f.FlagVersion = ""
 			f.LastError = sanitizeReason(res.RebuildReason, "rebuild_requested")
 			f.UpdatedAt = now
 			s.recomputeStatus(st, now)
