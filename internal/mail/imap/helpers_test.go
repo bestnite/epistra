@@ -110,6 +110,8 @@ type testIMAPBackend struct {
 	moveCalls      int
 	failStatus     map[string]bool
 	eventLog       []string
+	searchCalls    int
+	fetchCalls     int
 
 	blockFetchStarted chan struct{}
 	blockFetchRelease chan struct{}
@@ -356,6 +358,32 @@ func (b *testIMAPBackend) addMessage(folder string, spec testMsgSpec) imap.UID {
 	return uid
 }
 
+func (b *testIMAPBackend) addBulkMessages(folder string, count int) {
+	if count <= 0 {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	box, ok := b.boxes[folder]
+	if !ok {
+		panic("missing test mailbox " + folder)
+	}
+	base := time.Date(2025, 1, 2, 3, 4, 5, 0, time.UTC)
+	raw := []byte("From: bulk@example.org\r\nSubject: bulk\r\n\r\nbody")
+	bs := defaultTestBodyStructure(len(raw))
+	for i := 0; i < count; i++ {
+		uid := box.uidNext
+		box.uidNext++
+		box.msgs = append(box.msgs, &testIMAPMessage{
+			uid:          uid,
+			internalDate: base,
+			raw:          raw,
+			envelope:     &imap.Envelope{Subject: "bulk"},
+			bodyStruct:   bs,
+		})
+	}
+}
+
 func (b *testIMAPBackend) setUIDValidity(folder string, validity uint32) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -411,6 +439,12 @@ func (b *testIMAPBackend) counters() (logins, opened, closed, expunges, copies, 
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.loginAttempts, b.sessionsOpened, b.sessionsClosed, b.expungeCalls, b.copyCalls, b.moveCalls
+}
+
+func (b *testIMAPBackend) commandCounts() (search, fetch int) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.searchCalls, b.fetchCalls
 }
 
 type testIMAPServer struct {
@@ -673,6 +707,7 @@ func rawParts(msg *testIMAPMessage) (netmail.Header, string) {
 func (s *testIMAPSession) Search(kind imapserver.NumKind, criteria *imap.SearchCriteria, options *imap.SearchOptions) (*imap.SearchData, error) {
 	s.backend.mu.Lock()
 	defer s.backend.mu.Unlock()
+	s.backend.searchCalls++
 	box, ok := s.backend.boxes[s.selected]
 	if !ok {
 		return nil, &imap.Error{Type: imap.StatusResponseTypeNo, Text: "no mailbox selected"}
@@ -818,6 +853,7 @@ func (s *testIMAPSession) Fetch(w *imapserver.FetchWriter, numSet imap.NumSet, o
 	}
 	s.backend.mu.Lock()
 	defer s.backend.mu.Unlock()
+	s.backend.fetchCalls++
 	box, ok := s.backend.boxes[s.selected]
 	if !ok {
 		return &imap.Error{Type: imap.StatusResponseTypeNo, Text: "no mailbox selected"}

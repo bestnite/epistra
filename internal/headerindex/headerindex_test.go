@@ -4,12 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"testing"
 	"time"
 
 	"mail/internal/domain"
 	"mail/internal/store"
 )
+
+const baselineListLimit = 5000
 
 type testSettings struct{ minutes int }
 
@@ -25,14 +28,16 @@ func (p testProviders) ForMailbox(context.Context, *domain.Mailbox) (domain.Prov
 
 type testProvider struct {
 	domain.Provider
-	pages             map[string][]domain.SyncPageResult
-	requests          []domain.SyncPageRequest
-	captureErr        error
-	flagSnapshot      domain.FolderFlagSnapshot
-	flagSnapshotErr   error
-	flagSnapshotCalls int
-	folderCounts      []domain.Folder
-	folderCountsErr   error
+	pages                 map[string][]domain.SyncPageResult
+	requests              []domain.SyncPageRequest
+	captureErr            error
+	flagSnapshot          domain.FolderFlagSnapshot
+	flagSnapshotErr       error
+	flagSnapshotCalls     int
+	flagSnapshotIfChanged func(context.Context, string, string, bool) (domain.FolderFlagSnapshot, string, bool, error)
+	flagSnapshotVersions  []string
+	folderCounts          []domain.Folder
+	folderCountsErr       error
 }
 
 func (p *testProvider) Close() error { return nil }
@@ -43,6 +48,18 @@ func (p *testProvider) FolderFlagSnapshot(context.Context, string) (domain.Folde
 		return domain.FolderFlagSnapshot{}, p.flagSnapshotErr
 	}
 	return p.flagSnapshot, nil
+}
+
+func (p *testProvider) FolderFlagSnapshotIfChanged(ctx context.Context, folderID, since string, force bool) (domain.FolderFlagSnapshot, string, bool, error) {
+	p.flagSnapshotVersions = append(p.flagSnapshotVersions, since)
+	if p.flagSnapshotIfChanged != nil {
+		return p.flagSnapshotIfChanged(ctx, folderID, since, force)
+	}
+	snapshot, err := p.FolderFlagSnapshot(ctx, folderID)
+	if err != nil {
+		return domain.FolderFlagSnapshot{}, "", false, err
+	}
+	return snapshot, "", true, nil
 }
 
 func (p *testProvider) FolderCounts(context.Context) ([]domain.Folder, error) {
@@ -253,5 +270,176 @@ func TestHeaderIndexGmailMailboxWideAndRetry(t *testing.T) {
 	}
 	if _, err := st.Messages().GetMessage(ctx, m1.ID); !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("message moved to Trash remained indexed: %v", err)
+	}
+}
+
+func largeBaselineEvents(count int) []domain.SyncEvent {
+	now := time.Date(2026, 12, 21, 8, 0, 0, 0, time.UTC)
+	events := make([]domain.SyncEvent, 0, count)
+	for i := 0; i < count; i++ {
+		pid := "bulk-" + string(rune('a'+i%26)) + "-" + strconv.Itoa(i)
+		raw := "From: bulk@example.com\r\nSubject: bulk\r\n\r\n"
+		m := headerMeta("mb_t", pid, "INBOX", "bulk", raw, now.Add(-time.Duration(i)*time.Second))
+		events = append(events, domain.SyncEvent{Kind: domain.SyncEventBaseline, Message: m})
+	}
+	return events
+}
+
+func TestHeaderIndexTruncatedBaselineIsNotComplete(t *testing.T) {
+	st := openHeaderStore(t)
+	ctx := context.Background()
+	now := time.Date(2026, 12, 21, 9, 0, 0, 0, time.UTC)
+	mb := &domain.Mailbox{ID: "mb_t", Name: "T", Provider: domain.ProviderIMAP, Email: "t@example.test", State: domain.MailboxActive}
+	seedMailbox(t, st, mb,
+		domain.Folder{ID: "f_inbox", MailboxID: "mb_t", ProviderID: "INBOX", Name: "Inbox", Role: domain.FolderInbox, CountsKnown: true, TotalCount: baselineListLimit + 1},
+	)
+	ghost := headerMeta("mb_t", "ghost", "INBOX", "old", "From: old@example.com\r\nSubject: old\r\n\r\n", now.Add(-4*time.Hour))
+	ghost.CachedAt = now.Add(-time.Hour)
+	if err := st.Messages().UpsertMessage(ctx, ghost); err != nil {
+		t.Fatalf("seed ghost: %v", err)
+	}
+	// Simulate a provider that reports Done after its recent-window cap but
+	// cannot supply a completed cursor for the whole folder.
+	prov := &testProvider{pages: map[string][]domain.SyncPageResult{
+		"INBOX|baseline": {{Events: largeBaselineEvents(baselineListLimit), Done: true}},
+	}}
+	svc := New(Options{Store: st, Providers: testProviders{p: prov}, Settings: testSettings{minutes: 30}, Now: func() time.Time { return now }})
+	if !svc.stepMailbox(ctx, mb) || !svc.stepMailbox(ctx, mb) {
+		t.Fatal("baseline steps did no work")
+	}
+	if svc.FolderComplete(ctx, "mb_t", "INBOX") {
+		t.Fatal("truncated baseline marked complete")
+	}
+	if _, err := st.Messages().GetMessage(ctx, ghost.ID); err != nil {
+		t.Fatalf("truncated baseline pruned cached message: %v", err)
+	}
+	state, err := svc.loadState(ctx, "mb_t")
+	if err != nil || state == nil || state.Folders[0].BaselineDone || state.Folders[0].LastError != "incomplete_baseline" {
+		t.Fatalf("truncated state = %+v err=%v", state, err)
+	}
+	if svc.stepMailbox(ctx, mb) {
+		t.Fatal("non-retryable incomplete baseline kept retrying")
+	}
+}
+
+func TestHeaderIndexLargeBaselineCompletesOnlyAfterLastPage(t *testing.T) {
+	st := openHeaderStore(t)
+	ctx := context.Background()
+	now := time.Date(2026, 12, 21, 9, 0, 0, 0, time.UTC)
+	mb := &domain.Mailbox{ID: "mb_t", Name: "T", Provider: domain.ProviderIMAP, Email: "t@example.test", State: domain.MailboxActive}
+	seedMailbox(t, st, mb,
+		domain.Folder{ID: "f_inbox", MailboxID: "mb_t", ProviderID: "INBOX", Name: "Inbox", Role: domain.FolderInbox, CountsKnown: true, TotalCount: baselineListLimit + 1},
+	)
+	ghost := headerMeta("mb_t", "ghost", "INBOX", "old", "From: old@example.com\r\nSubject: old\r\n\r\n", now.Add(-4*time.Hour))
+	ghost.CachedAt = now.Add(-time.Hour)
+	if err := st.Messages().UpsertMessage(ctx, ghost); err != nil {
+		t.Fatalf("seed ghost: %v", err)
+	}
+	events := largeBaselineEvents(baselineListLimit + 1)
+	prov := &testProvider{pages: map[string][]domain.SyncPageResult{
+		"INBOX|baseline": {
+			{Events: events[:baselineListLimit], NextPageToken: "p2"},
+			{Events: events[baselineListLimit:], Done: true, CompletedCursor: json.RawMessage(`{"cursor":"full"}`)},
+		},
+	}}
+	svc := New(Options{Store: st, Providers: testProviders{p: prov}, Settings: testSettings{minutes: 30}, Now: func() time.Time { return now }})
+	if !svc.stepMailbox(ctx, mb) || !svc.stepMailbox(ctx, mb) {
+		t.Fatal("initial baseline steps did no work")
+	}
+	if svc.FolderComplete(ctx, "mb_t", "INBOX") {
+		t.Fatal("complete before final baseline page")
+	}
+	if _, err := st.Messages().GetMessage(ctx, ghost.ID); err != nil {
+		t.Fatalf("ghost pruned before final page: %v", err)
+	}
+	if !svc.stepMailbox(ctx, mb) {
+		t.Fatal("final baseline page did no work")
+	}
+	if !svc.FolderComplete(ctx, "mb_t", "INBOX") {
+		t.Fatal("large baseline not complete after final page")
+	}
+	if _, err := st.Messages().GetMessage(ctx, ghost.ID); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("stale ghost survived completed baseline: %v", err)
+	}
+	state, _ := svc.loadState(ctx, "mb_t")
+	if state.Folders[0].Processed != baselineListLimit+1 {
+		t.Fatalf("processed = %d, want %d", state.Folders[0].Processed, baselineListLimit+1)
+	}
+}
+
+func TestHeaderIndexIncrementalFlagVersionSkipsUnchangedSnapshot(t *testing.T) {
+	st := openHeaderStore(t)
+	ctx := context.Background()
+	now := time.Date(2026, 12, 21, 9, 0, 0, 0, time.UTC)
+	mb := &domain.Mailbox{ID: "mb_t", Name: "T", Provider: domain.ProviderIMAP, Email: "t@example.test", State: domain.MailboxActive}
+	seedMailbox(t, st, mb,
+		domain.Folder{ID: "f_inbox", MailboxID: "mb_t", ProviderID: "INBOX", Name: "Inbox", Role: domain.FolderInbox, CountsKnown: true, TotalCount: 1, UnreadCount: 1},
+	)
+	m1 := headerMeta("mb_t", "p1", "INBOX", "one", "From: a@example.com\r\nSubject: one\r\n\r\n", now.Add(-time.Hour))
+	m1.Unread = true
+	prov := &testProvider{pages: map[string][]domain.SyncPageResult{
+		"INBOX|baseline":    {{Events: []domain.SyncEvent{{Kind: domain.SyncEventBaseline, Message: m1}}, Done: true, CompletedCursor: json.RawMessage(`{"cursor":"base"}`)}},
+		"INBOX|incremental": {{Done: true, CompletedCursor: json.RawMessage(`{"cursor":"inc"}`)}},
+	}}
+	svc := New(Options{Store: st, Providers: testProviders{p: prov}, Settings: testSettings{minutes: 30}, Now: func() time.Time { return now }})
+	if !svc.stepMailbox(ctx, mb) || !svc.stepMailbox(ctx, mb) {
+		t.Fatal("baseline steps did no work")
+	}
+	if !svc.FolderComplete(ctx, "mb_t", "INBOX") {
+		t.Fatal("baseline not complete")
+	}
+	prov.flagSnapshotIfChanged = func(_ context.Context, folderID, since string, force bool) (domain.FolderFlagSnapshot, string, bool, error) {
+		if folderID != "INBOX" || force {
+			t.Fatalf("unexpected flag snapshot args folder=%q force=%v", folderID, force)
+		}
+		if since != "" {
+			t.Fatalf("first incremental flag version = %q, want empty", since)
+		}
+		return domain.FolderFlagSnapshot{
+			Flags:       []domain.MessageFlagState{{ProviderID: "p1", Unread: false, Flagged: true}},
+			TotalCount:  1,
+			UnreadCount: 0,
+			CountsKnown: true,
+		}, "v1", true, nil
+	}
+	now = now.Add(31 * time.Minute)
+	if !svc.stepMailbox(ctx, mb) {
+		t.Fatal("first incremental step did no work")
+	}
+	got, err := st.Messages().GetMessage(ctx, m1.ID)
+	if err != nil || got.Unread || !got.Flagged {
+		t.Fatalf("flag snapshot not applied: %+v err=%v", got, err)
+	}
+	state, _ := svc.loadState(ctx, "mb_t")
+	if state.Folders[0].FlagVersion != "v1" {
+		t.Fatalf("stored flag version = %q", state.Folders[0].FlagVersion)
+	}
+
+	// An unchanged version returns no snapshot; the service must not apply
+	// or emit a bogus snapshot.
+	prov.flagSnapshotIfChanged = func(_ context.Context, folderID, since string, force bool) (domain.FolderFlagSnapshot, string, bool, error) {
+		if since != "v1" {
+			t.Fatalf("second incremental flag version = %q, want v1", since)
+		}
+		return domain.FolderFlagSnapshot{
+			Flags:       []domain.MessageFlagState{{ProviderID: "p1", Unread: true, Flagged: false}},
+			CountsKnown: true,
+			TotalCount:  1,
+			UnreadCount: 1,
+		}, "v1", false, nil
+	}
+	now = now.Add(31 * time.Minute)
+	if !svc.stepMailbox(ctx, mb) {
+		t.Fatal("unchanged incremental step did no work")
+	}
+	got, err = st.Messages().GetMessage(ctx, m1.ID)
+	if err != nil || got.Unread || !got.Flagged {
+		t.Fatalf("unchanged flag version overwrote local flags: %+v err=%v", got, err)
+	}
+	if len(prov.flagSnapshotVersions) < 2 || prov.flagSnapshotVersions[1] != "v1" {
+		t.Fatalf("flag versions passed = %v", prov.flagSnapshotVersions)
+	}
+	if prov.flagSnapshotCalls != 0 {
+		t.Fatalf("full flag snapshot called %d times despite conditional capability", prov.flagSnapshotCalls)
 	}
 }
