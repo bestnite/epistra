@@ -11,6 +11,7 @@
   import DOMPurify from 'dompurify';
   import { t } from '$lib/i18n/index.svelte';
   import { cn } from '$lib/utils';
+  import { diffCodePoints } from '$lib/utils/textDiff';
   import Button from '$lib/components/ui/Button.svelte';
   import IconButton from '$lib/components/ui/IconButton.svelte';
   import DropdownMenu, { type MenuItem } from '$lib/components/ui/DropdownMenu.svelte';
@@ -477,6 +478,195 @@
   export function selectionPos(): number {
     return editor?.state.selection.from ?? 0;
   }
+
+  interface RichPolishUnit {
+    ch: string;
+    pos: number;
+    marks: readonly any[];
+  }
+
+  interface RichPolishPart {
+    units: RichPolishUnit[];
+    text: string;
+  }
+
+  interface RichPolishSnapshot {
+    key: string;
+    scope: 'selection' | 'body';
+    text: string;
+    skipped: boolean;
+    docJson: string;
+    parts: RichPolishPart[];
+  }
+
+  let polishSeq = 0;
+  let polishSnapshot: RichPolishSnapshot | null = null;
+
+  function buildPolishSnapshot(scope: 'selection' | 'body', from: number, to: number) {
+    const ed = editor;
+    if (!ed) return null;
+    const parts: RichPolishPart[] = [];
+    let skipped = false;
+    const hasSelection = scope === 'selection';
+    ed.state.doc.descendants((node: any, pos: number) => {
+      if (node.type.name === 'signatureBlock') return false;
+      if (!node.isTextblock) return true;
+      const contentStart = pos + 1;
+      let relFrom = 0;
+      let relTo = node.content.size;
+      if (hasSelection) {
+        const absFrom = Math.max(from, contentStart);
+        const absTo = Math.min(to, contentStart + node.content.size);
+        if (absFrom >= absTo) return false;
+        relFrom = absFrom - contentStart;
+        relTo = absTo - contentStart;
+      }
+      let eligible = true;
+      node.forEach((child: any) => {
+        if (!child.isText) eligible = false;
+      });
+      if (!eligible || node.textContent.includes('\n') || node.textContent.includes('\r')) {
+        if (node.textContent.trim() || (hasSelection && relFrom < relTo)) skipped = true;
+        return false;
+      }
+      const units: RichPolishUnit[] = [];
+      node.forEach((child: any, offset: number) => {
+        if (!child.isText) return;
+        const sliceFrom = Math.max(relFrom, offset);
+        const sliceTo = Math.min(relTo, offset + child.nodeSize);
+        if (sliceFrom >= sliceTo) return;
+        const str = child.text.slice(sliceFrom - offset, sliceTo - offset);
+        const childPos = contentStart + sliceFrom;
+        let i = 0;
+        while (i < str.length) {
+          const cp = str.codePointAt(i);
+          if (cp === undefined) break;
+          const ch = String.fromCodePoint(cp);
+          units.push({ ch, pos: childPos + i, marks: child.marks });
+          i += ch.length;
+        }
+      });
+      if (!units.length) return false;
+      const text = units.map((unit) => unit.ch).join('');
+      if (!text.trim()) return false;
+      parts.push({ units, text });
+      return false;
+    });
+    return { scope, text: parts.map((part) => part.text).join('\n'), skipped, parts, docJson: JSON.stringify(ed.state.doc.toJSON()) };
+  }
+
+  export function polishTarget(): { key: string; text: string; scope: 'selection' | 'body'; skipped: boolean; unsupported: boolean } {
+    const ed = editor;
+    if (!ed) return { key: '', text: '', scope: 'body', skipped: false, unsupported: true };
+    const selection = ed.state.selection;
+    const scope: 'selection' | 'body' = selection.empty ? 'body' : 'selection';
+    const built = buildPolishSnapshot(scope, selection.from, selection.to);
+    if (!built || built.parts.length === 0) {
+      return { key: '', text: '', scope, skipped: built?.skipped ?? false, unsupported: Boolean(built?.skipped) };
+    }
+    polishSeq += 1;
+    const snapshot: RichPolishSnapshot = { ...built, key: `rich-polish-${polishSeq}` };
+    polishSnapshot = snapshot;
+    return { key: snapshot.key, text: snapshot.text, scope, skipped: snapshot.skipped, unsupported: false };
+  }
+
+  export function applyPolish(key: string, newText: string): 'ok' | 'changed' | 'unsupported' {
+    const ed = editor;
+    const snapshot = polishSnapshot;
+    if (!ed || !snapshot || snapshot.key !== key || JSON.stringify(ed.state.doc.toJSON()) !== snapshot.docJson) {
+      return 'changed';
+    }
+    const lines = newText.replace(/\r\n?/g, '\n').split('\n');
+    if (lines.length !== snapshot.parts.length) return 'unsupported';
+    const operations: { from: number; to: number; inserted: string; marks: readonly any[] }[] = [];
+    for (let i = 0; i < snapshot.parts.length; i += 1) {
+      const part = snapshot.parts[i];
+      const next = lines[i];
+      if (next === part.text) continue;
+      const edits = diffCodePoints(part.text, next);
+      if (!edits) return 'unsupported';
+      for (const edit of edits) {
+        const units = part.units;
+        let from: number;
+        let to: number;
+        let marks: readonly any[];
+        if (edit.start < edit.end) {
+          from = units[edit.start].pos;
+          const last = units[edit.end - 1];
+          to = last.pos + last.ch.length;
+          marks = units[edit.start].marks;
+        } else {
+          if (edit.start < units.length) {
+            from = units[edit.start].pos;
+          } else {
+            const last = units[units.length - 1];
+            from = last.pos + last.ch.length;
+          }
+          to = from;
+          if (edit.start > 0) marks = units[edit.start - 1].marks;
+          else marks = units[0].marks;
+        }
+        operations.push({ from, to, inserted: edit.inserted, marks });
+      }
+    }
+    if (!operations.length) {
+      polishSnapshot = null;
+      return 'ok';
+    }
+    operations.sort((a, b) => b.from - a.from || b.to - a.to);
+    const tr = ed.state.tr;
+    for (const op of operations) {
+      if (!op.inserted) {
+        if (op.to > op.from) tr.delete(op.from, op.to);
+      } else if (op.to > op.from) {
+        tr.replaceWith(op.from, op.to, ed.schema.text(op.inserted, op.marks as any));
+      } else {
+        tr.insert(op.from, ed.schema.text(op.inserted, op.marks as any));
+      }
+    }
+    if (!tr.docChanged) return 'ok';
+    ed.view.dispatch(tr);
+    rev += 1;
+    polishSnapshot = null;
+    return 'ok';
+  }
+
+  export function insertBlocksBeforeSignature(html: string): void {
+    if (!editor || !html) return;
+    const ed = editor;
+    let insertPos = ed.state.doc.content.size;
+    ed.state.doc.forEach((node: any, offset: number) => {
+      if (node.type.name === 'signatureBlock' && insertPos === ed.state.doc.content.size) insertPos = offset;
+    });
+    ed.chain().focus().insertContentAt(insertPos, html).run();
+    rev += 1;
+  }
+
+  export function replaceBodyKeepSignature(html: string): void {
+    if (!editor || !html) return;
+    const ed = editor;
+    let sigFrom = -1;
+    let sigTo = -1;
+    ed.state.doc.forEach((node: any, offset: number) => {
+      if (sigFrom >= 0) return;
+      if (node.type.name === 'signatureBlock') {
+        sigFrom = offset;
+        sigTo = offset + node.nodeSize;
+      }
+    });
+    if (sigFrom < 0) {
+      ed.chain().focus().insertContentAt({ from: 0, to: ed.state.doc.content.size }, html).run();
+      rev += 1;
+      return;
+    }
+    const tr = ed.state.tr;
+    if (sigTo < ed.state.doc.content.size) tr.delete(sigTo, ed.state.doc.content.size);
+    if (sigFrom > 0) tr.delete(0, sigFrom);
+    if (tr.docChanged) ed.view.dispatch(tr);
+    ed.chain().focus().insertContentAt(0, html).run();
+    rev += 1;
+  }
+
 
   function openPicker() {
     fileInput?.click();

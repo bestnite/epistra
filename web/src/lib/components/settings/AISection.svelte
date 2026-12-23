@@ -28,9 +28,11 @@
   let model = $state('');
   let thinking = $state('default');
   let systemPrompt = $state('');
+  let composePrompt = $state('');
+  let polishPrompt = $state('');
   let apiKey = $state('');
   let clearKey = $state(false);
-  let baseline = $state({ provider: 'openai', baseUrl: '', model: '', thinking: 'default', systemPrompt: '' });
+  let baseline = $state({ provider: 'openai', baseUrl: '', model: '', thinking: 'default', systemPrompt: '', composePrompt: '', polishPrompt: '' });
 
   let saving = $state(false);
   let saveError = $state('');
@@ -73,6 +75,8 @@
       model !== baseline.model ||
       thinking !== baseline.thinking ||
       systemPrompt !== baseline.systemPrompt ||
+      composePrompt !== baseline.composePrompt ||
+      polishPrompt !== baseline.polishPrompt ||
       apiKey.trim() !== '' ||
       (clearKey && storedKey)
     );
@@ -89,7 +93,9 @@
     model = res.model || '';
     thinking = res.thinking || 'default';
     systemPrompt = res.systemPrompt || '';
-    baseline = { provider, baseUrl, model, thinking, systemPrompt };
+    composePrompt = res.composePrompt || '';
+    polishPrompt = res.polishPrompt || '';
+    baseline = { provider, baseUrl, model, thinking, systemPrompt, composePrompt, polishPrompt };
     apiKey = '';
     clearKey = false;
     loaded = true;
@@ -118,6 +124,8 @@
       case 'model': return t('settings.ai.model.label');
       case 'thinking': return t('settings.ai.thinking.label');
       case 'systemPrompt': return t('settings.ai.systemPrompt.label');
+      case 'composePrompt': return t('settings.ai.composePrompt.label');
+      case 'polishPrompt': return t('settings.ai.polishPrompt.label');
       case 'apiKey': return t('settings.ai.apiKey.label');
       default: return field;
     }
@@ -141,7 +149,9 @@
       baseUrl: baseUrl.trim(),
       model: model.trim(),
       thinking: thinking as AIConfigInput['thinking'],
-      systemPrompt: systemPrompt.trim()
+      systemPrompt: systemPrompt.trim(),
+      composePrompt: composePrompt.trim(),
+      polishPrompt: polishPrompt.trim()
     };
     const nextKey = apiKey.trim();
     if (nextKey) input.apiKey = nextKey;
@@ -154,7 +164,9 @@
       model = res.model || '';
       thinking = res.thinking || 'default';
       systemPrompt = res.systemPrompt || '';
-      baseline = { provider, baseUrl, model, thinking, systemPrompt };
+      composePrompt = res.composePrompt || '';
+      polishPrompt = res.polishPrompt || '';
+      baseline = { provider, baseUrl, model, thinking, systemPrompt, composePrompt, polishPrompt };
       apiKey = '';
       clearKey = false;
       dirty = false;
@@ -165,7 +177,7 @@
         const known: Record<string, string> = {};
         const unknown: string[] = [];
         for (const [field, message] of Object.entries(fields)) {
-          if (field === 'provider' || field === 'baseUrl' || field === 'model' || field === 'thinking' || field === 'systemPrompt' || field === 'apiKey') {
+          if (field === 'provider' || field === 'baseUrl' || field === 'model' || field === 'thinking' || field === 'systemPrompt' || field === 'composePrompt' || field === 'polishPrompt' || field === 'apiKey') {
             known[field] = message;
           } else {
             unknown.push(message);
@@ -314,6 +326,40 @@
             spellcheck="false"
             className="font-mono text-xs"
             aria-label={t('settings.ai.systemPrompt.label')}
+          />
+        </FormField>
+
+        <FormField
+          label={t('settings.ai.composePrompt.label')}
+          id="field-composePrompt"
+          hint={t('settings.ai.composePrompt.hint')}
+          error={fieldErrors.composePrompt || ''}
+        >
+          <Textarea
+            id="field-composePrompt"
+            rows={6}
+            bind:value={composePrompt}
+            invalid={Boolean(fieldErrors.composePrompt)}
+            spellcheck="false"
+            className="font-mono text-xs"
+            aria-label={t('settings.ai.composePrompt.label')}
+          />
+        </FormField>
+
+        <FormField
+          label={t('settings.ai.polishPrompt.label')}
+          id="field-polishPrompt"
+          hint={t('settings.ai.polishPrompt.hint')}
+          error={fieldErrors.polishPrompt || ''}
+        >
+          <Textarea
+            id="field-polishPrompt"
+            rows={6}
+            bind:value={polishPrompt}
+            invalid={Boolean(fieldErrors.polishPrompt)}
+            spellcheck="false"
+            className="font-mono text-xs"
+            aria-label={t('settings.ai.polishPrompt.label')}
           />
         </FormField>
 

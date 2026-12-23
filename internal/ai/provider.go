@@ -21,8 +21,8 @@ import (
 
 const anthropicSummaryMaxTokens = 8192
 
-// summaryPrompt is the protocol-neutral prompt handed to a provider adapter.
-type summaryPrompt struct {
+// generationPrompt is the protocol-neutral prompt handed to a provider adapter.
+type generationPrompt struct {
 	System string
 	User   string
 }
@@ -64,7 +64,7 @@ func classifyProviderError(ctx context.Context, err error, resp *http.Response) 
 	return "invalid_response"
 }
 
-func cleanSummaryText(raw string) string {
+func cleanGeneratedText(raw string, maxRunes int) string {
 	text := strings.TrimSpace(raw)
 	if strings.HasPrefix(text, "```") {
 		if idx := strings.IndexByte(text, '\n'); idx >= 0 {
@@ -76,8 +76,8 @@ func cleanSummaryText(raw string) string {
 		}
 	}
 	runes := []rune(text)
-	if len(runes) > maxSummaryOutputRunes {
-		text = string(runes[:maxSummaryOutputRunes])
+	if len(runes) > maxRunes {
+		text = string(runes[:maxRunes])
 	}
 	return strings.TrimSpace(text)
 }
@@ -87,13 +87,29 @@ func cleanSummaryText(raw string) string {
 // to expose to the client and never contains the upstream body or credentials.
 func (s *Service) generateSummary(ctx context.Context, provider *providerConfig, content *reader.PlainContent) (string, string) {
 	prompt := buildSummaryPrompt(provider, content)
-	if provider.Provider == ProviderAnthropic {
-		return s.generateAnthropicSummary(ctx, provider, prompt)
-	}
-	return s.generateOpenAISummary(ctx, provider, prompt)
+	return s.generateText(ctx, provider, prompt, maxSummaryOutputRunes)
 }
 
-func (s *Service) generateOpenAISummary(ctx context.Context, provider *providerConfig, prompt summaryPrompt) (string, string) {
+// generateText calls the configured provider with a protocol-neutral prompt
+// and returns cleaned text or a stable client-safe failure code.
+func (s *Service) generateText(ctx context.Context, provider *providerConfig, prompt generationPrompt, maxOutputRunes int) (string, string) {
+	var raw, code string
+	if provider.Provider == ProviderAnthropic {
+		raw, code = s.generateAnthropicText(ctx, provider, prompt)
+	} else {
+		raw, code = s.generateOpenAIText(ctx, provider, prompt)
+	}
+	if code != "" {
+		return "", code
+	}
+	text := cleanGeneratedText(raw, maxOutputRunes)
+	if text == "" || !utf8.ValidString(text) {
+		return "", "invalid_response"
+	}
+	return text, ""
+}
+
+func (s *Service) generateOpenAIText(ctx context.Context, provider *providerConfig, prompt generationPrompt) (string, string) {
 	var httpResp *http.Response
 	client := openai.NewClient(
 		openaioption.WithBaseURL(provider.BaseURL),
@@ -119,14 +135,10 @@ func (s *Service) generateOpenAISummary(ctx context.Context, provider *providerC
 	if completion == nil || len(completion.Choices) == 0 {
 		return "", "invalid_response"
 	}
-	text := cleanSummaryText(completion.Choices[0].Message.Content)
-	if text == "" || !utf8.ValidString(text) {
-		return "", "invalid_response"
-	}
-	return text, ""
+	return completion.Choices[0].Message.Content, ""
 }
 
-func (s *Service) generateAnthropicSummary(ctx context.Context, provider *providerConfig, prompt summaryPrompt) (string, string) {
+func (s *Service) generateAnthropicText(ctx context.Context, provider *providerConfig, prompt generationPrompt) (string, string) {
 	var httpResp *http.Response
 	client := anthropic.NewClient(
 		option.WithoutEnvironmentDefaults(),
@@ -171,9 +183,5 @@ func (s *Service) generateAnthropicSummary(ctx context.Context, provider *provid
 			parts = append(parts, block.Text)
 		}
 	}
-	text := cleanSummaryText(strings.Join(parts, "\n"))
-	if text == "" || !utf8.ValidString(text) {
-		return "", "invalid_response"
-	}
-	return text, ""
+	return strings.Join(parts, "\n"), ""
 }

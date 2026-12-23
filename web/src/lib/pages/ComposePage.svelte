@@ -11,6 +11,7 @@
   import { router, type RouteState } from '$lib/router.svelte';
   import { cn, formatBytes, formatMailboxLabel, formatSenderLine, isEmail, safeNext, uuid } from '$lib/utils';
   import RichEditor from '$lib/components/RichEditor.svelte';
+  import ComposeAI from '$lib/components/ComposeAI.svelte';
   import EmailChips from '$lib/components/EmailChips.svelte';
   import Button from '$lib/components/ui/Button.svelte';
   import IconButton from '$lib/components/ui/IconButton.svelte';
@@ -89,6 +90,9 @@
 
   let richEditor = $state<any>(null);
   let bodyWrap = $state<HTMLDivElement | null>(null);
+  let plainTextarea = $state<any>(null);
+  let plainPolishSeq = 0;
+  let plainPolishSnapshot: { key: string; scope: 'selection' | 'body'; start: number; end: number; fullText: string } | null = null;
   let attachmentInput = $state<HTMLInputElement | null>(null);
   let inlineInput = $state<HTMLInputElement | null>(null);
 
@@ -425,6 +429,119 @@
   function signatureBlockHTML(html: string): string {
     return html ? `<div data-mail-signature="auto" class="mail-signature-block">${html}</div>` : '';
   }
+
+  function splitPlainSignature(): { body: string; suffix: string } {
+    if (signatureAuto && signatureOriginalText) {
+      if (bodyText === signatureOriginalText) {
+        return { body: '', suffix: `\n${signatureOriginalText}` };
+      }
+      const signatureSuffix = bodyText.endsWith(`\n${signatureOriginalText}`)
+        ? `\n${signatureOriginalText}`
+        : bodyText.endsWith(signatureOriginalText)
+          ? signatureOriginalText
+          : null;
+      if (signatureSuffix !== null) {
+        const prefix = bodyText.slice(0, bodyText.length - signatureSuffix.length);
+        const trailing = prefix.match(/\s*$/)?.[0] ?? '';
+        return {
+          body: prefix.slice(0, prefix.length - trailing.length),
+          suffix: trailing + signatureSuffix
+        };
+      }
+    }
+    return { body: bodyText, suffix: '' };
+  }
+
+  function joinPlainWithSignature(body: string, suffix: string): string {
+    if (!suffix) return body;
+    return body + (suffix.startsWith('\n') ? suffix : `\n${suffix}`);
+  }
+
+  function aiWriteContext(): { subject: string; quote: string } {
+    return { subject, quote: draft?.quoteText || '' };
+  }
+
+  function aiInsertWrite(text: string): void {
+    if (mode === 'rich') {
+      if (!richEditor) return;
+      const html = signatureHTMLFromText(text);
+      if (!richHtmlHasContent(bodyHtml)) richEditor.replaceBodyKeepSignature(html);
+      else richEditor.insertBlocksBeforeSignature(html);
+      return;
+    }
+    const { body, suffix } = splitPlainSignature();
+    const last = body.search(/\s*$/);
+    const base = last >= 0 ? body.slice(0, last) : body;
+    const combined = base ? `${base}\n\n${text}` : text;
+    bodyText = joinPlainWithSignature(combined, suffix);
+  }
+
+  function aiReplaceWrite(text: string): void {
+    if (mode === 'rich') {
+      if (!richEditor) return;
+      richEditor.replaceBodyKeepSignature(signatureHTMLFromText(text));
+      return;
+    }
+    const { suffix } = splitPlainSignature();
+    bodyText = joinPlainWithSignature(text, suffix);
+  }
+
+  function aiPolishTarget():
+    | { ok: true; key: string; text: string; scope: 'selection' | 'body'; skipped: boolean }
+    | { ok: false; reason: 'empty' | 'unsupported' | 'too_long' } {
+    if (mode === 'rich') {
+      if (!richEditor?.polishTarget) return { ok: false, reason: 'empty' };
+      const target = richEditor.polishTarget();
+      if (target.unsupported) return { ok: false, reason: 'unsupported' };
+      if (!target.text || !target.text.trim()) return { ok: false, reason: 'empty' };
+      if (Array.from(target.text).length > 24000) return { ok: false, reason: 'too_long' };
+      return {
+        ok: true,
+        key: target.key,
+        text: target.text,
+        scope: target.scope,
+        skipped: Boolean(target.skipped)
+      };
+    }
+    const { body } = splitPlainSignature();
+    if (!body.trim()) return { ok: false, reason: 'empty' };
+    const el = plainTextarea?.getTextarea?.() as HTMLTextAreaElement | null;
+    const selectionStart = el?.selectionStart ?? 0;
+    const selectionEnd = el?.selectionEnd ?? 0;
+    let scope: 'selection' | 'body' = 'body';
+    let start = 0;
+    let end = body.length;
+    if (selectionEnd > selectionStart) {
+      if (selectionEnd > body.length) return { ok: false, reason: 'unsupported' };
+      scope = 'selection';
+      start = selectionStart;
+      end = selectionEnd;
+    }
+    const text = body.slice(start, end);
+    if (!text.trim()) return { ok: false, reason: 'empty' };
+    if (Array.from(text).length > 24000) return { ok: false, reason: 'too_long' };
+    plainPolishSeq += 1;
+    const key = `plain-polish-${plainPolishSeq}`;
+    plainPolishSnapshot = { key, scope, start, end, fullText: bodyText };
+    return { ok: true, key, text, scope, skipped: false };
+  }
+
+  function aiApplyPolish(key: string, text: string): 'ok' | 'changed' | 'unsupported' {
+    if (mode === 'rich') {
+      if (!richEditor?.applyPolish) return 'changed';
+      return richEditor.applyPolish(key, text);
+    }
+    const snapshot = plainPolishSnapshot;
+    if (!snapshot || snapshot.key !== key || bodyText !== snapshot.fullText) return 'changed';
+    const { suffix } = splitPlainSignature();
+    const nextBody = snapshot.scope === 'selection'
+      ? bodyText.slice(0, snapshot.start) + text + bodyText.slice(snapshot.end)
+      : text;
+    plainPolishSnapshot = null;
+    bodyText = snapshot.scope === 'body' ? joinPlainWithSignature(nextBody, suffix) : nextBody;
+    return 'ok';
+  }
+
 
   function signatureTextFromHTML(html: string): string {
     if (!html || !html.trim()) return '';
@@ -2346,6 +2463,14 @@
 
           <!-- Editor -->
           <div class="panel p-0">
+            <ComposeAI
+              disabled={!ready || sending || senderSwitching || Boolean(convert.busy) || Boolean(convert.preparing)}
+              getWriteContext={aiWriteContext}
+              getPolishTarget={aiPolishTarget}
+              applyPolish={aiApplyPolish}
+              insertWrite={aiInsertWrite}
+              replaceWrite={aiReplaceWrite}
+            />
             {#if mode === 'rich'}
               <div bind:this={bodyWrap}>
                 <RichEditor
@@ -2360,6 +2485,7 @@
             {:else}
               <div class="flex flex-col">
                 <Textarea
+                  bind:this={plainTextarea}
                   id="compose-plain-body"
                   className="min-h-[18rem] resize-y rounded-none border-0 bg-transparent px-4 py-3 text-base focus-visible:outline-offset-[-2px]"
                   rows={14}

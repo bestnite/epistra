@@ -53,9 +53,9 @@ func (r *aiSummaryRepo) PutAISummary(ctx context.Context, s *domain.AISummary) e
 func (r *aiConfigRepo) GetAIConfig(ctx context.Context) (*domain.AIConfig, error) {
 	var out domain.AIConfig
 	var updatedAt int64
-	err := r.s.queryRow(ctx, `SELECT base_url, api_key_cipher, model, provider, thinking, summary_prompt, updated_at
+	err := r.s.queryRow(ctx, `SELECT base_url, api_key_cipher, model, provider, thinking, summary_prompt, compose_prompt, polish_prompt, updated_at
 		FROM ai_config WHERE id = 1`).
-		Scan(&out.BaseURL, &out.APIKeyCipher, &out.Model, &out.Provider, &out.Thinking, &out.SummaryPrompt, &updatedAt)
+		Scan(&out.BaseURL, &out.APIKeyCipher, &out.Model, &out.Provider, &out.Thinking, &out.SummaryPrompt, &out.ComposePrompt, &out.PolishPrompt, &updatedAt)
 	if err != nil {
 		return nil, mapNotFound(err)
 	}
@@ -72,8 +72,8 @@ func (r *aiConfigRepo) PutAIConfig(ctx context.Context, c *domain.AIConfig) erro
 		updated = time.Now().UTC()
 	}
 	_, err := r.s.exec(ctx, `INSERT INTO ai_config (
-		id, base_url, api_key_cipher, model, provider, thinking, summary_prompt, updated_at
-	) VALUES (1, ?, ?, ?, ?, ?, ?, ?)
+		id, base_url, api_key_cipher, model, provider, thinking, summary_prompt, compose_prompt, polish_prompt, updated_at
+	) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	ON CONFLICT(id) DO UPDATE SET
 		base_url = excluded.base_url,
 		api_key_cipher = excluded.api_key_cipher,
@@ -81,7 +81,9 @@ func (r *aiConfigRepo) PutAIConfig(ctx context.Context, c *domain.AIConfig) erro
 		provider = excluded.provider,
 		thinking = excluded.thinking,
 		summary_prompt = excluded.summary_prompt,
+		compose_prompt = excluded.compose_prompt,
+		polish_prompt = excluded.polish_prompt,
 		updated_at = excluded.updated_at`,
-		c.BaseURL, c.APIKeyCipher, c.Model, c.Provider, c.Thinking, c.SummaryPrompt, ms(updated))
+		c.BaseURL, c.APIKeyCipher, c.Model, c.Provider, c.Thinking, c.SummaryPrompt, c.ComposePrompt, c.PolishPrompt, ms(updated))
 	return mapWriteError("put ai config", err)
 }

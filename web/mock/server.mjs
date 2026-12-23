@@ -37,7 +37,17 @@ let instanceDataDir = '/var/lib/mail';
 let instancePublicUrl = 'https://mail.example.test';
 let instanceAllowlist = [{ service: 'ntfy', host: 'ntfy.example.com', port: 443 }];
 let instanceListener = { host: '127.0.0.1', port: PORT };
-let aiConfig = { baseUrl: '', model: '', apiKeyConfigured: false };
+const defaultAIConfig = {
+  provider: 'openai',
+  baseUrl: '',
+  model: '',
+  thinking: 'default',
+  systemPrompt: 'Summarize the message in {{language}}.',
+  composePrompt: 'Write the email body in {{language}}.',
+  polishPrompt: 'Correct spelling and grammar without changing the meaning.',
+  apiKeyConfigured: false
+};
+let aiConfig = { ...defaultAIConfig };
 const uiLocales = ['zh-CN', 'zh-TW', 'en', 'ja', 'ko', 'es', 'fr', 'de', 'pt-BR', 'ru'];
 const aiSummaries = new Map();
 
@@ -1291,12 +1301,55 @@ async function handleApi(req, res, url) {
       if (baseUrl && !/^https?:\/\//.test(baseUrl)) {
         return sendError(res, 422, 'validation_failed', 'Invalid AI configuration', { errors: [{ field: 'baseUrl', message: 'Base URL must start with http:// or https://' }] });
       }
-      aiConfig = { ...aiConfig, baseUrl, model };
+      const provider = String(jsonBody.provider ?? aiConfig.provider);
+      if (!['openai', 'anthropic'].includes(provider)) {
+        return sendError(res, 422, 'validation_failed', 'Invalid AI configuration', { errors: [{ field: 'provider', message: 'Select a supported AI provider' }] });
+      }
+      const thinking = String(jsonBody.thinking ?? aiConfig.thinking);
+      if (!['default', 'none', 'low', 'medium', 'high', 'xhigh', 'max'].includes(thinking)) {
+        return sendError(res, 422, 'validation_failed', 'Invalid AI configuration', { errors: [{ field: 'thinking', message: 'Select a supported thinking level' }] });
+      }
+      aiConfig = {
+        ...aiConfig,
+        baseUrl,
+        model,
+        provider,
+        thinking,
+        systemPrompt: jsonBody.systemPrompt !== undefined ? String(jsonBody.systemPrompt) : aiConfig.systemPrompt,
+        composePrompt: jsonBody.composePrompt !== undefined ? String(jsonBody.composePrompt) : aiConfig.composePrompt,
+        polishPrompt: jsonBody.polishPrompt !== undefined ? String(jsonBody.polishPrompt) : aiConfig.polishPrompt
+      };
       if (jsonBody.clearApiKey) aiConfig.apiKeyConfigured = false;
       else if (jsonBody.apiKey) aiConfig.apiKeyConfigured = true;
       emitLive({ kind: 'ai-config-changed' });
       return send(res, 200, view());
     }
+  }
+  if (p === '/api/ai/compose/write' && method === 'POST') {
+    if (!(aiConfig.baseUrl && aiConfig.model)) return sendError(res, 409, 'ai_not_configured', 'AI is not configured');
+    const uiLocale = String(jsonBody.uiLocale || '');
+    if (!uiLocales.includes(uiLocale)) {
+      return sendError(res, 422, 'validation_failed', 'Invalid compose request', { errors: [{ field: 'uiLocale', message: 'Select a supported interface language' }] });
+    }
+    const subject = String(jsonBody.subject || '').trim();
+    const instruction = String(jsonBody.instruction || '').trim();
+    if (!subject && !instruction) {
+      return sendError(res, 422, 'validation_failed', 'Invalid compose request', { errors: [{ field: 'instruction', message: 'Enter a writing request or a subject' }] });
+    }
+    return send(res, 200, { text: `这是模拟生成的邮件正文。\n\n主题：${subject || '（未填写）'}\n要求：${instruction || '根据主题撰写'}` });
+  }
+  if (p === '/api/ai/compose/polish' && method === 'POST') {
+    if (!(aiConfig.baseUrl && aiConfig.model)) return sendError(res, 409, 'ai_not_configured', 'AI is not configured');
+    const uiLocale = String(jsonBody.uiLocale || '');
+    if (!uiLocales.includes(uiLocale)) {
+      return sendError(res, 422, 'validation_failed', 'Invalid compose request', { errors: [{ field: 'uiLocale', message: 'Select a supported interface language' }] });
+    }
+    const text = String(jsonBody.text || '');
+    if (!text.trim()) {
+      return sendError(res, 422, 'validation_failed', 'Invalid compose request', { errors: [{ field: 'text', message: 'Enter text to correct' }] });
+    }
+    const corrected = text.replace(/\bteh\b/g, 'the').replace(/\bHelo\b/g, 'Hello').replace(/  +/g, ' ');
+    return send(res, 200, { text: corrected });
   }
   const summaryMatch = /^\/api\/messages\/([^/]+)\/summary$/.exec(p);
   if (summaryMatch) {
@@ -1748,7 +1801,7 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === '/__mock/state') return send(res, 200, { mode, sessionAuth, setupComplete, workersPaused, drafts: state.drafts.size, messages: state.messages.length });
     if (url.pathname === '/__mock/reset' && req.method === 'POST') {
       state = initialState(); globalOverrides = {}; mailboxOverrides = {}; workersPaused = false; pendingListener = null; listenerDeadline = '';
-      aiConfig = { baseUrl: '', model: '', apiKeyConfigured: false }; aiSummaries.clear();
+      aiConfig = { ...defaultAIConfig }; aiSummaries.clear();
       instanceDataDir = '/var/lib/mail'; instancePublicUrl = 'https://mail.example.test'; instanceAllowlist = [{ service: 'ntfy', host: 'ntfy.example.com', port: 443 }]; instanceListener = { host: '127.0.0.1', port: PORT };
       return send(res, 200, { ok: true });
     }

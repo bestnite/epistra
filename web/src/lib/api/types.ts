@@ -1103,6 +1103,8 @@ export interface AIConfig {
   model: string;
   thinking: AIThinking;
   systemPrompt: string;
+  composePrompt: string;
+  polishPrompt: string;
   apiKeyConfigured: boolean;
   configured: boolean;
 }
@@ -1113,8 +1115,26 @@ export interface AIConfigInput {
   model: string;
   thinking?: AIThinking;
   systemPrompt?: string;
+  composePrompt?: string;
+  polishPrompt?: string;
   apiKey?: string;
   clearApiKey?: boolean;
+}
+
+export interface AIComposeWriteInput {
+  subject?: string;
+  instruction?: string;
+  quote?: string;
+  uiLocale: string;
+}
+
+export interface AIComposePolishInput {
+  text: string;
+  uiLocale: string;
+}
+
+export interface AIComposeTextResponse {
+  text: string;
 }
 
 export type SummaryState = 'idle' | 'running' | 'ready';

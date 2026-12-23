@@ -46,12 +46,14 @@ func TestAISummaryAndConfigRepos(t *testing.T) {
 
 	noErr(t, s.AIConfig().PutAIConfig(ctx, &domain.AIConfig{
 		BaseURL: "https://example.test/v1", APIKeyCipher: "v1:secret", Model: "model-a",
-		Provider: "anthropic", Thinking: "high", SummaryPrompt: "Custom prompt", UpdatedAt: now,
+		Provider: "anthropic", Thinking: "high", SummaryPrompt: "Custom prompt",
+		ComposePrompt: "Compose prompt", PolishPrompt: "Polish prompt", UpdatedAt: now,
 	}))
 	cfg, err := s.AIConfig().GetAIConfig(ctx)
 	noErr(t, err)
 	if cfg.BaseURL != "https://example.test/v1" || cfg.APIKeyCipher != "v1:secret" || cfg.Model != "model-a" ||
-		cfg.Provider != "anthropic" || cfg.Thinking != "high" || cfg.SummaryPrompt != "Custom prompt" {
+		cfg.Provider != "anthropic" || cfg.Thinking != "high" || cfg.SummaryPrompt != "Custom prompt" ||
+		cfg.ComposePrompt != "Compose prompt" || cfg.PolishPrompt != "Polish prompt" {
 		t.Fatalf("unexpected config: %+v", cfg)
 	}
 	noErr(t, s.AIConfig().PutAIConfig(ctx, &domain.AIConfig{
@@ -60,8 +62,55 @@ func TestAISummaryAndConfigRepos(t *testing.T) {
 	cfg, err = s.AIConfig().GetAIConfig(ctx)
 	noErr(t, err)
 	if cfg.BaseURL != "" || cfg.Model != "model-b" || cfg.APIKeyCipher != "" || cfg.SummaryPrompt != "" ||
-		cfg.Provider != "openai" || cfg.Thinking != "" {
+		cfg.ComposePrompt != "" || cfg.PolishPrompt != "" || cfg.Provider != "openai" || cfg.Thinking != "" {
 		t.Fatalf("unexpected updated config: %+v", cfg)
+	}
+}
+
+func TestSchemaV13AddsComposePrompts(t *testing.T) {
+	ctx := testCtx(t)
+	path := filepath.Join(t.TempDir(), "mail-v12.db")
+	st, err := OpenSQLite(ctx, path, 1)
+	noErr(t, err)
+	s := st.(*Store)
+	for _, stmt := range append(append([]string{}, baseSchema...), indexSchema...) {
+		_, err = s.db.ExecContext(ctx, stmt)
+		noErr(t, err)
+	}
+	_, err = s.db.ExecContext(ctx, `CREATE TABLE schema_migrations (
+		version BIGINT PRIMARY KEY,
+		applied_at BIGINT NOT NULL
+	)`)
+	noErr(t, err)
+	for _, m := range migrations {
+		if m.Version < 2 || m.Version > 12 {
+			continue
+		}
+		for _, stmt := range m.Statements {
+			_, err = s.db.ExecContext(ctx, stmt)
+			noErr(t, err)
+		}
+		_, err = s.db.ExecContext(ctx, `INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`, m.Version, ms(time.Now()))
+		noErr(t, err)
+	}
+	_, err = s.db.ExecContext(ctx, `INSERT INTO meta ("key", value) VALUES ('schema_version', '12')`)
+	noErr(t, err)
+	_, err = s.db.ExecContext(ctx, `INSERT INTO ai_config (
+		id, base_url, api_key_cipher, model, summary_prompt, updated_at, provider, thinking
+	) VALUES (1, 'https://api.example.test/v1', 'v1:secret', 'model-a', 'Keep summary prompt', 200, 'anthropic', 'high')`)
+	noErr(t, err)
+	noErr(t, s.Close())
+
+	st, err = OpenSQLite(ctx, path, 1)
+	noErr(t, err)
+	s = st.(*Store)
+	t.Cleanup(func() { _ = s.Close() })
+	noErr(t, s.Migrate(ctx))
+	cfg, err := s.AIConfig().GetAIConfig(ctx)
+	noErr(t, err)
+	if cfg.SummaryPrompt != "Keep summary prompt" || cfg.ComposePrompt != "" || cfg.PolishPrompt != "" ||
+		cfg.Provider != "anthropic" || cfg.Thinking != "high" {
+		t.Fatalf("migrated ai_config = %+v", cfg)
 	}
 }
 
