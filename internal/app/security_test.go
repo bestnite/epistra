@@ -75,7 +75,7 @@ func TestRotateMasterKeyReencryptsEverySecret(t *testing.T) {
 	}
 	if err := core.Store.AIConfig().PutAIConfig(ctx, &domain.AIConfig{
 		BaseURL: "https://ai.example.test/v1", APIKeyCipher: aiKeySealed,
-		Model: "summary-model", SummaryLanguage: "zh-CN", UpdatedAt: now,
+		Model: "summary-model", UpdatedAt: now,
 	}); err != nil {
 		t.Fatalf("PutAIConfig: %v", err)
 	}

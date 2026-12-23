@@ -1097,7 +1097,6 @@ export interface MCPToken {
 export interface AIConfig {
   baseUrl: string;
   model: string;
-  summaryLanguage: string;
   systemPrompt: string;
   apiKeyConfigured: boolean;
   configured: boolean;
@@ -1106,7 +1105,6 @@ export interface AIConfig {
 export interface AIConfigInput {
   baseUrl: string;
   model: string;
-  summaryLanguage: string;
   systemPrompt?: string;
   apiKey?: string;
   clearApiKey?: boolean;
@@ -1118,7 +1116,6 @@ export type SummaryErrorCode = 'timeout' | 'upstream' | 'invalid_response' | 'un
 
 export interface SummaryResult {
   text: string;
-  language: string;
   model: string;
   updatedAt: string;
 }
@@ -1133,4 +1130,5 @@ export interface SummaryStateResponse {
 
 export interface SummarizeInput {
   force?: boolean;
+  uiLocale?: string;
 }

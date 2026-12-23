@@ -2351,10 +2351,8 @@ export const fr: Record<MessageKey, string> = {
   'settings.ai.apiKey.placeholderNew': 'Saisissez la clé API',
   'settings.ai.apiKey.clear': 'Supprimer la clé enregistrée',
   'settings.ai.apiKey.clearHint': "La clé enregistrée sera supprimée lors de l'enregistrement.",
-  'settings.ai.language.label': 'Langue du résumé',
-  'settings.ai.language.hint': 'Langue utilisée pour les résumés générés.',
   'settings.ai.systemPrompt.label': 'Prompt système',
-  'settings.ai.systemPrompt.hint': 'Utilisé pour les futurs résumés après l’enregistrement. Videz-le pour restaurer la valeur par défaut. La langue du résumé est ajoutée à la fin comme instruction distincte.',
+  'settings.ai.systemPrompt.hint': 'Utilisé pour les futurs résumés après l’enregistrement. Videz-le pour restaurer la valeur par défaut. {{language}} est remplacé par la langue de l’interface ; omettez-le pour décider de la langue uniquement dans le prompt.',
   'settings.ai.saved': 'Paramètres de résumé IA enregistrés',
   'settings.ai.loadFailed': 'Impossible de charger les paramètres IA : {reason}',
 };

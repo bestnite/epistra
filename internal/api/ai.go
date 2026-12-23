@@ -68,8 +68,9 @@ func (s *Server) handleAIConfigPut(ctx context.Context, in *aiConfigPutInput) (*
 }
 
 type messageSummaryGetInput struct {
-	Session string `cookie:"mail_session"`
-	ID      string `path:"id"`
+	Session  string `cookie:"mail_session"`
+	ID       string `path:"id"`
+	UILocale string `query:"uiLocale"`
 }
 
 type messageSummaryOutput struct {
@@ -84,7 +85,7 @@ func (s *Server) handleMessageSummaryGet(ctx context.Context, in *messageSummary
 	if core.AI == nil {
 		return nil, APIError(http.StatusServiceUnavailable, "unavailable", "AI service is unavailable")
 	}
-	view, err := core.AI.GetSummary(ctx, in.ID)
+	view, err := core.AI.GetSummary(ctx, in.ID, in.UILocale)
 	if err != nil {
 		return nil, mapAIError(err)
 	}
@@ -96,7 +97,8 @@ type messageSummaryStartInput struct {
 	CSRF    string `header:"X-CSRF-Token"`
 	ID      string `path:"id"`
 	Body    struct {
-		Force bool `json:"force,omitempty"`
+		Force    bool   `json:"force,omitempty"`
+		UILocale string `json:"uiLocale,omitempty"`
 	}
 }
 
@@ -108,7 +110,7 @@ func (s *Server) handleMessageSummaryStart(ctx context.Context, in *messageSumma
 	if core.AI == nil {
 		return nil, APIError(http.StatusServiceUnavailable, "unavailable", "AI service is unavailable")
 	}
-	view, err := core.AI.StartSummary(ctx, in.ID, in.Body.Force)
+	view, err := core.AI.StartSummary(ctx, in.ID, in.Body.UILocale, in.Body.Force)
 	if err != nil {
 		return nil, mapAIError(err)
 	}

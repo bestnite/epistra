@@ -1,7 +1,7 @@
 package store
 
 // SchemaVersion is the latest schema version known to this binary.
-const SchemaVersion int64 = 10
+const SchemaVersion int64 = 11
 
 type migration struct {
 	Version    int64
@@ -432,6 +432,37 @@ var migrations = []migration{
 		Version: 10,
 		Statements: []string{
 			`ALTER TABLE ai_config ADD COLUMN summary_prompt TEXT NOT NULL DEFAULT ''`,
+		},
+	},
+	{
+		Version: 11,
+		Statements: []string{
+			`CREATE TABLE ai_summaries_v2 (
+				mailbox_id TEXT NOT NULL,
+				message_id TEXT NOT NULL,
+				prompt_hash TEXT NOT NULL,
+				source_hash TEXT NOT NULL,
+				model TEXT NOT NULL,
+				summary TEXT NOT NULL,
+				created_at BIGINT NOT NULL,
+				updated_at BIGINT NOT NULL,
+				PRIMARY KEY (message_id, prompt_hash)
+			)`,
+			`DROP TABLE ai_summaries`,
+			`ALTER TABLE ai_summaries_v2 RENAME TO ai_summaries`,
+			`CREATE INDEX idx_ai_summaries_mailbox ON ai_summaries(mailbox_id)`,
+			`CREATE TABLE ai_config_v2 (
+				id INTEGER PRIMARY KEY CHECK (id = 1),
+				base_url TEXT NOT NULL DEFAULT '',
+				api_key_cipher TEXT NOT NULL DEFAULT '',
+				model TEXT NOT NULL DEFAULT '',
+				summary_prompt TEXT NOT NULL DEFAULT '',
+				updated_at BIGINT NOT NULL DEFAULT 0
+			)`,
+			`INSERT INTO ai_config_v2 (id, base_url, api_key_cipher, model, summary_prompt, updated_at)
+				SELECT id, base_url, api_key_cipher, model, summary_prompt, updated_at FROM ai_config`,
+			`DROP TABLE ai_config`,
+			`ALTER TABLE ai_config_v2 RENAME TO ai_config`,
 		},
 	},
 }

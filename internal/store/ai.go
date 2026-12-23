@@ -11,12 +11,12 @@ type aiSummaryRepo struct{ s *Store }
 
 type aiConfigRepo struct{ s *Store }
 
-func (r *aiSummaryRepo) GetAISummary(ctx context.Context, messageID, language string) (*domain.AISummary, error) {
+func (r *aiSummaryRepo) GetAISummary(ctx context.Context, messageID, promptHash string) (*domain.AISummary, error) {
 	var out domain.AISummary
 	var createdAt, updatedAt int64
-	err := r.s.queryRow(ctx, `SELECT mailbox_id, message_id, lang, source_hash, model, summary, created_at, updated_at
-		FROM ai_summaries WHERE message_id = ? AND lang = ?`, messageID, language).
-		Scan(&out.MailboxID, &out.MessageID, &out.Language, &out.SourceHash, &out.Model, &out.Summary, &createdAt, &updatedAt)
+	err := r.s.queryRow(ctx, `SELECT mailbox_id, message_id, prompt_hash, source_hash, model, summary, created_at, updated_at
+		FROM ai_summaries WHERE message_id = ? AND prompt_hash = ?`, messageID, promptHash).
+		Scan(&out.MailboxID, &out.MessageID, &out.PromptHash, &out.SourceHash, &out.Model, &out.Summary, &createdAt, &updatedAt)
 	if err != nil {
 		return nil, mapNotFound(err)
 	}
@@ -39,24 +39,24 @@ func (r *aiSummaryRepo) PutAISummary(ctx context.Context, s *domain.AISummary) e
 		updated = now
 	}
 	_, err := r.s.exec(ctx, `INSERT INTO ai_summaries (
-		mailbox_id, message_id, lang, source_hash, model, summary, created_at, updated_at
+		mailbox_id, message_id, prompt_hash, source_hash, model, summary, created_at, updated_at
 	) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-	ON CONFLICT(message_id, lang) DO UPDATE SET
+	ON CONFLICT(message_id, prompt_hash) DO UPDATE SET
 		mailbox_id = excluded.mailbox_id,
 		source_hash = excluded.source_hash,
 		model = excluded.model,
 		summary = excluded.summary,
 		updated_at = excluded.updated_at`,
-		s.MailboxID, s.MessageID, s.Language, s.SourceHash, s.Model, s.Summary, ms(created), ms(updated))
+		s.MailboxID, s.MessageID, s.PromptHash, s.SourceHash, s.Model, s.Summary, ms(created), ms(updated))
 	return mapWriteError("put ai summary", err)
 }
 
 func (r *aiConfigRepo) GetAIConfig(ctx context.Context) (*domain.AIConfig, error) {
 	var out domain.AIConfig
 	var updatedAt int64
-	err := r.s.queryRow(ctx, `SELECT base_url, api_key_cipher, model, summary_language, summary_prompt, updated_at
+	err := r.s.queryRow(ctx, `SELECT base_url, api_key_cipher, model, summary_prompt, updated_at
 		FROM ai_config WHERE id = 1`).
-		Scan(&out.BaseURL, &out.APIKeyCipher, &out.Model, &out.SummaryLanguage, &out.SummaryPrompt, &updatedAt)
+		Scan(&out.BaseURL, &out.APIKeyCipher, &out.Model, &out.SummaryPrompt, &updatedAt)
 	if err != nil {
 		return nil, mapNotFound(err)
 	}
@@ -73,15 +73,14 @@ func (r *aiConfigRepo) PutAIConfig(ctx context.Context, c *domain.AIConfig) erro
 		updated = time.Now().UTC()
 	}
 	_, err := r.s.exec(ctx, `INSERT INTO ai_config (
-		id, base_url, api_key_cipher, model, summary_language, summary_prompt, updated_at
-	) VALUES (1, ?, ?, ?, ?, ?, ?)
+		id, base_url, api_key_cipher, model, summary_prompt, updated_at
+	) VALUES (1, ?, ?, ?, ?, ?)
 	ON CONFLICT(id) DO UPDATE SET
 		base_url = excluded.base_url,
 		api_key_cipher = excluded.api_key_cipher,
 		model = excluded.model,
-		summary_language = excluded.summary_language,
 		summary_prompt = excluded.summary_prompt,
 		updated_at = excluded.updated_at`,
-		c.BaseURL, c.APIKeyCipher, c.Model, c.SummaryLanguage, c.SummaryPrompt, ms(updated))
+		c.BaseURL, c.APIKeyCipher, c.Model, c.SummaryPrompt, ms(updated))
 	return mapWriteError("put ai config", err)
 }

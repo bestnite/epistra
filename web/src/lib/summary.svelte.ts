@@ -1,5 +1,5 @@
 import { ApiError, api, type SummaryResult, type SummaryStateResponse } from '$lib/api';
-import { localizeApiErrorWithCode, localizeError, t } from '$lib/i18n/index.svelte';
+import { currentLocale, localizeApiErrorWithCode, localizeError, t } from '$lib/i18n/index.svelte';
 import { isLiveConnected, onLiveConnection, onLiveEvent, type LiveEvent } from '$lib/live';
 
 const POLL_INTERVAL_MS = 1500;
@@ -110,7 +110,7 @@ class SummaryStore {
           this.refreshAgain.delete(id);
           const gen = this.nextSeq(id);
           try {
-            const res = await api.messages.summary(id);
+            const res = await api.messages.summary(id, currentLocale());
             if (gen >= (this.applied.get(id) ?? 0)) {
               this.applied.set(id, gen);
               this.apply(id, res);
@@ -142,7 +142,7 @@ class SummaryStore {
     this.patch(id, { starting: true, requestError: undefined });
     const gen = this.nextSeq(id);
     try {
-      const res = await api.messages.summarize(id, force ? { force: true } : {});
+      const res = await api.messages.summarize(id, { uiLocale: currentLocale(), ...(force ? { force: true } : {}) });
       if (gen >= (this.applied.get(id) ?? 0)) {
         this.applied.set(id, gen);
         this.apply(id, res);

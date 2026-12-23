@@ -786,20 +786,22 @@
   // Keep the shared summary store attached while a reader is mounted.
   $effect(() => untrack(() => summaryStore.attach()));
 
-  let summaryRefreshedId: string | null = null;
+  let summaryRefreshedKey: string | null = null;
   $effect(() => {
     const id = detail?.message.id ?? null;
     const enabled = eff.showSummaryAction;
+    const locale = currentLocale();
     if (!id) {
-      summaryRefreshedId = null;
+      summaryRefreshedKey = null;
       return;
     }
     if (!enabled) {
-      summaryRefreshedId = null;
+      summaryRefreshedKey = null;
       return;
     }
-    if (id === summaryRefreshedId) return;
-    summaryRefreshedId = id;
+    const key = `${id}\x00${locale}`;
+    if (key === summaryRefreshedKey) return;
+    summaryRefreshedKey = key;
     untrack(() => { void summaryStore.refresh(id); });
   });
 

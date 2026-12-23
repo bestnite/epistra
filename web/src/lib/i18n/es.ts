@@ -2351,10 +2351,8 @@ export const es: Record<MessageKey, string> = {
   'settings.ai.apiKey.placeholderNew': 'Introduce la clave de API',
   'settings.ai.apiKey.clear': 'Borrar clave guardada',
   'settings.ai.apiKey.clearHint': 'La clave guardada se eliminará al guardar.',
-  'settings.ai.language.label': 'Idioma del resumen',
-  'settings.ai.language.hint': 'Idioma usado en los resúmenes generados.',
   'settings.ai.systemPrompt.label': 'Prompt del sistema',
-  'settings.ai.systemPrompt.hint': 'Se usa en los próximos resúmenes después de guardar. Déjelo vacío para restaurar el valor predeterminado. El idioma del resumen se añade al final como una instrucción aparte.',
+  'settings.ai.systemPrompt.hint': 'Se usa en los próximos resúmenes después de guardar. Déjelo vacío para restaurar el valor predeterminado. {{language}} se sustituye por el idioma de la interfaz; si lo omite, el idioma se decide solo en el prompt.',
   'settings.ai.saved': 'Ajustes de resúmenes con IA guardados',
   'settings.ai.loadFailed': 'No se pudieron cargar los ajustes de IA: {reason}',
 };

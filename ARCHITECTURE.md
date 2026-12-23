@@ -520,7 +520,7 @@ Sync interval note: effective interval per mailbox = resolved `sync.intervalMinu
 When settings change, the scheduler recomputes due times immediately; it does not
 restart or launch overlapping runs.
 
-The AI summary provider (base URL, model, write-only API key, summary language, system prompt) is
+The AI summary provider (base URL, model, write-only API key, system prompt) is
 an installation-level secret-bearing configuration managed through
 `/api/ai/config` and the `ai_config` table, not the preference registry, so the
 API key is never returned or exported with preferences.
@@ -605,16 +605,18 @@ API key is never returned or exported with preferences.
   created_at, last_used_at). Schema migration 6 adds this table. Raw bearer
   tokens are shown once at creation and never persisted; only SHA-256 hashes and
   a short non-secret prefix are stored.
-- `ai_summaries` (mailbox_id, message_id, lang, source_hash, model, summary,
-  created_at, updated_at; PK(message_id, lang); index on mailbox_id). Schema
-  migration 9 adds this table. No foreign key: summaries may exist for an
-  uncached provider message opened from search. Message and mailbox deletion
-  remove matching rows explicitly; a row is valid only while source_hash
-  matches the current plain-text body hash.
+- `ai_summaries` (mailbox_id, message_id, prompt_hash, source_hash, model, summary,
+  created_at, updated_at; PK(message_id, prompt_hash); index on mailbox_id). Schema
+  migration 9 adds this table and migration 11 rebuilds it keyed by the hash of
+  the effective system prompt instead of the language code. No foreign key:
+  summaries may exist for an uncached provider message opened from search.
+  Message and mailbox deletion remove matching rows explicitly; a row is valid
+  only while source_hash matches the current plain-text body hash.
 - `ai_config` (singleton row id=1: base_url, api_key_cipher, model,
-  summary_language, summary_prompt, updated_at). Schema migration 9 adds this table;
-  migration 10 adds `summary_prompt` (empty means the built-in prompt). The API
-  key is sealed with AAD `"ai:api-key"`; the API layer never returns it.
+  summary_prompt, updated_at). Schema migration 9 adds this table; migration 10
+  adds `summary_prompt` (empty means the built-in prompt); migration 11 drops the
+  former `summary_language` column. The API key is sealed with AAD
+  `"ai:api-key"`; the API layer never returns it.
 
 Timestamps are stored as integer Unix milliseconds (or portable TEXT RFC3339) —
 pick one and keep it consistent; adapters convert to `time.Time`. Booleans as
@@ -738,10 +740,10 @@ opaque notification token and redirect to a validated local SPA route
 
 ### AI summary endpoints
 
-- `GET /api/ai/config` → `{baseUrl, model, summaryLanguage, systemPrompt, apiKeyConfigured, configured}`. Never returns the key. `systemPrompt` is the prompt currently in use, including the built-in prompt when no custom prompt is saved. `configured` is base URL and model non-empty.
-- `PUT /api/ai/config` `{baseUrl, model, summaryLanguage, systemPrompt?, apiKey?, clearApiKey?}` → same view. Validation errors are 422 field errors for `baseUrl`, `model`, `summaryLanguage`, `systemPrompt` or `apiKey`. Omitting `systemPrompt` preserves the saved prompt; a string value replaces it, and an empty value restores the built-in prompt. A value equal to the built-in prompt is stored as empty. The summary language is appended as a separate final system instruction at generation time. Empty/omitted `apiKey` keeps the stored key; `clearApiKey:true` clears it. Config is installation-wide and emits the SSE hint `ai-config-changed`.
-- `GET /api/messages/{id}/summary` → `{state:"idle"|"running"|"ready", available, summary?:{text, language, model, updatedAt}, startedAt?, error?}`. `available` is true only when the provider is configured. `summary` appears only for a valid current body hash and language. `error` is a short failure code (`timeout`, `upstream`, `invalid_response`, `unavailable`, `invalid`) from the last attempt for the current message+language. This endpoint never calls the provider.
-- `POST /api/messages/{id}/summary` `{force?:bool}` → same shape. It returns `ready` for a valid cached summary unless `force` is true, `running` when it starts or joins an in-flight job, and never starts a second job for the same message and language. Processing runs in a service-owned goroutine independent of the HTTP request timeout; success is written to `ai_summaries` before the `summary-changed` SSE hint (`running`/`ready`/`failed`) is published. Events carry no summary text. Error responses: 409 `ai_not_configured`/`ai_config_invalid`, 422 `message_no_content`. The in-flight table is process-local; restarting drops running jobs and nothing partial is persisted.
+- `GET /api/ai/config` → `{baseUrl, model, systemPrompt, apiKeyConfigured, configured}`. Never returns the key. `systemPrompt` is the prompt template currently in use, including the built-in prompt when no custom prompt is saved. `configured` is base URL and model non-empty.
+- `PUT /api/ai/config` `{baseUrl, model, systemPrompt?, apiKey?, clearApiKey?}` → same view. Validation errors are 422 field errors for `baseUrl`, `model`, `systemPrompt` or `apiKey`. Omitting `systemPrompt` preserves the saved prompt; a string value replaces it, and an empty value restores the built-in prompt. A value equal to the built-in prompt is stored as empty. At generation time the literal `{{language}}` placeholder is replaced with the caller's interface language; prompts without it are sent unchanged and no language instruction is added. Empty/omitted `apiKey` keeps the stored key; `clearApiKey:true` clears it. Config is installation-wide and emits the SSE hint `ai-config-changed`.
+- `GET /api/messages/{id}/summary?uiLocale=<locale>` → `{state:"idle"|"running"|"ready", available, summary?:{text, model, updatedAt}, startedAt?, error?}`. `uiLocale` must be one of the interface locales the web app offers (same list as the UI language selector); missing or unknown values return 422 with field `uiLocale`. `available` is true only when the provider is configured. `summary` appears only for a valid current body hash and effective prompt hash. `error` is a short failure code (`timeout`, `upstream`, `invalid_response`, `unavailable`, `invalid`) from the last attempt for the current message and prompt variant. This endpoint never calls the provider.
+- `POST /api/messages/{id}/summary` `{force?:bool, uiLocale?:<locale>}` → same shape; `uiLocale` is required and validated the same way. It returns `ready` for a valid cached summary unless `force` is true, `running` when it starts or joins an in-flight job, and never starts a second job for the same message and effective prompt hash. Processing runs in a service-owned goroutine independent of the HTTP request timeout; success is written to `ai_summaries` before the `summary-changed` SSE hint (`running`/`ready`/`failed`) is published. Events carry no summary text. Error responses: 409 `ai_not_configured`/`ai_config_invalid`, 422 `message_no_content` or a `uiLocale` field error. The in-flight table is process-local; restarting drops running jobs and nothing partial is persisted.
 
 ### 6.4 Drafts, uploads, sends
 
@@ -847,7 +849,7 @@ opaque notification token and redirect to a validated local SPA route
 
 ## 7. Package behavior requirements (summary)
 
-`internal/ai` owns the OpenAI-compatible provider call, config validation and sealing, prompt construction, body truncation, source hashing and the in-process summary job registry. It reads message text only through `reader.Service.PlainContent` (sanitized plain text, no attachments or remote content). The configured system prompt (or the built-in prompt when empty) is sent as the system message, followed by a separate instruction for the configured summary language. Summary generation is one non-streaming `POST {base_url}/chat/completions` with temperature 0; only success writes a row, and stored output is bounded client-side. Request and upstream body contents are not logged or stored. The event broker carries only identifiers and state categories, never summary text.
+`internal/ai` owns the OpenAI-compatible provider call, config validation and sealing, prompt construction, body truncation, source hashing and the in-process summary job registry. It reads message text only through `reader.Service.PlainContent` (sanitized plain text, no attachments or remote content). The configured system prompt (or the built-in prompt when empty) has its `{{language}}` placeholder replaced with the caller's interface language and is sent as the system message; a prompt without the placeholder is sent unchanged. Summary generation is one non-streaming `POST {base_url}/chat/completions` with temperature 0; only success writes a row, and stored output is bounded client-side. Request and upstream body contents are not logged or stored. The event broker carries only identifiers and state categories, never summary text.
 
 - **settings**: registry covers every key above; one typed source of truth. `Snapshot`
   reports effective value and source (`default|global|mailbox`). Changing
@@ -1201,7 +1203,7 @@ This is getting long; let's continue but avoid overanalyzing inside doc. Worker 
     webhook secret, Web Push per-browser enable/disable, ordered routing rules
     with add/edit/enable, preview/dry-run before enable showing deciding rule,
     skipped targets, redacted payload, higher-priority override, undo mute);
-    AI (summary model service, summary language, prefilled editable system prompt;
+    AI (summary model service, prefilled editable system prompt with {{language}} placeholder;
     MCP endpoint URL with copy, token creation with
     read/triage/compose/send scope selection, one-time token reveal and copy,
     token list with prefix/scopes/created/last-used, revoke confirmation);

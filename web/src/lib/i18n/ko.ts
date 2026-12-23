@@ -2351,10 +2351,8 @@ export const ko: Record<MessageKey, string> = {
   'settings.ai.apiKey.placeholderNew': 'API 키 입력',
   'settings.ai.apiKey.clear': '저장된 키 지우기',
   'settings.ai.apiKey.clearHint': '저장하면 저장된 키가 삭제됩니다.',
-  'settings.ai.language.label': '요약 언어',
-  'settings.ai.language.hint': '요약 생성에 사용할 언어입니다.',
   'settings.ai.systemPrompt.label': '시스템 프롬프트',
-  'settings.ai.systemPrompt.hint': '저장 후 이후 요약 생성에 사용됩니다. 비우면 기본 프롬프트로 복원됩니다. 요약 언어는 별도 지시로 끝에 추가됩니다.',
+  'settings.ai.systemPrompt.hint': '저장 후 이후 요약 생성에 사용됩니다. 비우면 기본 프롬프트로 복원됩니다. {{language}}는 인터페이스 언어로 바뀌며, 생략하면 프롬프트에서만 언어를 정합니다.',
   'settings.ai.saved': 'AI 요약 설정이 저장되었습니다',
   'settings.ai.loadFailed': 'AI 설정을 불러오지 못했습니다: {reason}',
 };

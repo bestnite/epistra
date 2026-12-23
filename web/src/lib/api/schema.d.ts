@@ -2190,7 +2190,6 @@ export interface components {
             baseUrl: string;
             clearApiKey?: boolean;
             model: string;
-            summaryLanguage: string;
             systemPrompt?: string;
         };
         ConfigView: {
@@ -2198,7 +2197,6 @@ export interface components {
             baseUrl: string;
             configured: boolean;
             model: string;
-            summaryLanguage: string;
             systemPrompt: string;
         };
         ConfirmResult: {
@@ -2856,6 +2854,7 @@ export interface components {
         };
         MessageSummaryStartInputBody: {
             force?: boolean;
+            uiLocale?: string;
         };
         MessageThreadRow: {
             /** Format: int64 */
@@ -3723,7 +3722,6 @@ export interface components {
             workersPaused: boolean;
         };
         SummaryResult: {
-            language: string;
             model: string;
             text: string;
             /** Format: date-time */
@@ -11009,7 +11007,9 @@ export interface operations {
     };
     "message-summary-get": {
         parameters: {
-            query?: never;
+            query?: {
+                uiLocale?: string;
+            };
             header?: never;
             path: {
                 id: string;

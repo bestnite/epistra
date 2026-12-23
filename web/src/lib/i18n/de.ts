@@ -2351,10 +2351,8 @@ export const de: Record<MessageKey, string> = {
   'settings.ai.apiKey.placeholderNew': 'API-Schlüssel eingeben',
   'settings.ai.apiKey.clear': 'Gespeicherten Schlüssel löschen',
   'settings.ai.apiKey.clearHint': 'Der gespeicherte Schlüssel wird beim Speichern gelöscht.',
-  'settings.ai.language.label': 'Sprache der Zusammenfassung',
-  'settings.ai.language.hint': 'Sprache für generierte Zusammenfassungen.',
   'settings.ai.systemPrompt.label': 'System-Prompt',
-  'settings.ai.systemPrompt.hint': 'Wird nach dem Speichern für künftige Zusammenfassungen verwendet. Leeren, um die Standardeinstellung wiederherzustellen. Die Sprache der Zusammenfassung wird als separate Anweisung angehängt.',
+  'settings.ai.systemPrompt.hint': 'Wird nach dem Speichern für künftige Zusammenfassungen verwendet. Leeren, um die Standardeinstellung wiederherzustellen. {{language}} wird durch die Oberflächensprache ersetzt; fehlt es, bestimmt der Prompt allein die Sprache.',
   'settings.ai.saved': 'Einstellungen für KI-Zusammenfassungen gespeichert',
   'settings.ai.loadFailed': 'KI-Einstellungen konnten nicht geladen werden: {reason}',
 };

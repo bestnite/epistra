@@ -37,7 +37,8 @@ let instanceDataDir = '/var/lib/mail';
 let instancePublicUrl = 'https://mail.example.test';
 let instanceAllowlist = [{ service: 'ntfy', host: 'ntfy.example.com', port: 443 }];
 let instanceListener = { host: '127.0.0.1', port: PORT };
-let aiConfig = { baseUrl: '', model: '', summaryLanguage: 'zh-CN', apiKeyConfigured: false };
+let aiConfig = { baseUrl: '', model: '', apiKeyConfigured: false };
+const uiLocales = ['zh-CN', 'zh-TW', 'en', 'ja', 'ko', 'es', 'fr', 'de', 'pt-BR', 'ru'];
 const aiSummaries = new Map();
 
 const providerState = {
@@ -1287,11 +1288,10 @@ async function handleApi(req, res, url) {
     if (method === 'PUT') {
       const baseUrl = String(jsonBody.baseUrl ?? aiConfig.baseUrl).trim();
       const model = String(jsonBody.model ?? aiConfig.model).trim();
-      const summaryLanguage = String(jsonBody.summaryLanguage ?? aiConfig.summaryLanguage) || 'zh-CN';
       if (baseUrl && !/^https?:\/\//.test(baseUrl)) {
         return sendError(res, 422, 'validation_failed', 'Invalid AI configuration', { errors: [{ field: 'baseUrl', message: 'Base URL must start with http:// or https://' }] });
       }
-      aiConfig = { ...aiConfig, baseUrl, model, summaryLanguage };
+      aiConfig = { ...aiConfig, baseUrl, model };
       if (jsonBody.clearApiKey) aiConfig.apiKeyConfigured = false;
       else if (jsonBody.apiKey) aiConfig.apiKeyConfigured = true;
       emitLive({ kind: 'ai-config-changed' });
@@ -1302,9 +1302,14 @@ async function handleApi(req, res, url) {
   if (summaryMatch) {
     const id = decodeURIComponent(summaryMatch[1]);
     const configured = Boolean(aiConfig.baseUrl && aiConfig.model);
+    const uiLocale = method === 'GET' ? (q.get('uiLocale') || '') : String(jsonBody.uiLocale || '');
+    if (!uiLocales.includes(uiLocale)) {
+      return sendError(res, 422, 'validation_failed', 'Invalid summary request', { errors: [{ field: 'uiLocale', message: 'Select a supported interface language' }] });
+    }
+    const key = `${id}:${uiLocale}`;
     if (method === 'GET') {
       if (!configured) return send(res, 200, { state: 'idle', available: false });
-      const stored = aiSummaries.get(id);
+      const stored = aiSummaries.get(key);
       return send(res, 200, stored
         ? { state: 'ready', available: true, summary: stored }
         : { state: 'idle', available: true });
@@ -1313,11 +1318,10 @@ async function handleApi(req, res, url) {
       if (!configured) return sendError(res, 409, 'ai_not_configured', 'AI summary is not configured');
       const summary = {
         text: '- 这是模拟生成的邮件摘要\n- 用于验证摘要按钮与摘要卡片流程',
-        language: aiConfig.summaryLanguage,
         model: aiConfig.model,
         updatedAt: iso()
       };
-      aiSummaries.set(id, summary);
+      aiSummaries.set(key, summary);
       emitLive({ kind: 'summary-changed', messageId: id, state: 'ready' });
       return send(res, 200, { state: 'ready', available: true, summary });
     }
@@ -1744,7 +1748,7 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === '/__mock/state') return send(res, 200, { mode, sessionAuth, setupComplete, workersPaused, drafts: state.drafts.size, messages: state.messages.length });
     if (url.pathname === '/__mock/reset' && req.method === 'POST') {
       state = initialState(); globalOverrides = {}; mailboxOverrides = {}; workersPaused = false; pendingListener = null; listenerDeadline = '';
-      aiConfig = { baseUrl: '', model: '', summaryLanguage: 'zh-CN', apiKeyConfigured: false }; aiSummaries.clear();
+      aiConfig = { baseUrl: '', model: '', apiKeyConfigured: false }; aiSummaries.clear();
       instanceDataDir = '/var/lib/mail'; instancePublicUrl = 'https://mail.example.test'; instanceAllowlist = [{ service: 'ntfy', host: 'ntfy.example.com', port: 443 }]; instanceListener = { host: '127.0.0.1', port: PORT };
       return send(res, 200, { ok: true });
     }
