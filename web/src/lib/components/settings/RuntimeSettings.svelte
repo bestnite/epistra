@@ -40,6 +40,7 @@
 
   <div id="limits">
     <RegistryFields
+      id="runtime-limits"
       title={t('settings.runtime.limitsTitle')}
       keys={['limits.maxConcurrentRequests', 'limits.maxPerHost', 'limits.requestTimeoutSeconds', 'limits.uploadBudgetMB', 'limits.retryBudget', 'limits.historyRetentionDays']}
       {response}

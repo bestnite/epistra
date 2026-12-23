@@ -22,12 +22,10 @@
   });
 </script>
 
-<div class="flex flex-col gap-4">
-  <div id="connections">
-    <ConnectionsSection {mailboxes} {onChanged} />
-  </div>
-
-  <div id="folders">
-    <MailboxProfileSection {mailboxes} {mailboxId} {onChanged} bind:dirty={profileDirty} />
-  </div>
+<div id="connections">
+  <ConnectionsSection {mailboxes} {onChanged}>
+    <div id="folders">
+      <MailboxProfileSection {mailboxes} {mailboxId} {onChanged} bind:dirty={profileDirty} />
+    </div>
+  </ConnectionsSection>
 </div>

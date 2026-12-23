@@ -1348,7 +1348,8 @@
     overflow-y: auto;
   }
   .settings-nav-inner { display: flex; flex-direction: column; gap: 2px; }
-  .settings-nav button {
+  .settings-nav-group { display: flex; flex-direction: column; gap: 1px; }
+  .settings-nav-top {
     display: flex;
     align-items: center;
     gap: 0.625rem;
@@ -1364,9 +1365,36 @@
     cursor: pointer;
     transition: background-color var(--dur) var(--ease), color var(--dur) var(--ease);
   }
-  .settings-nav button:hover { background: var(--muted); color: var(--foreground); }
-  .settings-nav button.active { background: var(--muted); color: var(--foreground); font-weight: 500; }
-  .settings-nav button svg { width: 16px; height: 16px; flex: 0 0 auto; }
+  .settings-nav-top:hover { background: var(--muted); color: var(--foreground); }
+  .settings-nav-top.active { background: var(--muted); color: var(--foreground); font-weight: 500; }
+  .settings-nav-top svg { width: 16px; height: 16px; flex: 0 0 auto; }
+  .settings-nav-label { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .settings-nav-caret { width: 14px !important; height: 14px !important; margin-left: auto; opacity: 0.55; }
+  .settings-nav-sub {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    margin: 0 0 6px 1.05rem;
+    padding-left: 0.55rem;
+    border-left: 1px solid var(--border);
+  }
+  .settings-nav-sub button {
+    display: flex;
+    align-items: center;
+    width: 100%;
+    height: 30px;
+    padding: 0 0.5rem;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--muted-foreground);
+    font-size: 0.8125rem;
+    text-align: left;
+    cursor: pointer;
+    transition: background-color var(--dur) var(--ease), color var(--dur) var(--ease);
+  }
+  .settings-nav-sub button:hover { background: var(--muted); color: var(--foreground); }
+  .settings-nav-sub button.active { background: var(--muted); color: var(--foreground); font-weight: 500; }
   .settings-main { flex: 1; min-width: 0; min-height: 0; overflow-y: auto; position: relative; }
   .settings-content { width: 100%; max-width: 900px; margin: 0 auto; padding: 2rem 2.5rem 6rem; }
   .section-head h2 { margin: 0; font-size: 1.143rem; font-weight: 600; letter-spacing: -0.01em; line-height: 1.3; }

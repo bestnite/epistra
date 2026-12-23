@@ -14,6 +14,7 @@
   import AlertDialog from '$lib/components/ui/AlertDialog.svelte';
   import HintTip from '$lib/components/ui/HintTip.svelte';
   import Banner from '$lib/components/ui/Banner.svelte';
+  import SettingsCard from '$lib/components/settings/SettingsCard.svelte';
   import { Plus, Pencil, Trash2, ArrowUp, ArrowDown, Play, Bell, BellOff, X, CheckCircle2, LoaderCircle, TriangleAlert, ListOrdered, ShieldAlert, SlidersHorizontal } from '@lucide/svelte';
 
   type ListField = 'matchFromAddresses' | 'matchFromDomains' | 'matchListIds' | 'matchSubjectContains';
@@ -504,20 +505,11 @@
   }
 </script>
 
-<div class="flex flex-col gap-4">
-  <div class="flex flex-wrap items-center justify-between gap-2">
-    <h2 class="flex items-center gap-1.5 text-sm font-semibold">
-      {t('settings.routing.title')}
-      <HintTip
-        text={`${t('settings.routing.intro')} ${t('settings.routing.fromReaderNote')}`}
-        ariaLabel={t('common.helpLabel', { label: t('settings.routing.title') })}
-      />
-    </h2>
-    <div class="flex flex-wrap gap-1.5">
-      <Button variant="ghost" size="sm" loading={loading} onclick={loadAll}>{t('common.refresh')}</Button>
-      <Button variant="primary" size="sm" onclick={openCreate}><Plus class="size-3.5" aria-hidden="true" /> {t('settings.routing.addRule')}</Button>
-    </div>
-  </div>
+<SettingsCard id="notifications-routing" title={t('settings.routing.title')} help={`${t('settings.routing.intro')} ${t('settings.routing.fromReaderNote')}`}>
+  {#snippet actions()}
+    <Button variant="ghost" size="sm" loading={loading} onclick={loadAll}>{t('common.refresh')}</Button>
+    <Button variant="primary" size="sm" onclick={openCreate}><Plus class="size-3.5" aria-hidden="true" /> {t('settings.routing.addRule')}</Button>
+  {/snippet}
 
   {#if loadError}
     <Banner variant="destructive">
@@ -525,17 +517,17 @@
       <span class="flex-1">{loadError}</span>
     </Banner>
   {:else if loading && rules.length === 0}
-    <div class="panel flex items-center gap-2 text-xs text-muted-foreground"><LoaderCircle class="size-3.5 animate-spin" aria-hidden="true" /> {t('common.loading')}</div>
+    <div class="flex items-center gap-2 text-xs text-muted-foreground"><LoaderCircle class="size-3.5 animate-spin" aria-hidden="true" /> {t('common.loading')}</div>
   {:else if rules.length === 0}
-    <div class="panel flex flex-col items-center gap-2 py-10 text-center">
+    <div class="flex flex-col items-center gap-2 py-10 text-center">
       <ListOrdered class="size-6 text-muted-foreground" aria-hidden="true" />
       <p class="text-sm font-semibold">{t('settings.routing.noRules')}</p>
     </div>
   {:else}
-    <ol class="flex flex-col gap-2">
+    <ol class="flex flex-col divide-y divide-border">
       {#each rules as r, i (r.id)}
         {@const matchers = ruleBadges(r)}
-        <li class={cn('panel flex flex-col gap-2 p-3', !r.enabled && 'opacity-70')}>
+        <li class={cn('flex flex-col gap-2 py-3 first:pt-0 last:pb-0', !r.enabled && 'opacity-70')}>
           <div class="flex flex-wrap items-start gap-2">
             <div class="flex flex-col items-center gap-0.5">
               <span class="flex size-6 items-center justify-center rounded-full bg-muted text-xs font-semibold tabular-nums" aria-label={t('settings.routing.position', { position: i + 1 })}>{i + 1}</span>
@@ -575,12 +567,12 @@
         </li>
       {/each}
     </ol>
-    <p class="flex items-center gap-1 text-xs text-muted-foreground">
+    <p class="mt-3 flex items-center gap-1 border-t border-border pt-3 text-xs text-muted-foreground">
       {t('settings.routing.summaryNotify', { count: rules.filter((r) => r.action === 'notify').length })} · {t('settings.routing.summaryAdjust', { count: rules.filter((r) => r.action === 'adjust').length })} · {t('settings.routing.summaryMute', { count: rules.filter((r) => r.action === 'mute').length })}
       <HintTip text={t('settings.routing.enableRequiresPreview')} ariaLabel={t('common.helpLabel', { label: t('settings.routing.title') })} />
     </p>
   {/if}
-</div>
+</SettingsCard>
 
 <!-- Rule editor dialog -->
 <Dialog

@@ -28,7 +28,8 @@
     onSaved,
     mailboxes = [],
     title = '',
-    help = ''
+    help = '',
+    id = ''
   }: {
     keys: string[];
     response: SettingsResponse;
@@ -38,6 +39,7 @@
     mailboxes?: { id: string; name: string; email: string }[];
     title?: string;
     help?: string;
+    id?: string;
   } = $props();
 
   let edits = $state<Record<string, unknown>>({});
@@ -300,7 +302,7 @@
     </Banner>
   {/if}
 
-  <SettingsCard {title} {help} bodyClass="p-0">
+  <SettingsCard {id} {title} {help} bodyClass="p-0">
     {#each visibleDefs as def (def.key)}
       {@const item = itemFor(def.key)}
       {@const ro = readOnlyDefinition(def)}

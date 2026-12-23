@@ -448,38 +448,8 @@
     {onSaved}
   />
 
-  <SettingsCard title={t('settings.notifications.browserTitle')}>
-    <div class="flex flex-col gap-4">
-      {#if browserError}<Banner variant="destructive">{browserError}</Banner>{/if}
-      {#if browserNotice}<Banner variant="success">{browserNotice}</Banner>{/if}
 
-      <div class="flex flex-wrap items-start justify-between gap-3">
-        <div class="min-w-0 flex-1">
-          <h3 class="flex items-center gap-1.5 text-sm font-semibold">
-            <MonitorSmartphone class="size-3.5" aria-hidden="true" />
-            {t('settings.notifications.browserPushTitle')}
-          </h3>
-          <p class="mt-1 text-xs text-muted-foreground">{t('settings.notifications.browserPushHint')}</p>
-          {#if permission === 'denied'}
-            <p class="mt-1 text-xs text-destructive">{t('settings.notifications.browserPermissionDenied')}</p>
-          {:else if !pushSupported}
-            <p class="mt-1 text-xs text-muted-foreground">{t('settings.notifications.browserPushUnsupported')}</p>
-          {/if}
-        </div>
-        <Button
-          variant={pushOn ? 'outline' : 'primary'}
-          size="sm"
-          disabled={!pushSupported || browserBusy === 'push'}
-          loading={browserBusy === 'push'}
-          onclick={() => { void togglePush(!pushOn); }}
-        >
-          {pushOn ? t('settings.notifications.browserPushDisable') : t('settings.notifications.browserPushEnable')}
-        </Button>
-      </div>
-    </div>
-  </SettingsCard>
-
-  <SettingsCard title={t('settings.notifications.destinationsTitle')} bodyClass="p-0">
+  <SettingsCard id="notifications-destinations" title={t('settings.notifications.destinationsTitle')} bodyClass="p-0">
     {#snippet actions()}
       <IconButton label={t('common.refresh')} size="sm" disabled={loading} onclick={() => loadDestinations(false)}>
         <RefreshCw class={loading ? 'size-3.5 animate-spin' : 'size-3.5'} aria-hidden="true" />
@@ -561,7 +531,7 @@
 
   </SettingsCard>
 
-  <SettingsCard title={t('settings.notifications.fallbackTitle')} help={t('settings.notifications.fallbackHint')}>
+  <SettingsCard id="notifications-fallback" title={t('settings.notifications.fallbackTitle')} help={t('settings.notifications.fallbackHint')}>
     {#if fallbackError}<Banner variant="destructive">{fallbackError}</Banner>{/if}
     {#if destinations.length === 0}
       <p class="text-xs text-muted-foreground">{t('settings.notifications.noDestinations')}</p>
@@ -581,6 +551,37 @@
       {/if}
       <Button variant="outline" size="sm" loading={fallbackSaving} disabled={fallbackBaselineSorted === fallbackEffectiveSorted} onclick={saveFallback}>{t('common.save')}</Button>
     {/snippet}
+  </SettingsCard>
+
+  <SettingsCard id="notifications-browser" title={t('settings.notifications.browserTitle')}>
+    <div class="flex flex-col gap-4">
+      {#if browserError}<Banner variant="destructive">{browserError}</Banner>{/if}
+      {#if browserNotice}<Banner variant="success">{browserNotice}</Banner>{/if}
+
+      <div class="flex flex-wrap items-start justify-between gap-3">
+        <div class="min-w-0 flex-1">
+          <h3 class="flex items-center gap-1.5 text-sm font-semibold">
+            <MonitorSmartphone class="size-3.5" aria-hidden="true" />
+            {t('settings.notifications.browserPushTitle')}
+          </h3>
+          <p class="mt-1 text-xs text-muted-foreground">{t('settings.notifications.browserPushHint')}</p>
+          {#if permission === 'denied'}
+            <p class="mt-1 text-xs text-destructive">{t('settings.notifications.browserPermissionDenied')}</p>
+          {:else if !pushSupported}
+            <p class="mt-1 text-xs text-muted-foreground">{t('settings.notifications.browserPushUnsupported')}</p>
+          {/if}
+        </div>
+        <Button
+          variant={pushOn ? 'outline' : 'primary'}
+          size="sm"
+          disabled={!pushSupported || browserBusy === 'push'}
+          loading={browserBusy === 'push'}
+          onclick={() => { void togglePush(!pushOn); }}
+        >
+          {pushOn ? t('settings.notifications.browserPushDisable') : t('settings.notifications.browserPushEnable')}
+        </Button>
+      </div>
+    </div>
   </SettingsCard>
 </div>
 

@@ -101,19 +101,19 @@
 
 <div id="identity">
   {#if !mailboxId}
-    <SettingsCard title={t('settings.compose.senderTitle')} help={t('settings.identity.displayNameHint')}>
+    <SettingsCard id="compose-identity" title={t('settings.compose.senderTitle')} help={t('settings.identity.displayNameHint')}>
       <p class="text-xs text-muted-foreground">
         {mailboxes.length ? t('settings.compose.senderSelect') : t('settings.identity.noMailboxes')}
       </p>
     </SettingsCard>
   {:else if !mailbox}
-    <SettingsCard title={t('settings.compose.senderTitle')} help={t('settings.identity.displayNameHint')}>
+    <SettingsCard id="compose-identity" title={t('settings.compose.senderTitle')} help={t('settings.identity.displayNameHint')}>
       <Banner variant="warning">
         {t('settings.identity.noMailboxes')}
       </Banner>
     </SettingsCard>
   {:else}
-    <SettingsCard title={t('settings.compose.senderTitle')} help={t('settings.identity.displayNameHint')}>
+    <SettingsCard id="compose-identity" title={t('settings.compose.senderTitle')} help={t('settings.identity.displayNameHint')}>
       {#snippet actions()}
         <span class="text-xs text-muted-foreground">{mailbox.email}</span>
       {/snippet}

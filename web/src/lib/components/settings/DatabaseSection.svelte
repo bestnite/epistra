@@ -199,7 +199,7 @@
       </div>
     </Banner>
 
-    <SettingsCard title={t('settings.database.title')} help={t('settings.database.engineFixed', { engine: engine === 'sqlite' ? 'SQLite' : 'PostgreSQL' })}>
+    <SettingsCard id="system-database" title={t('settings.database.title')} help={t('settings.database.engineFixed', { engine: engine === 'sqlite' ? 'SQLite' : 'PostgreSQL' })}>
       {#snippet icon()}<Database class="size-4" aria-hidden="true" />{/snippet}
       {#snippet actions()}
         <Badge variant="primary" className="font-mono">{engine === 'sqlite' ? 'SQLite' : 'PostgreSQL'}</Badge>
@@ -308,7 +308,7 @@
     </SettingsCard>
 
     {#if checks.length > 0 || lastAction}
-      <SettingsCard title={t('settings.database.checks')}>
+      <SettingsCard id="system-database-checks" title={t('settings.database.checks')}>
         {#snippet actions()}
           {#if checks.length > 0}
             <Badge variant={allChecksOk ? 'success' : 'destructive'}>{allChecksOk ? t('settings.database.testOk') : t('settings.database.testFailed')}</Badge>

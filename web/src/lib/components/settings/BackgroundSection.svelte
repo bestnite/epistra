@@ -196,8 +196,19 @@
 </script>
 
 <div class="flex flex-col gap-4">
+  <RegistryFields
+    id="background-settings"
+    title={t('settings.background.title')}
+    keys={['sync.intervalMinutes', 'sync.headerIndexMinutes', 'sync.scanOverlapMinutes', 'sync.reconcileIntervalMinutes', 'sync.prefetchNewBodies']}
+    {response}
+    {mailboxId}
+    {mailboxes}
+    bind:dirty
+    {onSaved}
+  />
+
   <!-- Sync interval affected mailboxes preview -->
-  <SettingsCard title={t('settings.affectedMailboxes')} help={t('settings.background.intervalPreviewHint')}>
+  <SettingsCard id="background-affected" title={t('settings.affectedMailboxes')} help={t('settings.background.intervalPreviewHint')}>
     {#if mailboxes.length === 0}
       <p class="text-xs text-muted-foreground">{t('settings.affectedNone')}</p>
     {:else}
@@ -212,18 +223,8 @@
     {/if}
   </SettingsCard>
 
-  <RegistryFields
-    title={t('settings.background.title')}
-    keys={['sync.intervalMinutes', 'sync.headerIndexMinutes', 'sync.scanOverlapMinutes', 'sync.reconcileIntervalMinutes', 'sync.prefetchNewBodies']}
-    {response}
-    {mailboxId}
-    {mailboxes}
-    bind:dirty
-    {onSaved}
-  />
-
   <!-- Cache stats -->
-  <SettingsCard title={t('settings.cache.statsTitle')} help={t('settings.cache.retentionNote')}>
+  <SettingsCard id="cache-stats" title={t('settings.cache.statsTitle')} help={t('settings.cache.retentionNote')}>
     {#snippet icon()}<Database class="size-4" aria-hidden="true" />{/snippet}
     {#snippet actions()}
       <Button variant="ghost" size="sm" onclick={() => loadStatus(true)}><RefreshCw class="size-3.5" aria-hidden="true" /> {t('common.refresh')}</Button>
@@ -276,7 +277,7 @@
 
 
   {#if scopedMailboxes.length > 0}
-    <SettingsCard title={t('settings.headerIndex.title')} description={t('settings.headerIndex.description')}>
+    <SettingsCard id="header-index" title={t('settings.headerIndex.title')} description={t('settings.headerIndex.description')}>
       <ul class="divide-y divide-border border-t border-border">
         {#each scopedMailboxes as m (m.id)}
           {@const idx = m.headerIndex}
@@ -350,7 +351,7 @@
       </ul>
     </SettingsCard>
 
-    <SettingsCard title={t('settings.archive.title')} description={t('settings.archive.description')}>
+    <SettingsCard id="archive-history" title={t('settings.archive.title')} description={t('settings.archive.description')}>
       <ul class="divide-y divide-border border-t border-border">
         {#each scopedMailboxes as m (m.id)}
           {@const archive = m.archive}

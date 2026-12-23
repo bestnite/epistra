@@ -459,30 +459,19 @@
 </script>
 
 <div class="flex flex-col gap-4">
-  <RegistryFields
-    title={t('settings.security.sessionLifetimeTitle')}
-    help={`${t('settings.security.freshAuthTitle')} · ${t('settings.security.freshAuthNote')}`}
-    keys={['security.sessionLifetimeHours', 'security.requireReauthForSensitive']}
-    {response}
-    {mailboxId}
-    {mailboxes}
-    bind:dirty={regDirty}
-    {onSaved}
-  />
+  <!-- Sign-in methods and two-factor authentication -->
+  <AuthMethodsSection />
 
   <!-- Password -->
-  <SettingsCard title={t('settings.security.passwordTitle')} help={t('auth.passwordHint')}>
+  <SettingsCard id="security-password" title={t('settings.security.passwordTitle')} help={t('auth.passwordHint')}>
     {#snippet icon()}<Lock class="size-4" aria-hidden="true" />{/snippet}
     {#snippet actions()}
       <Button variant="outline" size="sm" onclick={openPassword}>{t('settings.security.changePassword')}</Button>
     {/snippet}
   </SettingsCard>
 
-  <!-- Sign-in methods and two-factor authentication -->
-  <AuthMethodsSection />
-
   <!-- Sessions -->
-  <SettingsCard title={t('settings.security.sessionsTitle')} help={`${t('settings.security.freshAuthTitle')} · ${t('settings.security.sessionLifetimeTitle')}`}>
+  <SettingsCard id="security-sessions" title={t('settings.security.sessionsTitle')} help={`${t('settings.security.freshAuthTitle')} · ${t('settings.security.sessionLifetimeTitle')}`}>
     {#snippet actions()}
       <Button variant="ghost" size="sm" loading={sessionsLoading} onclick={loadSessions}><RefreshCw class="size-3.5" aria-hidden="true" /> {t('common.refresh')}</Button>
     {/snippet}
@@ -519,8 +508,20 @@
     {/if}
   </SettingsCard>
 
+  <RegistryFields
+    id="security-session-policy"
+    title={t('settings.security.sessionLifetimeTitle')}
+    help={`${t('settings.security.freshAuthTitle')} · ${t('settings.security.freshAuthNote')}`}
+    keys={['security.sessionLifetimeHours', 'security.requireReauthForSensitive']}
+    {response}
+    {mailboxId}
+    {mailboxes}
+    bind:dirty={regDirty}
+    {onSaved}
+  />
+
   <!-- Master key -->
-  <SettingsCard title={t('settings.security.masterKeyTitle')} help={t('settings.security.masterKeyIntro')} bodyClass={mkFingerprint ? '' : 'hidden'}>
+  <SettingsCard id="security-master-key" title={t('settings.security.masterKeyTitle')} help={t('settings.security.masterKeyIntro')} bodyClass={mkFingerprint ? '' : 'hidden'}>
     {#snippet icon()}<KeyRound class="size-4" aria-hidden="true" />{/snippet}
     {#snippet actions()}
       <Button variant="outline" size="sm" onclick={openMasterKey}><RotateCw class="size-3.5" aria-hidden="true" /> {t('settings.security.masterKeyRotate')}</Button>
@@ -531,25 +532,14 @@
   </SettingsCard>
 
   <!-- Recovery credential -->
-  <SettingsCard title={t('settings.security.recoveryTitle')} help={t('settings.security.recoveryIntro')}>
+  <SettingsCard id="security-recovery" title={t('settings.security.recoveryTitle')} help={t('settings.security.recoveryIntro')}>
     {#snippet actions()}
       <Button variant="outline" size="sm" onclick={openRenew}>{t('settings.security.renewRecovery')}</Button>
     {/snippet}
   </SettingsCard>
 
-  <!-- Setup state -->
-  <SettingsCard title={t('settings.security.setupDisabled')} help={t('settings.security.setupDisabledNote')}>
-    {#snippet actions()}
-      {#if setupStatus}
-        <Badge variant={setupStatus.setupDisabled ? 'success' : 'warning'}>{setupStatus.setupDisabled ? t('common.enabled') : t('common.disabled')}</Badge>
-      {:else}
-        <Badge variant="outline">{t('common.unknown')}</Badge>
-      {/if}
-    {/snippet}
-  </SettingsCard>
-
   <!-- Export / import -->
-  <SettingsCard title={t('settings.exportImport')} help={t('settings.security.exportIntro')}>
+  <SettingsCard id="security-export-import" title={t('settings.exportImport')} help={t('settings.security.exportIntro')}>
     <div class="grid gap-5 sm:grid-cols-2">
       <div>
         <h3 class="flex items-center gap-1.5 text-xs font-semibold"><Download class="size-3.5" aria-hidden="true" /> {t('settings.security.exportTitle')}</h3>
@@ -570,6 +560,17 @@
         <Button variant="outline" size="sm" className="mt-3" onclick={openImport}><FileJson class="size-3.5" aria-hidden="true" /> {t('settings.security.importPreview')}</Button>
       </div>
     </div>
+  </SettingsCard>
+
+  <!-- Setup state -->
+  <SettingsCard id="security-setup-disabled" title={t('settings.security.setupDisabled')} help={t('settings.security.setupDisabledNote')}>
+    {#snippet actions()}
+      {#if setupStatus}
+        <Badge variant={setupStatus.setupDisabled ? 'success' : 'warning'}>{setupStatus.setupDisabled ? t('common.enabled') : t('common.disabled')}</Badge>
+      {:else}
+        <Badge variant="outline">{t('common.unknown')}</Badge>
+      {/if}
+    {/snippet}
   </SettingsCard>
 </div>
 

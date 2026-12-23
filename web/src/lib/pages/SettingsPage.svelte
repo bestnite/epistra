@@ -2,7 +2,7 @@
   import { onDestroy, onMount, tick, untrack } from 'svelte';
   import type { SettingsResponse } from '$lib/api';
   import { resources } from '$lib/resources.svelte';
-  import { t, localizeError } from '$lib/i18n/index.svelte';
+  import { t, localizeError, settingLabel } from '$lib/i18n/index.svelte';
   import { app } from '$lib/state.svelte';
   import { router } from '$lib/router.svelte';
   import { cn } from '$lib/utils';
@@ -24,7 +24,7 @@
   import Banner from '$lib/components/ui/Banner.svelte';
   import {
     ArrowLeft, RefreshCw, SlidersHorizontal, BookOpen, PencilLine, AtSign, BellRing,
-    Sparkles, Activity, Server, LockKeyhole
+    Sparkles, Activity, Server, LockKeyhole, ChevronDown, ChevronRight
   } from '@lucide/svelte';
 
   type SectionKey =
@@ -117,6 +117,99 @@
   ]);
   const needsSettings = $derived(NEEDS_SETTINGS.includes(section));
 
+  type NavTarget = { id: string; label: string };
+  let activeSubId = $state('');
+  let lastNavSection: SectionKey | null = null;
+  let navScrollRaf = 0;
+
+  const subnav = $derived.by<NavTarget[]>(() => {
+    const field = (key: string): NavTarget => ({ id: `setting-${key}`, label: settingLabel(key) });
+    const item = (id: string, label: string): NavTarget => ({ id, label });
+    switch (section) {
+      case 'interface':
+        return [
+          field('appearance.theme'), field('appearance.language'), field('appearance.density'),
+          field('appearance.layout'), field('appearance.pageSize'), field('appearance.dateFormat'),
+          field('appearance.relativeDates'), field('appearance.timeZone')
+        ];
+      case 'reading':
+        return [
+          field('reading.mode'), field('reading.markReadPolicy'), field('reading.markReadDelaySeconds'),
+          field('reader.showSummaryAction'), field('reader.showSenderActions'), field('reader.showUnsubscribe'),
+          field('reader.showCodeCopy'), field('reader.codeDetection'), field('reader.oneClickUnsubscribe'),
+          item('privacy-remote', t('settings.privacy.remoteCardTitle')),
+          field('privacy.remoteDefault'), field('privacy.warnSuspiciousLinks'),
+          field('privacy.askBeforeExternalLinks'), field('privacy.receiptPolicy'),
+          item('privacy-exceptions', t('settings.privacy.exceptionsManagerTitle'))
+        ];
+      case 'compose':
+        return [
+          field('compose.mode'), field('compose.defaultMailboxId'), field('compose.quoteReplies'),
+          field('compose.autosaveDelaySeconds'),
+          item('compose-signature', t('settings.composition.signatureTitle')),
+          item('compose-identity', t('settings.compose.senderTitle'))
+        ];
+      case 'mailboxes':
+        return [
+          item('mailboxes-connected', t('settings.connections.mailboxesTitle')),
+          item('identity-profile', t('settings.identity.title')),
+          item('identity-folders', t('settings.identity.folderMapping')),
+          ...(selectedMailbox?.provider === 'imap' ? [item('identity-sent', t('settings.identity.sentTitle'))] : []),
+          item('mailboxes-oauth', t('settings.connections.oauthTitle'))
+        ];
+      case 'notifications':
+        return [
+          field('notifications.enabled'), field('notifications.unreadOnly'), field('notifications.catchUpHours'),
+          item('notifications-destinations', t('settings.notifications.destinationsTitle')),
+          item('notifications-fallback', t('settings.notifications.fallbackTitle')),
+          item('notifications-browser', t('settings.notifications.browserTitle')),
+          item('notifications-routing', t('settings.routing.title'))
+        ];
+      case 'ai':
+        return [
+          item('field-baseUrl', t('settings.ai.baseUrl.label')),
+          item('field-model', t('settings.ai.model.label')),
+          item('field-apiKey', t('settings.ai.apiKey.label')),
+          item('field-systemPrompt', t('settings.ai.systemPrompt.label')),
+          item('mcp-endpoint', t('settings.mcp.endpointTitle')),
+          item('mcp-tokens', t('settings.mcp.tokensTitle'))
+        ];
+      case 'runtime':
+        return [
+          item('maintenance-status', t('settings.maintenance.statusTitle')),
+          item('maintenance-sync', t('settings.maintenance.syncTitle')),
+          item('maintenance-jobs', t('settings.maintenance.failedJobsTitle')),
+          item('background-settings', t('settings.background.title')),
+          item('background-affected', t('settings.affectedMailboxes')),
+          item('cache-stats', t('settings.cache.statsTitle')),
+          item('header-index', t('settings.headerIndex.title')),
+          item('archive-history', t('settings.archive.title')),
+          item('runtime-limits', t('settings.runtime.limitsTitle'))
+        ];
+      case 'system':
+        return [
+          item('system-public-url', t('settings.server.publicUrlTitle')),
+          item('system-listener', t('settings.server.listenerTitle')),
+          item('system-allowlist', t('settings.server.allowlistTitle')),
+          item('system-data-dir', t('settings.server.dataDirTitle')),
+          item('system-database', t('settings.database.title')),
+          item('system-about', t('common.appName'))
+        ];
+      case 'security':
+        return [
+          item('security-auth-methods', t('settings.security.authMethodsTitle')),
+          item('security-password', t('settings.security.passwordTitle')),
+          item('security-sessions', t('settings.security.sessionsTitle')),
+          item('security-session-policy', t('settings.security.sessionLifetimeTitle')),
+          item('security-master-key', t('settings.security.masterKeyTitle')),
+          item('security-recovery', t('settings.security.recoveryTitle')),
+          item('security-export-import', t('settings.exportImport')),
+          item('security-setup-disabled', t('settings.security.setupDisabled'))
+        ];
+    }
+    return [];
+  });
+
   $effect(() => {
     const path = router.route.path;
     if (path === '/settings') return;
@@ -162,13 +255,21 @@
     void current;
   });
 
+  function resolveFocusTarget(focus: string): string {
+    if (!focus) return '';
+    const legacy = FOCUS_TARGETS[focus];
+    if (legacy) return legacy;
+    return subnav.some((item) => item.id === focus) ? focus : '';
+  }
+
   $effect(() => {
     const focus = router.route.query.get('focus') || '';
-    const targetId = FOCUS_TARGETS[focus];
+    const targetId = resolveFocusTarget(focus);
     if (!targetId) {
       focusedKey = '';
       return;
     }
+    if (subnav.some((item) => item.id === targetId)) activeSubId = targetId;
     const current = section;
     const ready = !needsSettings || (!loading && Boolean(response));
     const key = `${current}:${selectedMailboxId}:${focus}`;
@@ -177,10 +278,26 @@
     untrack(() => scrollToFocus(targetId));
   });
 
+  $effect(() => {
+    const current = section;
+    untrack(() => {
+      if (lastNavSection === current) return;
+      const changed = lastNavSection !== null;
+      lastNavSection = current;
+      activeSubId = '';
+      void tick().then(() => {
+        if (!activeSubId) activeSubId = subnav[0]?.id || '';
+        if (changed && !router.route.query.get('focus')) {
+          document.querySelector<HTMLElement>('.settings-main')?.scrollTo({ top: 0 });
+        }
+      });
+    });
+  });
+
   // Merged pages mount several sections whose content loads asynchronously and
   // changes height. Wait until the target's offset stabilizes, then scroll the
   // settings pane so deep links land on the requested card.
-  function scrollToFocus(id: string) {
+  function scrollToFocus(id: string, behavior: ScrollBehavior = 'auto') {
     const started = performance.now();
     let lastTop = Number.NaN;
     let lastChange = started;
@@ -198,12 +315,49 @@
         lastChange = now;
       }
       if (now - lastChange >= 180 || now - started > 3000) {
-        container.scrollTo({ top: Math.max(0, top - 8) });
+        container.scrollTo({ top: Math.max(0, top - 8), behavior });
         return;
       }
       requestAnimationFrame(step);
     };
     requestAnimationFrame(step);
+  }
+
+  function jumpTo(id: string) {
+    activeSubId = id;
+    const focus = router.route.query.get('focus') || '';
+    if (focus !== id) {
+      const q = new URLSearchParams(router.route.query);
+      q.set('focus', id);
+      const qs = q.toString();
+      focusedKey = `${section}:${selectedMailboxId}:${id}`;
+      router.navigate(`/settings/${section}${qs ? `?${qs}` : ''}`, { replace: true });
+    }
+    scrollToFocus(id, 'smooth');
+  }
+
+  function onMainScroll() {
+    if (navScrollRaf) return;
+    navScrollRaf = requestAnimationFrame(() => {
+      navScrollRaf = 0;
+      const container = document.querySelector<HTMLElement>('.settings-main');
+      if (!container) return;
+      const items = subnav
+        .map((item) => ({ id: item.id, el: document.getElementById(item.id) }))
+        .filter((item): item is { id: string; el: HTMLElement } => Boolean(item.el));
+      if (!items.length) return;
+      if (container.scrollTop + container.clientHeight >= container.scrollHeight - 4) {
+        activeSubId = items[items.length - 1].id;
+        return;
+      }
+      const threshold = container.getBoundingClientRect().top + 96;
+      let current = items[0].id;
+      for (const item of items) {
+        if (item.el.getBoundingClientRect().top <= threshold) current = item.id;
+        else break;
+      }
+      activeSubId = current;
+    });
   }
 
   onMount(() => {
@@ -222,6 +376,7 @@
 
   onDestroy(() => {
     window.removeEventListener('beforeunload', onBeforeUnload);
+    if (navScrollRaf) cancelAnimationFrame(navScrollRaf);
     seq += 1;
   });
 
@@ -381,20 +536,42 @@
       <div class="settings-nav-inner">
         {#each SECTIONS as s (s.key)}
           {@const Icon = s.icon}
-          <button
-            type="button"
-            class={cn(section === s.key && 'active')}
-            aria-current={section === s.key ? 'page' : undefined}
-            onclick={() => navigateSection(s.key)}
-          >
-            <Icon class="size-4 shrink-0" aria-hidden="true" />
-            <span class="min-w-0 truncate">{t(`settings.section.${s.key}`)}</span>
-          </button>
+          <div class="settings-nav-group">
+            <button
+              type="button"
+              class={cn('settings-nav-top', section === s.key && 'active')}
+              aria-current={section === s.key ? 'page' : undefined}
+              aria-expanded={section === s.key}
+              onclick={() => navigateSection(s.key)}
+            >
+              <Icon class="size-4 shrink-0" aria-hidden="true" />
+              <span class="settings-nav-label">{t(`settings.section.${s.key}`)}</span>
+              {#if section === s.key}
+                <ChevronDown class="settings-nav-caret" aria-hidden="true" />
+              {:else}
+                <ChevronRight class="settings-nav-caret" aria-hidden="true" />
+              {/if}
+            </button>
+            {#if section === s.key}
+              <div class="settings-nav-sub" role="group" aria-label={t(`settings.section.${s.key}`)}>
+                {#each subnav as item (item.id)}
+                  <button
+                    type="button"
+                    class={cn(activeSubId === item.id && 'active')}
+                    aria-current={activeSubId === item.id ? 'location' : undefined}
+                    onclick={() => jumpTo(item.id)}
+                  >
+                    <span class="settings-nav-label">{item.label}</span>
+                  </button>
+                {/each}
+              </div>
+            {/if}
+          </div>
         {/each}
       </div>
     </aside>
 
-    <main class="settings-main scroll-area">
+    <main class="settings-main scroll-area" onscroll={onMainScroll}>
       <div class="settings-content">
         <header class="section-head">
           <h2 class="flex items-center gap-1.5">
@@ -422,7 +599,7 @@
             {:else if response}
               {#if section === 'interface'}
                 <RegistryFields
-                  keys={['appearance.language', 'appearance.theme', 'appearance.density', 'appearance.layout', 'appearance.pageSize', 'appearance.dateFormat', 'appearance.relativeDates', 'appearance.timeZone']}
+                  keys={['appearance.theme', 'appearance.language', 'appearance.density', 'appearance.layout', 'appearance.pageSize', 'appearance.dateFormat', 'appearance.relativeDates', 'appearance.timeZone']}
                   {response}
                   mailboxId={selectedMailboxId}
                   {mailboxes}
