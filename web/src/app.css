@@ -581,6 +581,11 @@
     line-height: 1.35;
     box-shadow: var(--shadow-pop);
   }
+  [data-tooltip-trigger] {
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
+  }
 
   /* ------------------------------------------------------------ mail shell */
   .mail-shell {
