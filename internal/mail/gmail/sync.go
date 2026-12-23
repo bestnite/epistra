@@ -655,6 +655,84 @@ func (p *Provider) fetchOneMeta(ctx context.Context, id string, cached bool) (*d
 	return meta, nil
 }
 
+func isDeadlineOrTimeout(err error) bool {
+	return errors.Is(err, context.DeadlineExceeded) || isTimeoutError(err)
+}
+
+// hasRequestBudget reports whether one Gmail request can start without the
+// quota wait or context deadline forcing it to time out.
+func (p *Provider) hasRequestBudget(ctx context.Context, path string, query url.Values) bool {
+	if ctx == nil {
+		return true
+	}
+	if ctx.Err() != nil {
+		return false
+	}
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		return true
+	}
+	remaining := time.Until(deadline)
+	if remaining <= 0 {
+		return false
+	}
+	if p.quota == nil {
+		return true
+	}
+	wait := p.quota.waitTime(gmailRequestCost(http.MethodGet, path, query))
+	return wait == 0 || wait < remaining
+}
+
+// fetchOlderMetadataBatch resolves at most one metadata batch for ListOlder.
+// Results are indexed in request order. A batch failure is returned separately
+// so completed metadata can still be delivered when only the context deadline
+// or quota budget ran out.
+func (p *Provider) fetchOlderMetadataBatch(ctx context.Context, ids []string) ([]metadataResult, error) {
+	results := make([]metadataResult, len(ids))
+	if len(ids) == 0 {
+		return results, nil
+	}
+	cctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var wg sync.WaitGroup
+	var failOnce sync.Once
+	var firstErr error
+	fail := func(err error) {
+		failOnce.Do(func() {
+			firstErr = err
+			cancel()
+		})
+	}
+	sem := make(chan struct{}, metadataFetchConcurrency)
+	for i, id := range ids {
+		wg.Add(1)
+		go func(i int, id string) {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+			case <-cctx.Done():
+				return
+			}
+			defer func() { <-sem }()
+			path := "/users/me/messages/" + url.PathEscape(id)
+			if !p.hasRequestBudget(ctx, path, metadataQuery()) {
+				results[i] = metadataResult{err: context.DeadlineExceeded}
+				return
+			}
+			meta, err := p.fetchOneMeta(cctx, id, false)
+			results[i] = metadataResult{meta: meta, err: err}
+			if err != nil && ctx.Err() == nil && !isDeadlineOrTimeout(err) {
+				fail(err)
+			}
+		}(i, id)
+	}
+	wg.Wait()
+	if err := ctx.Err(); err != nil {
+		return results, err
+	}
+	return results, firstErr
+}
+
 // ListOlder lists messages at or before q.Before newest-first. Gmail's
 // before: operator is exclusive and day-granular, so the query includes the
 // boundary day and exact timestamps and flags are filtered locally.
@@ -677,17 +755,35 @@ func (p *Provider) ListOlder(ctx context.Context, q domain.ListOlderQuery) (doma
 	if len(terms) > 0 {
 		query.Set("q", strings.Join(terms, " "))
 	}
-	query.Set("maxResults", strconv.Itoa(limit))
 	messages := make([]domain.MessageMeta, 0, limit)
 	seen := make(map[string]bool)
 	pageToken := ""
 	hasMore := false
-	for pages := 0; pages < 20 && !hasMore; pages++ {
+	stopPartial := false
+	for pages := 0; pages < 20 && !hasMore && !stopPartial; pages++ {
+		remaining := limit - len(messages)
+		if remaining <= 0 {
+			break
+		}
+		query.Set("maxResults", strconv.Itoa(remaining))
 		if pageToken != "" {
 			query.Set("pageToken", pageToken)
+		} else {
+			query.Del("pageToken")
+		}
+		if !p.hasRequestBudget(ctx, "/users/me/messages", query) {
+			hasMore = true
+			break
 		}
 		var list messagesListResponse
 		if err := p.doGETJSON(ctx, "/users/me/messages", query, &list); err != nil {
+			if isDeadlineOrTimeout(err) || (ctx.Err() != nil && errors.Is(ctx.Err(), context.DeadlineExceeded)) {
+				hasMore = true
+				break
+			}
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return domain.OlderPage{}, ctxErr
+			}
 			return domain.OlderPage{}, err
 		}
 		ids := make([]string, 0, len(list.Messages))
@@ -699,31 +795,81 @@ func (p *Provider) ListOlder(ctx context.Context, q domain.ListOlderQuery) (doma
 			seen[id] = true
 			ids = append(ids, id)
 		}
-		metas, err := p.fetchPageMetadata(ctx, ids, false)
-		if err != nil {
-			return domain.OlderPage{}, err
-		}
-		for i := range metas {
-			meta := metas[i]
-			if !q.Before.IsZero() && meta.ReceivedAt.After(q.Before) {
-				continue
+		nextToken := strings.TrimSpace(list.NextPageToken)
+		pos := 0
+		for pos < len(ids) && len(messages) < limit {
+			remaining = limit - len(messages)
+			n := len(ids) - pos
+			if n > remaining {
+				n = remaining
 			}
-			if q.UnreadOnly && !meta.Unread {
-				continue
+			if n > metadataFetchConcurrency {
+				n = metadataFetchConcurrency
 			}
-			if q.FlaggedOnly && !meta.Flagged {
-				continue
+			results, err := p.fetchOlderMetadataBatch(ctx, ids[pos:pos+n])
+			timedOut := isDeadlineOrTimeout(err) ||
+				(ctx.Err() != nil && errors.Is(ctx.Err(), context.DeadlineExceeded))
+			if err != nil && !timedOut && ctx.Err() == nil {
+				return domain.OlderPage{}, err
 			}
-			if len(messages) >= limit {
+			var hardErr error
+			for _, res := range results {
+				if res.err == nil {
+					continue
+				}
+				if isDeadlineOrTimeout(res.err) {
+					timedOut = true
+					continue
+				}
+				if hardErr == nil {
+					hardErr = res.err
+				}
+			}
+			if hardErr != nil && ctx.Err() == nil {
+				return domain.OlderPage{}, hardErr
+			}
+			if ctxErr := ctx.Err(); ctxErr != nil && !errors.Is(ctxErr, context.DeadlineExceeded) {
+				return domain.OlderPage{}, ctxErr
+			}
+			for i := range results {
+				res := results[i]
+				if res.err != nil || res.meta == nil {
+					continue
+				}
+				meta := *res.meta
+				if !q.Before.IsZero() && meta.ReceivedAt.After(q.Before) {
+					continue
+				}
+				if q.UnreadOnly && !meta.Unread {
+					continue
+				}
+				if q.FlaggedOnly && !meta.Flagged {
+					continue
+				}
+				if len(messages) >= limit {
+					break
+				}
+				messages = append(messages, meta)
+			}
+			pos += n
+			if timedOut {
 				hasMore = true
+				stopPartial = true
 				break
 			}
-			messages = append(messages, meta)
 		}
-		if hasMore {
+		if hasMore || stopPartial {
+			pageToken = ""
 			break
 		}
-		pageToken = strings.TrimSpace(list.NextPageToken)
+		if len(messages) >= limit {
+			if pos < len(ids) || nextToken != "" {
+				hasMore = true
+			}
+			pageToken = ""
+			break
+		}
+		pageToken = nextToken
 		if pageToken == "" {
 			break
 		}

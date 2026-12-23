@@ -247,11 +247,14 @@ func (p *Provider) Search(ctx context.Context, q domain.SearchQuery) (domain.Sea
 		return domain.SearchPage{}, err
 	}
 	ids := make([]string, 0, len(list.Messages))
+	seen := make(map[string]bool, len(list.Messages))
 	for _, ref := range list.Messages {
-		if strings.TrimSpace(ref.ID) == "" {
+		id := strings.TrimSpace(ref.ID)
+		if id == "" || seen[id] {
 			continue
 		}
-		ids = append(ids, ref.ID)
+		seen[id] = true
+		ids = append(ids, id)
 	}
 	messages, err := p.fetchPageMetadata(ctx, ids, false)
 	if err != nil {

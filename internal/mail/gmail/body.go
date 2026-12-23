@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"sync"
 
 	"mail/internal/domain"
 	"mail/internal/mail/bodyfmt"
@@ -15,6 +16,8 @@ import (
 )
 
 var cidPattern = regexp.MustCompile(`(?i)cid:([^"'\s>)<>]+)`)
+
+const attachmentFetchConcurrency = 4
 
 func decodeBase64URL(raw string) ([]byte, error) {
 	raw = strings.TrimSpace(raw)
@@ -130,6 +133,42 @@ func (p *Provider) fetchAttachmentBytes(ctx context.Context, messageID, attachme
 	return data, nil
 }
 
+type inlineFetchResult struct {
+	data []byte
+	ok   bool
+}
+
+func (p *Provider) fetchInlineAttachments(ctx context.Context, messageID string, parts []*gmailPart) []inlineFetchResult {
+	results := make([]inlineFetchResult, len(parts))
+	if len(parts) == 0 {
+		return results
+	}
+	sem := make(chan struct{}, attachmentFetchConcurrency)
+	var wg sync.WaitGroup
+	for i, part := range parts {
+		wg.Add(1)
+		go func(i int, part *gmailPart) {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+			case <-ctx.Done():
+				return
+			}
+			defer func() { <-sem }()
+			if ctx.Err() != nil {
+				return
+			}
+			data, err := p.fetchAttachmentBytes(ctx, messageID, part.Body.AttachmentID)
+			if err != nil {
+				return
+			}
+			results[i] = inlineFetchResult{data: data, ok: true}
+		}(i, part)
+	}
+	wg.Wait()
+	return results
+}
+
 // FetchBody returns a body-only MIME message built from the full payload when
 // there are no attachments or inline images, the original raw message when
 // only inline images exist, and otherwise a reduced MIME message containing
@@ -187,7 +226,7 @@ func (p *Provider) FetchBody(ctx context.Context, providerID string) (domain.Bod
 	}
 	cids := referencedCIDs(string(htmlData))
 
-	inlineParts := map[*gmailPart]bool{}
+	inlineParts := make([]*gmailPart, 0, 4)
 	var downloadable []domain.AttachmentInfo
 	for _, part := range parts {
 		if bodyParts[part] {
@@ -198,7 +237,7 @@ func (p *Provider) FetchBody(ctx context.Context, providerID string) (domain.Bod
 			strings.HasPrefix(strings.ToLower(part.MimeType), "image/") &&
 			part.Body.AttachmentID != ""
 		if inline {
-			inlineParts[part] = true
+			inlineParts = append(inlineParts, part)
 			continue
 		}
 		if part.Filename != "" || gmailDisposition(part) == "attachment" || part.Body.AttachmentID != "" {
@@ -246,17 +285,22 @@ func (p *Provider) FetchBody(ctx context.Context, providerID string) (domain.Bod
 		bodyEntity = bodyfmt.Entity("alternative", altParts...)
 	}
 	if len(inlineParts) > 0 {
+		fetched := p.fetchInlineAttachments(ctx, id, inlineParts)
 		entities := [][]byte{bodyEntity}
-		for part := range inlineParts {
-			data, err := p.fetchAttachmentBytes(ctx, id, part.Body.AttachmentID)
-			if err != nil {
+		var totalBytes int64
+		for i, part := range inlineParts {
+			if !fetched[i].ok {
 				continue
 			}
+			if totalBytes+int64(len(fetched[i].data)) > maxDecodedRaw {
+				continue
+			}
+			totalBytes += int64(len(fetched[i].data))
 			cid := strings.Trim(strings.TrimSpace(gmailHeaderValue(part.Headers, "Content-ID")), "<>")
 			entities = append(entities, bodyfmt.SinglePart(bodyfmt.Part{
 				ContentType: gmailContentType(part), ContentID: cid,
 				Disposition: "inline", Filename: part.Filename,
-				Data: data, EncodeBase64: true,
+				Data: fetched[i].data, EncodeBase64: true,
 			}))
 		}
 		if len(entities) > 1 {

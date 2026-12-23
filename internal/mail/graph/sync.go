@@ -64,13 +64,21 @@ func (p *Provider) CaptureBoundary(ctx context.Context, folderID string) (json.R
 // scan with overlap. Graph has no delivery events, so every message in the
 // window is emitted as an arrival candidate for the engine's ledger heuristic.
 func (p *Provider) SyncPage(ctx context.Context, req domain.SyncPageRequest) (domain.SyncPageResult, error) {
+	var (
+		res domain.SyncPageResult
+		err error
+	)
 	if req.Scope == domain.SyncScopeHeaders {
-		return p.syncHeaderDelta(ctx, req)
+		res, err = p.syncHeaderDelta(ctx, req)
+	} else if req.Baseline {
+		res, err = p.syncBaseline(ctx, req)
+	} else {
+		res, err = p.syncIncremental(ctx, req)
 	}
-	if req.Baseline {
-		return p.syncBaseline(ctx, req)
+	if err == nil && len(res.Events) > 0 {
+		p.invalidateFolderCache()
 	}
-	return p.syncIncremental(ctx, req)
+	return res, err
 }
 
 func (p *Provider) targetFolderForSync(ctx context.Context, folderID string) (string, error) {
