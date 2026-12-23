@@ -121,6 +121,22 @@ func TestMessagesMutateJunkAPI(t *testing.T) {
 			record(r, string(body))
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte(`{"id":"ok"}`))
+		case r.URL.Path == "/gmail/v1/users/me/messages/batchModify" && r.Method == http.MethodPost:
+			record(r, string(body))
+			var batch struct {
+				IDs []string `json:"ids"`
+			}
+			if err := json.Unmarshal(body, &batch); err != nil {
+				t.Errorf("batchModify body: %v", err)
+			}
+			for _, id := range batch.IDs {
+				if id == "fail" {
+					w.WriteHeader(http.StatusBadRequest)
+					_, _ = w.Write([]byte(`{"error":{"code":400,"message":"invalid message","status":"INVALID_ARGUMENT"}}`))
+					return
+				}
+			}
+			w.WriteHeader(http.StatusNoContent)
 		case strings.HasPrefix(r.URL.Path, "/graph/v1.0/me/messages/") &&
 			strings.HasSuffix(r.URL.Path, "/move") && r.Method == http.MethodPost:
 			record(r, string(body))
@@ -199,6 +215,26 @@ func TestMessagesMutateJunkAPI(t *testing.T) {
 	}
 	if strings.Join(gmailBody.Add, ",") != "SPAM" || strings.Join(gmailBody.Remove, ",") != "INBOX" {
 		t.Fatalf("gmail junk body = %s, want add SPAM remove INBOX", g1Reqs[0].Body)
+	}
+	mu.Lock()
+	batchReqs := append([]recordedJunkRequest(nil), requests["/gmail/v1/users/me/messages/batchModify"]...)
+	mu.Unlock()
+	if len(batchReqs) != 1 {
+		t.Fatalf("gmail batchModify requests = %#v, want 1", batchReqs)
+	}
+	var gmailBatch struct {
+		IDs    []string `json:"ids"`
+		Add    []string `json:"addLabelIds"`
+		Remove []string `json:"removeLabelIds"`
+	}
+	if err := json.Unmarshal([]byte(batchReqs[0].Body), &gmailBatch); err != nil {
+		t.Fatalf("gmail batchModify body JSON: %v", err)
+	}
+	if strings.Join(gmailBatch.IDs, ",") != "g1,fail" {
+		t.Fatalf("gmail batchModify ids = %v, want g1,fail", gmailBatch.IDs)
+	}
+	if strings.Join(gmailBatch.Add, ",") != "SPAM" || strings.Join(gmailBatch.Remove, ",") != "INBOX" {
+		t.Fatalf("gmail batchModify body = %s, want add SPAM remove INBOX", batchReqs[0].Body)
 	}
 
 	status, _, body = e.do(http.MethodPost, "/api/messages/mutate",
