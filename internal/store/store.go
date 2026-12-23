@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -55,12 +54,16 @@ func (e *UniqueError) Unwrap() error { return domain.ErrConflict }
 
 // Store is a root or transaction-scoped domain.Store.
 type Store struct {
-	db                  *sql.DB
-	dialect             dialect
-	engine              string
-	tx                  *sql.Tx
-	searchIndexDisabled *atomic.Bool
-	pgSearchIndexReady  *atomic.Bool
+	db      *sql.DB
+	dialect dialect
+	engine  string
+	tx      *sql.Tx
+	search  *searchIndexState
+	// searchReadyLocal records that this transaction created or verified the
+	// optional search index. Readiness is published to the root store only
+	// after the transaction commits so a rollback cannot leave a false
+	// ready state behind.
+	searchReadyLocal bool
 }
 
 var _ domain.Store = (*Store)(nil)
@@ -105,10 +108,10 @@ func OpenSQLite(ctx context.Context, path string, maxConns int) (domain.Store, e
 		return nil, err
 	}
 	return &Store{
-		db:                  db,
-		dialect:             dialectSQLite,
-		engine:              EngineSQLite,
-		searchIndexDisabled: &atomic.Bool{},
+		db:      db,
+		dialect: dialectSQLite,
+		engine:  EngineSQLite,
+		search:  &searchIndexState{},
 	}, nil
 }
 
@@ -132,11 +135,10 @@ func OpenPostgres(ctx context.Context, dsn string, maxConns int) (domain.Store, 
 		return nil, err
 	}
 	return &Store{
-		db:                  db,
-		dialect:             dialectPostgres,
-		engine:              EnginePostgres,
-		searchIndexDisabled: &atomic.Bool{},
-		pgSearchIndexReady:  &atomic.Bool{},
+		db:      db,
+		dialect: dialectPostgres,
+		engine:  EnginePostgres,
+		search:  &searchIndexState{},
 	}, nil
 }
 
@@ -216,17 +218,16 @@ func (s *Store) InTx(ctx context.Context, fn func(domain.Store) error) error {
 			_ = tx.Rollback()
 		}
 	}()
-	disabled := s.searchIndexDisabled
-	if disabled == nil {
-		disabled = &atomic.Bool{}
+	state := s.search
+	if state == nil {
+		state = &searchIndexState{}
 	}
 	ts := &Store{
-		db:                  s.db,
-		dialect:             s.dialect,
-		engine:              s.engine,
-		tx:                  tx,
-		searchIndexDisabled: disabled,
-		pgSearchIndexReady:  s.pgSearchIndexReady,
+		db:      s.db,
+		dialect: s.dialect,
+		engine:  s.engine,
+		tx:      tx,
+		search:  state,
 	}
 	if err := fn(ts); err != nil {
 		return err
@@ -235,6 +236,13 @@ func (s *Store) InTx(ctx context.Context, fn func(domain.Store) error) error {
 		return err
 	}
 	done = true
+	if ts.searchReadyLocal {
+		if ts.dialect == dialectPostgres {
+			state.pgReady.Store(true)
+		} else {
+			state.sqliteReady.Store(true)
+		}
+	}
 	return nil
 }
 
@@ -249,98 +257,126 @@ func (s *Store) withTx(ctx context.Context, fn func(*Store) error) error {
 
 // Migrate ensures the schema is at the latest known version. It is idempotent.
 func (s *Store) Migrate(ctx context.Context) error {
+	if s.dialect == dialectPostgres && s.tx == nil {
+		// PostgreSQL can build the optional pg_trgm index with
+		// CREATE INDEX CONCURRENTLY, which must run outside a transaction
+		// block. The schema migration commits first, then the index build
+		// runs under its own cross-instance advisory lock without holding
+		// the schema migration transaction open.
+		if err := s.withTx(ctx, func(ts *Store) error { return ts.migrateSchema(ctx) }); err != nil {
+			return err
+		}
+		s.ensurePostgresSearchIndex(ctx)
+		return ctx.Err()
+	}
 	return s.withTx(ctx, func(ts *Store) error {
-		if _, err := ts.exec(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (
-			version BIGINT PRIMARY KEY,
-			applied_at BIGINT NOT NULL
-		)`); err != nil {
+		if err := ts.migrateSchema(ctx); err != nil {
 			return err
 		}
-		applied := make(map[int64]bool)
-		rows, err := ts.query(ctx, `SELECT version FROM schema_migrations`)
-		if err != nil {
+		if ts.dialect == dialectPostgres {
+			// A caller-provided transaction cannot run CREATE INDEX
+			// CONCURRENTLY; ensurePostgresSearchIndex falls back to the
+			// savepoint-guarded transactional form.
+			ts.ensurePostgresSearchIndex(ctx)
+		}
+		return nil
+	})
+}
+
+func (s *Store) migrateSchema(ctx context.Context) error {
+	if s.dialect == dialectPostgres {
+		// Serialize migrations across processes. The transaction-scoped
+		// advisory lock is released on commit or rollback, so concurrent
+		// instances re-read schema_migrations after the winner finishes.
+		if _, err := s.exec(ctx, `SELECT pg_advisory_xact_lock(?)`, pgMigrationAdvisoryLock); err != nil {
 			return err
 		}
-		for rows.Next() {
-			var v int64
-			if err := rows.Scan(&v); err != nil {
-				rows.Close()
-				return err
-			}
-			applied[v] = true
-		}
-		if err := rows.Err(); err != nil {
+	}
+	if _, err := s.exec(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (
+		version BIGINT PRIMARY KEY,
+		applied_at BIGINT NOT NULL
+	)`); err != nil {
+		return err
+	}
+	applied := make(map[int64]bool)
+	rows, err := s.query(ctx, `SELECT version FROM schema_migrations`)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var v int64
+		if err := rows.Scan(&v); err != nil {
 			rows.Close()
 			return err
 		}
-		_ = rows.Close()
-
-		var existingMax sql.NullInt64
-		if err := ts.queryRow(ctx, `SELECT MAX(version) FROM schema_migrations`).Scan(&existingMax); err != nil {
-			return err
-		}
-		if existingMax.Valid && existingMax.Int64 > SchemaVersion {
-			return fmt.Errorf("%w: database schema is newer than this binary", domain.ErrUnsupported)
-		}
-		var latest int64
-		for _, m := range migrations {
-			if m.Version > latest {
-				latest = m.Version
-			}
-			if m.Version > SchemaVersion {
-				return fmt.Errorf("%w: unknown migration version", domain.ErrUnsupported)
-			}
-			if applied[m.Version] {
-				continue
-			}
-			for _, stmt := range m.Statements {
-				if _, err := ts.exec(ctx, stmt); err != nil {
-					return fmt.Errorf("migration %d: %w", m.Version, err)
-				}
-			}
-			now := ms(time.Now())
-			if _, err := ts.exec(ctx, `INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`, m.Version, now); err != nil {
-				if unique, ok := uniqueViolation(err); ok {
-					return &UniqueError{Operation: "record migration", Constraint: unique}
-				}
-				return err
-			}
-			applied[m.Version] = true
-		}
-		if ts.dialect == dialectSQLite {
-			var messageCount int64
-			if err := ts.queryRow(ctx, `SELECT COUNT(*) FROM messages`).Scan(&messageCount); err != nil {
-				return err
-			}
-			if messageCount > 0 {
-				// Search is an optional acceleration path: never fail a
-				// migration when FTS5/trigram is unavailable.
-				ts.ensureMessageSearchIndex(ctx)
-			}
-		}
-		if ts.dialect == dialectPostgres {
-			// The pg_trgm index is optional; absence of the extension or
-			// install privilege keeps the exact LIKE path.
-			ts.ensurePostgresSearchIndex(ctx)
-		}
-		var maxApplied sql.NullInt64
-		if err := ts.queryRow(ctx, `SELECT MAX(version) FROM schema_migrations`).Scan(&maxApplied); err != nil {
-			return err
-		}
-		if maxApplied.Valid && maxApplied.Int64 > SchemaVersion {
-			return fmt.Errorf("%w: database schema is newer than this binary", domain.ErrUnsupported)
-		}
-		version := latest
-		if maxApplied.Valid {
-			version = maxApplied.Int64
-		}
-		if version < SchemaVersion {
-			version = SchemaVersion
-		}
-		_, err = ts.exec(ctx, `INSERT INTO meta ("key", value) VALUES ('schema_version', ?)
-			ON CONFLICT("key") DO UPDATE SET value = excluded.value`, strconv.FormatInt(version, 10))
+		applied[v] = true
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
 		return err
-	})
+	}
+	_ = rows.Close()
+
+	var existingMax sql.NullInt64
+	if err := s.queryRow(ctx, `SELECT MAX(version) FROM schema_migrations`).Scan(&existingMax); err != nil {
+		return err
+	}
+	if existingMax.Valid && existingMax.Int64 > SchemaVersion {
+		return fmt.Errorf("%w: database schema is newer than this binary", domain.ErrUnsupported)
+	}
+	var latest int64
+	for _, m := range migrations {
+		if m.Version > latest {
+			latest = m.Version
+		}
+		if m.Version > SchemaVersion {
+			return fmt.Errorf("%w: unknown migration version", domain.ErrUnsupported)
+		}
+		if applied[m.Version] {
+			continue
+		}
+		for _, stmt := range m.Statements {
+			if _, err := s.exec(ctx, stmt); err != nil {
+				return fmt.Errorf("migration %d: %w", m.Version, err)
+			}
+		}
+		now := ms(time.Now())
+		if _, err := s.exec(ctx, `INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`, m.Version, now); err != nil {
+			if unique, ok := uniqueViolation(err); ok {
+				return &UniqueError{Operation: "record migration", Constraint: unique}
+			}
+			return err
+		}
+		applied[m.Version] = true
+	}
+	if s.dialect == dialectSQLite {
+		var messageCount int64
+		if err := s.queryRow(ctx, `SELECT COUNT(*) FROM messages`).Scan(&messageCount); err != nil {
+			return err
+		}
+		if messageCount > 0 {
+			// Search is an optional acceleration path: never fail a
+			// migration when FTS5/trigram is unavailable.
+			s.ensureMessageSearchIndex(ctx)
+		}
+	}
+	var maxApplied sql.NullInt64
+	if err := s.queryRow(ctx, `SELECT MAX(version) FROM schema_migrations`).Scan(&maxApplied); err != nil {
+		return err
+	}
+	if maxApplied.Valid && maxApplied.Int64 > SchemaVersion {
+		return fmt.Errorf("%w: database schema is newer than this binary", domain.ErrUnsupported)
+	}
+	version := latest
+	if maxApplied.Valid {
+		version = maxApplied.Int64
+	}
+	if version < SchemaVersion {
+		version = SchemaVersion
+	}
+	_, err = s.exec(ctx, `INSERT INTO meta ("key", value) VALUES ('schema_version', ?)
+		ON CONFLICT("key") DO UPDATE SET value = excluded.value`, strconv.FormatInt(version, 10))
+	return err
 }
 
 // Migrate runs migrations for any store implementation.
