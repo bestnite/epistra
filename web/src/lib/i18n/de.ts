@@ -1403,6 +1403,8 @@ export const de: Record<MessageKey, string> = {
   'settings.composition.defaultMailboxHint': 'Standardabsender für neue E-Mails.',
   'settings.composition.signatureHtmlLabel': 'Signatur-HTML',
   'settings.identity.title': 'Postfach',
+  'settings.identity.profileTitle': 'Postfachinfo & Ordnerzuordnung',
+  'settings.identity.profileSelectHint': 'Wählen Sie oben ein bestimmtes Postfach aus, um Namen, Sortierung, Gesendet-Kopien und Ordnerzuordnung zu bearbeiten.',
   'settings.identity.selectMailbox': 'Postfach auswählen',
   'settings.identity.name': 'Postfachname',
   'settings.identity.displayName': 'Absendername',

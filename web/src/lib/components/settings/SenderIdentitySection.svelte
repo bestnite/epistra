@@ -100,14 +100,25 @@
 
 <div id="identity">
   {#if !mailboxId}
-    <div class="panel flex flex-col items-center gap-2 py-8 text-center">
-      <AtSign class="size-6 text-muted-foreground" aria-hidden="true" />
-      <p class="text-sm font-medium">{t('settings.compose.senderSelect')}</p>
-    </div>
+    <section class="panel">
+      <h2 class="flex items-center gap-1.5 text-sm font-semibold">
+        <AtSign class="size-4" aria-hidden="true" /> {t('settings.compose.senderTitle')}
+        <HintTip text={t('settings.identity.displayNameHint')} ariaLabel={t('common.helpLabel', { label: t('settings.compose.senderTitle') })} />
+      </h2>
+      <p class="mt-2 text-xs text-muted-foreground">
+        {mailboxes.length ? t('settings.compose.senderSelect') : t('settings.identity.noMailboxes')}
+      </p>
+    </section>
   {:else if !mailbox}
-    <Banner variant="warning">
-      {t('settings.identity.noMailboxes')}
-    </Banner>
+    <section class="panel">
+      <h2 class="flex items-center gap-1.5 text-sm font-semibold">
+        <AtSign class="size-4" aria-hidden="true" /> {t('settings.compose.senderTitle')}
+        <HintTip text={t('settings.identity.displayNameHint')} ariaLabel={t('common.helpLabel', { label: t('settings.compose.senderTitle') })} />
+      </h2>
+      <Banner variant="warning" className="mt-3">
+        {t('settings.identity.noMailboxes')}
+      </Banner>
+    </section>
   {:else}
     <section class="panel">
       <div class="flex flex-wrap items-start justify-between gap-2">

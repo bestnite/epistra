@@ -1403,6 +1403,8 @@ export const ru: Record<MessageKey, string> = {
   'settings.composition.defaultMailboxHint': 'Отправитель по умолчанию для новых писем.',
   'settings.composition.signatureHtmlLabel': 'HTML подписи',
   'settings.identity.title': 'Ящик',
+  'settings.identity.profileTitle': 'Сведения о ящике и сопоставление папок',
+  'settings.identity.profileSelectHint': 'Выберите конкретный ящик вверху, чтобы изменить название, порядок, сохранение отправленных копий и сопоставление папок.',
   'settings.identity.selectMailbox': 'Выберите ящик',
   'settings.identity.name': 'Название ящика',
   'settings.identity.displayName': 'Имя отправителя',

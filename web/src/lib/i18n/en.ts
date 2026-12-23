@@ -1460,6 +1460,8 @@ export const en: Record<MessageKey, string> = {
 
   // Identity & folders
   'settings.identity.title': 'Mailbox',
+  'settings.identity.profileTitle': 'Mailbox info & folder mapping',
+  'settings.identity.profileSelectHint': 'Select a specific mailbox at the top to edit its name, sort order, sent-copy policy and folder mapping.',
   'settings.identity.selectMailbox': 'Select mailbox',
   'settings.identity.name': 'Mailbox name',
   'settings.identity.displayName': 'Sender name',

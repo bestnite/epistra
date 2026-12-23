@@ -1403,6 +1403,8 @@ export const ko: Record<MessageKey, string> = {
   'settings.composition.defaultMailboxHint': '새 메일의 기본 보낸 사람입니다.',
   'settings.composition.signatureHtmlLabel': '서명 HTML',
   'settings.identity.title': '메일함',
+  'settings.identity.profileTitle': '메일함 정보 및 폴더 매핑',
+  'settings.identity.profileSelectHint': '상단에서 특정 메일함을 선택하면 이름, 정렬 순서, 보낸 편지함 사본 정책 및 폴더 매핑을 편집할 수 있습니다.',
   'settings.identity.selectMailbox': '메일함 선택',
   'settings.identity.name': '메일함 이름',
   'settings.identity.displayName': '보낸 사람 이름',

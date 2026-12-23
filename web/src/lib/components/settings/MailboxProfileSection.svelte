@@ -236,18 +236,24 @@
 </script>
 
 {#if !mailboxId}
-  <div class="panel flex flex-col items-center gap-2 py-10 text-center">
-    <FolderTree class="size-6 text-muted-foreground" aria-hidden="true" />
-    <div class="flex items-center gap-1.5">
-      <p class="text-sm font-medium">{t('settings.identity.selectMailbox')}</p>
-      <HintTip text={`${t('settings.identity.folderMapping')} · ${t('settings.mailboxOverridesHint')}`} ariaLabel={t('common.helpLabel', { label: t('settings.identity.selectMailbox') })} />
-    </div>
-  </div>
+  <section class="panel">
+    <h2 class="flex items-center gap-1.5 text-sm font-semibold">
+      <FolderTree class="size-4" aria-hidden="true" /> {t('settings.identity.profileTitle')}
+    </h2>
+    <p class="mt-2 text-xs text-muted-foreground">
+      {mailboxes.length ? t('settings.identity.profileSelectHint') : t('settings.identity.noMailboxes')}
+    </p>
+  </section>
 {:else if !mailbox}
-  <Banner variant="warning">
-    {#snippet icon()}<CircleAlert class="size-4" aria-hidden="true" />{/snippet}
-    <span>{t('settings.identity.noMailboxes')}</span>
-  </Banner>
+  <section class="panel">
+    <h2 class="flex items-center gap-1.5 text-sm font-semibold">
+      <FolderTree class="size-4" aria-hidden="true" /> {t('settings.identity.profileTitle')}
+    </h2>
+    <Banner variant="warning" className="mt-3">
+      {#snippet icon()}<CircleAlert class="size-4" aria-hidden="true" />{/snippet}
+      <span>{t('settings.identity.noMailboxes')}</span>
+    </Banner>
+  </section>
 {:else}
   <div class="flex flex-col gap-4">
     <section class="panel" id="identity-profile">

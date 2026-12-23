@@ -1403,6 +1403,8 @@ export const ptBR: Record<MessageKey, string> = {
   'settings.composition.defaultMailboxHint': 'Remetente padrão para novos e-mails.',
   'settings.composition.signatureHtmlLabel': 'HTML da assinatura',
   'settings.identity.title': 'Caixa de correio',
+  'settings.identity.profileTitle': 'Informações da caixa e mapeamento de pastas',
+  'settings.identity.profileSelectHint': 'Selecione uma caixa de correio específica no topo para editar nome, ordenação, cópia de enviadas e mapeamento de pastas.',
   'settings.identity.selectMailbox': 'Selecionar caixa de correio',
   'settings.identity.name': 'Nome da caixa de correio',
   'settings.identity.displayName': 'Nome do remetente',
