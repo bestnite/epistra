@@ -733,6 +733,123 @@ func (p *Provider) fetchOlderMetadataBatch(ctx context.Context, ids []string) ([
 	return results, firstErr
 }
 
+func gmailOlderNeedsMetadata(q domain.ListOlderQuery) bool {
+	return !q.Before.IsZero() || q.UnreadOnly || q.FlaggedOnly
+}
+
+func gmailOlderMetaMatches(q domain.ListOlderQuery, meta domain.MessageMeta) bool {
+	if !q.Before.IsZero() && meta.ReceivedAt.After(q.Before) {
+		return false
+	}
+	if q.UnreadOnly && !meta.Unread {
+		return false
+	}
+	if q.FlaggedOnly && !meta.Flagged {
+		return false
+	}
+	return true
+}
+
+// probeOlderCandidate checks one extra candidate without appending it to the
+// page. inconclusive reports deadline or quota pressure that prevented a
+// definitive answer.
+func (p *Provider) probeOlderCandidate(ctx context.Context, q domain.ListOlderQuery, id string) (valid, inconclusive bool, err error) {
+	if !gmailOlderNeedsMetadata(q) {
+		return true, false, nil
+	}
+	results, batchErr := p.fetchOlderMetadataBatch(ctx, []string{id})
+	classify := func(e error) (bool, bool, error) {
+		if isDeadlineOrTimeout(e) {
+			return false, true, nil
+		}
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			if errors.Is(ctxErr, context.DeadlineExceeded) {
+				return false, true, nil
+			}
+			return false, false, ctxErr
+		}
+		return false, false, e
+	}
+	if batchErr != nil {
+		return classify(batchErr)
+	}
+	if len(results) == 0 {
+		return false, true, nil
+	}
+	res := results[0]
+	if res.err != nil {
+		return classify(res.err)
+	}
+	if res.meta == nil {
+		return false, true, nil
+	}
+	return gmailOlderMetaMatches(q, *res.meta), false, nil
+}
+
+// probeOlderHasMore looks for one valid candidate beyond a full page. It
+// stops as soon as one is found, fetches metadata for only the candidates it
+// must inspect under local filters, and requests later pages with
+// maxResults=1. It returns true when an extra candidate exists or when
+// deadline/quota safety limits prevent an exact answer.
+func (p *Provider) probeOlderHasMore(ctx context.Context, q domain.ListOlderQuery, baseQuery url.Values, remainingIDs []string, nextToken string, seen map[string]bool) (bool, error) {
+	for _, raw := range remainingIDs {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			continue
+		}
+		valid, inconclusive, err := p.probeOlderCandidate(ctx, q, id)
+		if err != nil {
+			return false, err
+		}
+		if inconclusive || valid {
+			return true, nil
+		}
+	}
+	token := nextToken
+	for probePages := 0; token != ""; probePages++ {
+		if probePages >= 20 {
+			// The probe bound was reached with a live page token, so the
+			// listing is not proven exhausted.
+			return true, nil
+		}
+		probeQuery := url.Values{}
+		for k, vals := range baseQuery {
+			probeQuery[k] = append([]string(nil), vals...)
+		}
+		probeQuery.Set("maxResults", "1")
+		probeQuery.Set("pageToken", token)
+		if !p.hasRequestBudget(ctx, "/users/me/messages", probeQuery) {
+			return true, nil
+		}
+		var list messagesListResponse
+		if err := p.doGETJSON(ctx, "/users/me/messages", probeQuery, &list); err != nil {
+			if isDeadlineOrTimeout(err) || (ctx.Err() != nil && errors.Is(ctx.Err(), context.DeadlineExceeded)) {
+				return true, nil
+			}
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return false, ctxErr
+			}
+			return false, err
+		}
+		token = strings.TrimSpace(list.NextPageToken)
+		for _, ref := range list.Messages {
+			id := strings.TrimSpace(ref.ID)
+			if id == "" || seen[id] {
+				continue
+			}
+			seen[id] = true
+			valid, inconclusive, err := p.probeOlderCandidate(ctx, q, id)
+			if err != nil {
+				return false, err
+			}
+			if inconclusive || valid {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
 // ListOlder lists messages at or before q.Before newest-first. Gmail's
 // before: operator is exclusive and day-granular, so the query includes the
 // boundary day and exact timestamps and flags are filtered locally.
@@ -837,13 +954,7 @@ func (p *Provider) ListOlder(ctx context.Context, q domain.ListOlderQuery) (doma
 					continue
 				}
 				meta := *res.meta
-				if !q.Before.IsZero() && meta.ReceivedAt.After(q.Before) {
-					continue
-				}
-				if q.UnreadOnly && !meta.Unread {
-					continue
-				}
-				if q.FlaggedOnly && !meta.Flagged {
+				if !gmailOlderMetaMatches(q, meta) {
 					continue
 				}
 				if len(messages) >= limit {
@@ -864,7 +975,11 @@ func (p *Provider) ListOlder(ctx context.Context, q domain.ListOlderQuery) (doma
 		}
 		if len(messages) >= limit {
 			if pos < len(ids) || nextToken != "" {
-				hasMore = true
+				more, err := p.probeOlderHasMore(ctx, q, query, ids[pos:], nextToken, seen)
+				if err != nil {
+					return domain.OlderPage{}, err
+				}
+				hasMore = more
 			}
 			pageToken = ""
 			break
