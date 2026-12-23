@@ -1965,6 +1965,7 @@ hr{border:0;border-top:1px solid ${border};margin:1em 0;}
   }
 
   async function fetchRemoteImage(
+    messageId: string,
     rawUrl: string,
     imageId: string | number | undefined,
     cached: boolean | undefined,
@@ -1972,17 +1973,8 @@ hr{border:0;border-top:1px solid ${border};margin:1em 0;}
   ): Promise<string> {
     if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
     let blob: Blob;
-    if (cached && imageId !== undefined && detail) {
-      const request = api.messages.remoteImage(detail.message.id, imageId);
-      const aborted = new Promise<never>((_, reject) => {
-        const onAbort = () => reject(new DOMException('Aborted', 'AbortError'));
-        if (signal.aborted) onAbort();
-        else signal.addEventListener('abort', onAbort, { once: true });
-      });
-      // apiFetchBlob has no signal option; stop waiting on abort and discard
-      // the late response so the slot is released for a newer frame.
-      void request.catch(() => {});
-      blob = await Promise.race([request, aborted]);
+    if (cached && imageId !== undefined) {
+      blob = await api.messages.remoteImage(messageId, imageId, signal);
     } else {
       if (!/^https:\/\//i.test(rawUrl)) throw new Error('https_required');
       const res = await fetch(rawUrl, {
@@ -2085,16 +2077,25 @@ hr{border:0;border-top:1px solid ${border};margin:1em 0;}
       }
       const list = Array.from(jobs.values());
       const gen = frameImageGen;
-      const controller = new AbortController();
-      frameImageAbort = controller;
+      const frameController = new AbortController();
+      frameImageAbort = frameController;
       let next = 0;
       const worker = async () => {
-        while (!controller.signal.aborted && gen === frameImageGen && !destroyed &&
+        while (!frameController.signal.aborted && gen === frameImageGen && !destroyed &&
           frame === iframe && iframe.isConnected) {
           const job = list[next++];
           if (!job) return;
+          // Each deduplicated job owns its controller. Aborting the frame
+          // cancels every active job; one job's failure or cancellation never
+          // aborts the other jobs in the same frame.
+          const controller = new AbortController();
+          const abortJob = () => controller.abort();
+          if (frameController.signal.aborted) controller.abort();
+          else frameController.signal.addEventListener('abort', abortJob, { once: true });
           try {
-            const blobUrl = await fetchRemoteImage(job.remote.url!, job.remote.id, job.remote.cached, controller.signal);
+            const blobUrl = await fetchRemoteImage(
+              messageId, job.remote.url!, job.remote.id, job.remote.cached, controller.signal
+            );
             if (gen !== frameImageGen || controller.signal.aborted || destroyed ||
               frame !== iframe || !iframe.isConnected || !iframe.contentDocument) {
               try { URL.revokeObjectURL(blobUrl); } catch { /* ignore */ }
@@ -2109,7 +2110,8 @@ hr{border:0;border-top:1px solid ${border};margin:1em 0;}
             }
             scheduleResizeFrame();
           } catch {
-            if (gen !== frameImageGen || controller.signal.aborted || destroyed || frame !== iframe) return;
+            if (gen !== frameImageGen || frameController.signal.aborted || controller.signal.aborted ||
+              destroyed || frame !== iframe) return;
             for (const el of job.elements) {
               if (!el.isConnected) continue;
               el.removeAttribute('src');
@@ -2117,6 +2119,9 @@ hr{border:0;border-top:1px solid ${border};margin:1em 0;}
               el.setAttribute('data-blocked', 'true');
             }
             scheduleResizeFrame();
+          } finally {
+            frameController.signal.removeEventListener('abort', abortJob);
+            controller.abort();
           }
         }
       };
@@ -2124,7 +2129,9 @@ hr{border:0;border-top:1px solid ${border};margin:1em 0;}
       // most IMAGE_FETCH_CONCURRENCY requests in flight per frame.
       void Promise.all(
         Array.from({ length: Math.min(IMAGE_FETCH_CONCURRENCY, list.length) }, worker)
-      );
+      ).catch(() => {}).finally(() => {
+        if (frameImageAbort === frameController) frameImageAbort = null;
+      });
     }
 
     resizeFrame();

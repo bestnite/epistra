@@ -502,6 +502,22 @@ func listAllDraftIDs(ctx context.Context, drafts domain.DraftRepo, mailboxID str
 	return ids, nil
 }
 
+// mailboxTokenInvalidator is the minimal factory capability needed after a
+// mailbox credential is removed so cached provider access tokens do not
+// outlive the deleted credential.
+type mailboxTokenInvalidator interface {
+	InvalidateToken(mailboxID string)
+}
+
+func invalidateFactoryToken(capability any, mailboxID string) {
+	if capability == nil || mailboxID == "" {
+		return
+	}
+	if invalidator, ok := capability.(mailboxTokenInvalidator); ok {
+		invalidator.InvalidateToken(mailboxID)
+	}
+}
+
 func (s *Server) handleMailboxDelete(ctx context.Context, in *mailboxDeleteInput) (*mailboxDeleteOutput, error) {
 	sess, core, err := s.authWeb(ctx, in.Session, in.CSRF, true)
 	if err != nil {
@@ -615,6 +631,9 @@ func (s *Server) handleMailboxDelete(ctx context.Context, in *mailboxDeleteInput
 		return st.Mailboxes().DeleteMailbox(ctx, mailboxID)
 	}); err != nil {
 		return nil, MapError(err)
+	}
+	if core.Factory != nil {
+		invalidateFactoryToken(core.Factory, mailboxID)
 	}
 	// Rows are gone; stop in-memory sync state and remove private files as a
 	// best-effort cleanup. A failed file removal leaves an unreferenced file,

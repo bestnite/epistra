@@ -923,7 +923,7 @@ func (s *Scheduler) inboxState(ctx context.Context, mailboxID string) (*domain.S
 func gapKey(mailboxID string) string       { return "sync.gap." + mailboxID }
 func reconcileKey(mailboxID string) string { return "sync.reconcile." + mailboxID }
 func foldersKey(mailboxID string) string   { return "sync.folders." + mailboxID }
-func initDueKey(mailboxID string) string   { return "sync.initdue." + mailboxID }
+func initDueKey(mailboxID string) string   { return domain.SyncInitDueMetaKey(mailboxID) }
 func runningKey(mailboxID string) string   { return "sync.running." + mailboxID }
 
 // SyncError carries only a sanitized category and unwraps to

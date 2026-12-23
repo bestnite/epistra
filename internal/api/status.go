@@ -164,15 +164,6 @@ func (s *Server) buildStatus(ctx context.Context, core *app.Core) (*statusRespon
 	return resp, nil
 }
 
-// Durable meta keys owned by the offline archive, header index and sync
-// scheduler packages. Status polling checks their existence in one batch so
-// mailboxes without progress state skip per-mailbox state reads.
-const (
-	archiveMetaPrefix     = "offline.archive.state."
-	headerIndexMetaPrefix = "header.index.state."
-	syncInitDueMetaPrefix = "sync.initdue."
-)
-
 // Both views use the same mailbox snapshot. Only the full view requests the
 // sanitized checkpoint list and per-folder archive details.
 func statusMailboxes(ctx context.Context, core *app.Core, details *[]apiStatusSyncStateView) ([]statusMailbox, error) {
@@ -204,14 +195,12 @@ func statusMailboxes(ctx context.Context, core *app.Core, details *[]apiStatusSy
 	// than failing status, matching the existing best-effort progress reads.
 	var metaKeys map[string]bool
 	if reader, ok := core.Store.(domain.MetaKeyReader); ok {
-		if keys, kerr := reader.MetaKeysByPrefix(ctx, []string{
-			archiveMetaPrefix, headerIndexMetaPrefix, syncInitDueMetaPrefix,
-		}); kerr == nil {
+		if keys, kerr := reader.MetaKeysByPrefix(ctx, domain.ProgressMetaPrefixes()); kerr == nil {
 			metaKeys = keys
 		}
 	}
-	hasMeta := func(prefix, mailboxID string) bool {
-		return metaKeys == nil || metaKeys[prefix+mailboxID]
+	hasMeta := func(key string) bool {
+		return metaKeys == nil || metaKeys[key]
 	}
 	views := make([]statusMailbox, 0, len(mailboxes))
 	for i := range mailboxes {
@@ -262,7 +251,7 @@ func statusMailboxes(ctx context.Context, core *app.Core, details *[]apiStatusSy
 			}
 			view.PossibleGap = inbox.PossibleGap
 			view.GapNote = inbox.GapNote
-		} else if core.Sync != nil && hasMeta(syncInitDueMetaPrefix, mb.ID) {
+		} else if core.Sync != nil && hasMeta(domain.SyncInitDueMetaKey(mb.ID)) {
 			due, err := core.Sync.InitialDue(ctx, mb.ID)
 			if err != nil {
 				return nil, MapError(err)
@@ -270,7 +259,7 @@ func statusMailboxes(ctx context.Context, core *app.Core, details *[]apiStatusSy
 			view.NextRunAt = apiTimePtr(due)
 		}
 		view.InitialSync = inbox == nil || !inbox.BaselineDone
-		if core.Offline != nil && hasMeta(archiveMetaPrefix, mb.ID) {
+		if core.Offline != nil && hasMeta(domain.OfflineArchiveStateMetaKey(mb.ID)) {
 			progress := core.Offline.Progress
 			if details == nil {
 				progress = core.Offline.ProgressSummary
@@ -280,7 +269,7 @@ func statusMailboxes(ctx context.Context, core *app.Core, details *[]apiStatusSy
 			}
 		}
 		if core.HeaderIndex != nil {
-			if !hasMeta(headerIndexMetaPrefix, mb.ID) {
+			if !hasMeta(domain.HeaderIndexStateMetaKey(mb.ID)) {
 				// Matches headerindex.Service.Progress for a missing state.
 				view.HeaderIndex = &domain.HeaderIndexProgress{Status: "not_started"}
 			} else if progress, herr := core.HeaderIndex.Progress(ctx, mb.ID); herr == nil {
