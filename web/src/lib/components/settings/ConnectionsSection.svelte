@@ -531,10 +531,16 @@
     blockedBusy = true;
     blockedError = '';
     try {
-      const res = await api.drafts.list(m.id);
-      for (const d of res.drafts || []) {
-        try { await api.drafts.remove(d.id); } catch { /* keep resolving others */ }
-      }
+      const res = await api.drafts.list(m.id, true);
+      const drafts = res.drafts || [];
+      let next = 0;
+      const worker = async () => {
+        while (next < drafts.length) {
+          const d = drafts[next++];
+          try { await api.drafts.remove(d.id); } catch { /* keep resolving others */ }
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(4, drafts.length) }, () => worker()));
       await removeMailboxForce(false);
     } catch (err) {
       blockedError = localizeError(err);

@@ -613,25 +613,35 @@
     batchProgress = { done: 0, total: targets.length };
     const issues: BatchResultItem[] = [];
     const discarded = new Set<string>();
-    for (let i = 0; i < targets.length; i += 1) {
-      if (destroyed) return;
-      const target = targets[i];
-      try {
-        await api.drafts.remove(target.id);
+    const outcomes: (BatchResultItem | null)[] = new Array(targets.length).fill(null);
+    let next = 0;
+    const worker = async () => {
+      while (true) {
         if (destroyed) return;
-        discarded.add(target.id);
-      } catch (err) {
+        const index = next;
+        next += 1;
+        if (index >= targets.length) return;
+        const target = targets[index];
+        try {
+          await api.drafts.remove(target.id);
+          if (destroyed) return;
+          discarded.add(target.id);
+        } catch (err) {
+          if (destroyed) return;
+          outcomes[index] = {
+            id: target.id,
+            label: target.label,
+            status: t('drafts.batchDiscardFailedLabel'),
+            detail: batchDiscardFailureDetail(err)
+          };
+        }
         if (destroyed) return;
-        issues.push({
-          id: target.id,
-          label: target.label,
-          status: t('drafts.batchDiscardFailedLabel'),
-          detail: batchDiscardFailureDetail(err)
-        });
+        batchProgress = { done: batchProgress.done + 1, total: targets.length };
       }
-      batchProgress = { done: i + 1, total: targets.length };
-    }
+    };
+    await Promise.all(Array.from({ length: Math.min(4, targets.length) }, () => worker()));
     if (destroyed) return;
+    for (const issue of outcomes) if (issue) issues.push(issue);
     if (discarded.size) drafts = drafts.filter((d) => !discarded.has(d.id));
     selectedIds = new Set();
     const selectionRemoved = Boolean(selectedDraftId) && discarded.has(selectedDraftId);

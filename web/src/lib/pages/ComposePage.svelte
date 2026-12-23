@@ -113,6 +113,7 @@
   let uploadControllers = new Map<string, AbortController>();
   let ownedBlobUrls = new Set<string>();
   let previewCount = 0;
+  let previewSeq = 0;
 
   let toInvalid = $state(0);
   let ccInvalid = $state(0);
@@ -236,6 +237,7 @@
 
   onDestroy(() => {
     disposed = true;
+    previewSeq += 1;
     sendSeq += 1;
     clearAttemptWatch();
     clearAutosave();
@@ -768,10 +770,21 @@
   }
 
   function revokeAllBlobs() {
+    previewSeq += 1;
     for (const u of ownedBlobUrls) {
       try { URL.revokeObjectURL(u); } catch { /* ignore */ }
     }
     ownedBlobUrls.clear();
+    imageUrls = {};
+  }
+
+  function revokeImageUrls() {
+    previewSeq += 1;
+    for (const u of Object.values(imageUrls)) {
+      if (!ownedBlobUrls.has(u)) continue;
+      ownedBlobUrls.delete(u);
+      try { URL.revokeObjectURL(u); } catch { /* ignore */ }
+    }
     imageUrls = {};
   }
 
@@ -788,17 +801,34 @@
   }
 
   async function loadUploadPreviews(ids: string[]) {
-    for (const id of ids) {
-      if (imageUrls[id]) continue;
-      try {
-        const blob = await api.uploads.contentBlob(id);
-        const url = URL.createObjectURL(blob);
-        ownedBlobUrls.add(url);
-        imageUrls = { ...imageUrls, [id]: url };
-      } catch {
-        // leave placeholder empty
+    const token = ++previewSeq;
+    const queue = [...new Set(ids)].filter((id) => Boolean(id) && !imageUrls[id]);
+    if (queue.length === 0) return;
+    let next = 0;
+    const worker = async () => {
+      while (next < queue.length) {
+        if (disposed || token !== previewSeq) return;
+        const id = queue[next++];
+        if (imageUrls[id]) continue;
+        try {
+          const blob = await api.uploads.contentBlob(id);
+          const url = URL.createObjectURL(blob);
+          if (disposed || token !== previewSeq) {
+            try { URL.revokeObjectURL(url); } catch { /* ignore */ }
+            return;
+          }
+          if (imageUrls[id]) {
+            try { URL.revokeObjectURL(url); } catch { /* ignore */ }
+            continue;
+          }
+          ownedBlobUrls.add(url);
+          imageUrls = { ...imageUrls, [id]: url };
+        } catch {
+          // leave placeholder empty
+        }
       }
-    }
+    };
+    await Promise.all(Array.from({ length: Math.min(4, queue.length) }, () => worker()));
   }
 
   async function loadDraft(id: string, opts: LoadDraftOptions = {}) {
@@ -1271,6 +1301,7 @@
       const nextImageUrls: Record<string, string> = {};
       for (const [id, url] of Object.entries(imageUrls)) nextImageUrls[mapping[id] || id] = url;
       imageUrls = nextImageUrls;
+      void loadUploadPreviews(inlineUploadIds);
       const nextInlineAlts: Record<string, string> = {};
       for (const [id, alt] of Object.entries(inlineAlts)) nextInlineAlts[mapping[id] || id] = alt;
       inlineAlts = nextInlineAlts;
@@ -1569,7 +1600,7 @@
       bodyHtml = '';
       bodyText = sig.text || '';
       inlineUploadIds = [];
-      imageUrls = {};
+      revokeImageUrls();
       inlineAlts = {};
       signatureBaseline = null;
       signatureAuto = Boolean(bodyText);
