@@ -4,7 +4,7 @@
   import {
     api, ApiError,
     type Folder, type MessageDetail, type ProviderSearchGroup, type UnsubscribeAttempt,
-    type UnsubscribeOption, type RulePreview, type Rule, type ReceiptResult, type MessageViewer,
+    type UnsubscribeOption, type RulePreview, type Rule, type ReceiptResult, type MessageViewer, type RemoteImage,
     type ReaderSettings as Effective
   } from '$lib/api';
   import {
@@ -94,6 +94,10 @@
   let frameHeight = $state(240);
   let frameBlobUrls: string[] = [];
   let bodyObserver: ResizeObserver | null = null;
+  let resizeFrameHandle: number | null = null;
+  let frameImageGen = 0;
+  let frameImageAbort: AbortController | null = null;
+  const IMAGE_FETCH_CONCURRENCY = 6;
   let hoveredLink = $state<import('$lib/api').ViewerLink | null>(null);
   let hoverTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -473,7 +477,18 @@
     }
   }
 
+  function cancelFrameImages() {
+    frameImageGen += 1;
+    frameImageAbort?.abort();
+    frameImageAbort = null;
+    if (resizeFrameHandle !== null) {
+      cancelAnimationFrame(resizeFrameHandle);
+      resizeFrameHandle = null;
+    }
+  }
+
   function revokeFrameBlobs() {
+    cancelFrameImages();
     bodyObserver?.disconnect();
     bodyObserver = null;
     for (const u of frameBlobUrls) {
@@ -1937,37 +1952,61 @@ hr{border:0;border-top:1px solid ${border};margin:1em 0;}
       doc.documentElement?.scrollHeight || 0,
       160
     );
-    frameHeight = Math.min(Math.max(h + 6, 160), 30000);
+    const next = Math.min(Math.max(h + 6, 160), 30000);
+    if (next !== frameHeight) frameHeight = next;
   }
 
-  async function fetchRemoteImage(rawUrl: string, imageId?: string | number, cached?: boolean): Promise<string> {
+  function scheduleResizeFrame() {
+    if (resizeFrameHandle !== null) return;
+    resizeFrameHandle = requestAnimationFrame(() => {
+      resizeFrameHandle = null;
+      resizeFrame();
+    });
+  }
+
+  async function fetchRemoteImage(
+    rawUrl: string,
+    imageId: string | number | undefined,
+    cached: boolean | undefined,
+    signal: AbortSignal
+  ): Promise<string> {
+    if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
     let blob: Blob;
     if (cached && imageId !== undefined && detail) {
-      blob = await api.messages.remoteImage(detail.message.id, imageId);
+      const request = api.messages.remoteImage(detail.message.id, imageId);
+      const aborted = new Promise<never>((_, reject) => {
+        const onAbort = () => reject(new DOMException('Aborted', 'AbortError'));
+        if (signal.aborted) onAbort();
+        else signal.addEventListener('abort', onAbort, { once: true });
+      });
+      // apiFetchBlob has no signal option; stop waiting on abort and discard
+      // the late response so the slot is released for a newer frame.
+      void request.catch(() => {});
+      blob = await Promise.race([request, aborted]);
     } else {
       if (!/^https:\/\//i.test(rawUrl)) throw new Error('https_required');
       const res = await fetch(rawUrl, {
         credentials: 'omit',
         referrerPolicy: 'no-referrer',
         redirect: 'error',
-        mode: 'cors'
+        mode: 'cors',
+        signal
       });
       if (!res.ok) throw new Error(`http_${res.status}`);
       blob = await res.blob();
     }
+    if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
     const ct = (blob.type || '').split(';')[0].trim().toLowerCase().replace('image/jpg', 'image/jpeg');
     if (!['image/png', 'image/jpeg', 'image/gif', 'image/webp'].includes(ct)) {
       throw new Error('content_type');
     }
-    const url = URL.createObjectURL(blob);
-    frameBlobUrls.push(url);
-    return url;
+    return URL.createObjectURL(blob);
   }
 
   async function onFrameLoad() {
     const iframe = frame;
     const doc = iframe?.contentDocument;
-    if (!iframe || !doc) return;
+    if (!iframe || !doc || destroyed) return;
     revokeFrameBlobs();
     bodyObserver = null;
 
@@ -2022,55 +2061,84 @@ hr{border:0;border-top:1px solid ${border};margin:1em 0;}
     doc.addEventListener('touchstart', (iframe as unknown as { _touchHandler?: (ev: TouchEvent) => void })._touchHandler as EventListener, { passive: true });
 
     if (contentMode === 'html' && detail) {
+      const messageId = detail.message.id;
       const images = detail.viewer.remote.images || [];
+      const imageById = new Map(images.map((x) => [String(x.id), x]));
       const imgEls = Array.from(doc.querySelectorAll('img[data-mail-image-id]')) as HTMLImageElement[];
+      const jobs = new Map<string, { remote: RemoteImage; elements: HTMLImageElement[] }>();
       for (const img of imgEls) {
         img.removeAttribute('src');
         const imageId = img.getAttribute('data-mail-image-id') || '';
-        const remote = images.find((x) => String(x.id) === imageId);
+        const remote = imageById.get(imageId);
         if (!remote || remote.blocked || !remote.url) {
           img.setAttribute('data-blocked', 'true');
           continue;
         }
-        const loadingId = imageId;
-        void (async () => {
+        // Duplicate image IDs (cached API) or URLs share one fetch job.
+        const key = remote.cached ? `id:${messageId}:${remote.id}` : `url:${remote.url}`;
+        let job = jobs.get(key);
+        if (!job) {
+          job = { remote, elements: [] };
+          jobs.set(key, job);
+        }
+        job.elements.push(img);
+      }
+      const list = Array.from(jobs.values());
+      const gen = frameImageGen;
+      const controller = new AbortController();
+      frameImageAbort = controller;
+      let next = 0;
+      const worker = async () => {
+        while (!controller.signal.aborted && gen === frameImageGen && !destroyed &&
+          frame === iframe && iframe.isConnected) {
+          const job = list[next++];
+          if (!job) return;
           try {
-            const blobUrl = await fetchRemoteImage(remote.url!, remote.id, remote.cached);
-            if (frame !== iframe || !iframe.isConnected) {
+            const blobUrl = await fetchRemoteImage(job.remote.url!, job.remote.id, job.remote.cached, controller.signal);
+            if (gen !== frameImageGen || controller.signal.aborted || destroyed ||
+              frame !== iframe || !iframe.isConnected || !iframe.contentDocument) {
               try { URL.revokeObjectURL(blobUrl); } catch { /* ignore */ }
               return;
             }
-            const current = doc.querySelector(`img[data-mail-image-id="${CSS.escape(loadingId)}"]`) as HTMLImageElement | null;
-            if (current) {
-              current.src = blobUrl;
-              current.removeAttribute('data-blocked');
+            frameBlobUrls.push(blobUrl);
+            for (const el of job.elements) {
+              if (!el.isConnected) continue;
+              el.removeAttribute('data-blocked');
+              el.removeAttribute('data-load-failed');
+              el.src = blobUrl;
             }
-            resizeFrame();
+            scheduleResizeFrame();
           } catch {
-            const current = doc.querySelector(`img[data-mail-image-id="${CSS.escape(loadingId)}"]`) as HTMLImageElement | null;
-            if (current) {
-              current.removeAttribute('src');
-              current.setAttribute('data-load-failed', 'true');
-              current.setAttribute('data-blocked', 'true');
+            if (gen !== frameImageGen || controller.signal.aborted || destroyed || frame !== iframe) return;
+            for (const el of job.elements) {
+              if (!el.isConnected) continue;
+              el.removeAttribute('src');
+              el.setAttribute('data-load-failed', 'true');
+              el.setAttribute('data-blocked', 'true');
             }
-            resizeFrame();
+            scheduleResizeFrame();
           }
-        })();
-      }
+        }
+      };
+      // Bounded pool: fetch only images the server currently permits, with at
+      // most IMAGE_FETCH_CONCURRENCY requests in flight per frame.
+      void Promise.all(
+        Array.from({ length: Math.min(IMAGE_FETCH_CONCURRENCY, list.length) }, worker)
+      );
     }
 
     resizeFrame();
     if (typeof ResizeObserver !== 'undefined' && doc.body) {
-      bodyObserver = new ResizeObserver(() => resizeFrame());
+      bodyObserver = new ResizeObserver(() => scheduleResizeFrame());
       try { bodyObserver.observe(doc.body); } catch { /* ignore */ }
     }
     if (unsubOpen) highlightUnsubscribeHints();
-    setTimeout(resizeFrame, 60);
+    setTimeout(scheduleResizeFrame, 60);
   }
 
   // Keep frame height adjusted on viewport changes.
   $effect(() => {
-    const onResize = () => resizeFrame();
+    const onResize = () => scheduleResizeFrame();
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
   });

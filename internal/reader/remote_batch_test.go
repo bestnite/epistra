@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"mail/internal/domain"
+	"mail/internal/settings"
 )
 
 const batchRemoteHTML = `<p><img src="https://cdn.example/a.png" alt="A"></p>` +
@@ -106,12 +107,13 @@ func TestRemoteGrantOriginsBatchDeduplicatesAndGrants(t *testing.T) {
 		}
 		seen[g.value] = true
 	}
-	// One validation lookup plus one viewer lookup per unique requested origin.
-	if got := e.batchResolveCount("resource_origin", "https://cdn.example"); got != 2 {
-		t.Errorf("cdn resolution lookups = %d, want 2", got)
+	// Validation and the refreshed Detail share one request snapshot, so each
+	// unique requested origin is resolved once.
+	if got := e.batchResolveCount("resource_origin", "https://cdn.example"); got != 1 {
+		t.Errorf("cdn resolution lookups = %d, want 1", got)
 	}
-	if got := e.batchResolveCount("resource_origin", "https://static.example"); got != 2 {
-		t.Errorf("static resolution lookups = %d, want 2", got)
+	if got := e.batchResolveCount("resource_origin", "https://static.example"); got != 1 {
+		t.Errorf("static resolution lookups = %d, want 1", got)
 	}
 }
 
@@ -315,9 +317,154 @@ func TestRemoteGrantOriginsBuildsDetailOnce(t *testing.T) {
 	if values != baseValues {
 		t.Errorf("batch grant read %d settings values, single Detail reads %d; detail was built more than once", values, baseValues)
 	}
-	// The extra lookups are one validation per unique origin plus one
-	// sender-block precheck (sender and sender_domain).
-	if resolves != baseResolves+4 {
-		t.Errorf("batch grant resolve lookups = %d, want %d", resolves, baseResolves+4)
+	// The request reuses one exception snapshot, so validation and the
+	// refreshed Detail do not resolve the same keys again.
+	if resolves != baseResolves {
+		t.Errorf("batch grant resolve lookups = %d, want %d", resolves, baseResolves)
+	}
+}
+
+type readerSettingRepo struct {
+	mu    sync.Mutex
+	rows  map[string]domain.Setting
+	gets  int
+	lists int
+}
+
+func newReaderSettingRepo() *readerSettingRepo {
+	return &readerSettingRepo{rows: map[string]domain.Setting{}}
+}
+
+func readerSettingKey(scope, owner, key string) string {
+	return scope + "\x00" + owner + "\x00" + key
+}
+
+func (r *readerSettingRepo) putRaw(scope, owner, key, value string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.rows[readerSettingKey(scope, owner, key)] = domain.Setting{
+		Scope: scope, OwnerID: owner, Key: key, Value: value,
+	}
+}
+
+func (r *readerSettingRepo) Get(ctx context.Context, scope, ownerID, key string) (*domain.Setting, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.gets++
+	row, ok := r.rows[readerSettingKey(scope, ownerID, key)]
+	if !ok {
+		return nil, domain.ErrNotFound
+	}
+	cp := row
+	return &cp, nil
+}
+
+func (r *readerSettingRepo) Put(ctx context.Context, st *domain.Setting) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.rows[readerSettingKey(st.Scope, st.OwnerID, st.Key)] = *st
+	return nil
+}
+
+func (r *readerSettingRepo) Delete(ctx context.Context, scope, ownerID, key string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.rows, readerSettingKey(scope, ownerID, key))
+	return nil
+}
+
+func (r *readerSettingRepo) List(ctx context.Context, scope, ownerID string) ([]domain.Setting, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.lists++
+	out := []domain.Setting{}
+	for _, row := range r.rows {
+		if row.Scope == scope && row.OwnerID == ownerID {
+			out = append(out, row)
+		}
+	}
+	return out, nil
+}
+
+func (r *readerSettingRepo) DeleteOwner(ctx context.Context, ownerID string) error { return nil }
+
+func (r *readerSettingRepo) counts() (gets, lists int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.gets, r.lists
+}
+
+func (r *readerSettingRepo) reset() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.gets, r.lists = 0, 0
+}
+
+type readerSettingsStore struct{ repo *readerSettingRepo }
+
+func (s readerSettingsStore) Settings() domain.SettingRepo         { return s.repo }
+func (s readerSettingsStore) Mailboxes() domain.MailboxRepo        { return nil }
+func (s readerSettingsStore) Rules() domain.RuleRepo               { return nil }
+func (s readerSettingsStore) Destinations() domain.DestinationRepo { return nil }
+
+func TestReaderBulkSettingsSnapshotPerRequest(t *testing.T) {
+	e := newTestEnv(t, htmlMessage("DKIM-Signature: fake\r\n", remoteHTML), baseCaps())
+	e.cacheMeta(false, false)
+	_, imageFetches := installCountingImages(t, e)
+	repo := newReaderSettingRepo()
+	repo.putRaw("global", "global", settings.KeyPrivacyExceptions,
+		`{"global":[{"type":"sender_domain","value":"example.com","decision":"allow"},`+
+			`{"type":"resource_origin","value":"https://track.example.com","decision":"block"}],`+
+			`"byMailbox":{"mb1":[{"type":"resource_origin","value":"https://logo.example.net","decision":"allow"}]}}`)
+	repo.putRaw("mailbox", "mb1", settings.KeyPrivacyExceptions,
+		`{"byMailbox":{"mb1":[{"type":"sender","value":"sender@example.com","decision":"allow"}]}}`)
+	repo.putRaw("mailbox", "mb1", settings.KeyRemoteDefault, `"block"`)
+	e.svc.cfg.Settings = settings.New(readerSettingsStore{repo: repo})
+	ctx := context.Background()
+
+	repo.reset()
+	d := e.detail("html")
+	if d.Viewer.Remote.Images[0].Blocked || d.Viewer.Remote.Images[0].URL == "" {
+		t.Fatalf("origin allow from global mailbox rules did not apply: %+v", d.Viewer.Remote.Images[0])
+	}
+	if !d.Viewer.Remote.Images[1].Blocked || !strings.Contains(d.Viewer.Remote.Images[1].Reason, "origin_block") {
+		t.Fatalf("origin block did not override sender allow: %+v", d.Viewer.Remote.Images[1])
+	}
+	if gets, lists := repo.counts(); gets != 2 || lists != 2 {
+		t.Fatalf("Detail settings reads = %d gets, %d lists; want one exception pair and one snapshot pair", gets, lists)
+	}
+
+	// Prefetch reads the remote default and one exceptions snapshot.
+	repo.reset()
+	if _, err := e.svc.Prefetch(ctx, "mb1", e.msgID, "prov1"); err != nil {
+		t.Fatalf("Prefetch: %v", err)
+	}
+	if got := imageFetches.Load(); got != 1 {
+		t.Fatalf("prefetch fetched %d images, want only the allowed origin image", got)
+	}
+	if gets, lists := repo.counts(); gets != 4 || lists != 0 {
+		t.Fatalf("Prefetch settings reads = %d gets, %d lists; want 4 gets", gets, lists)
+	}
+
+	// Serving one cached image reads the default and exceptions once, with no
+	// per-origin or per-key reads.
+	repo.reset()
+	if _, _, err := e.svc.CachedRemoteImage(ctx, "sess1", e.msgID, 1); err != nil {
+		t.Fatalf("CachedRemoteImage: %v", err)
+	}
+	if gets, lists := repo.counts(); gets != 4 || lists != 0 {
+		t.Fatalf("CachedRemoteImage settings reads = %d gets, %d lists; want 4 gets", gets, lists)
+	}
+
+	// A persisted mailbox block takes effect on the next request.
+	repo.putRaw("mailbox", "mb1", settings.KeyPrivacyExceptions,
+		`{"byMailbox":{"mb1":[{"type":"sender","value":"sender@example.com","decision":"allow"},`+
+			`{"type":"resource_origin","value":"https://logo.example.net","decision":"block"}]}}`)
+	repo.reset()
+	if _, _, err := e.svc.CachedRemoteImage(ctx, "sess1", e.msgID, 1); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("newly persisted origin block err = %v, want ErrNotFound", err)
+	}
+	if gets, _ := repo.counts(); gets != 4 {
+		t.Fatalf("blocked CachedRemoteImage settings reads = %d gets, want 4", gets)
 	}
 }

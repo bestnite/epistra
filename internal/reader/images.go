@@ -11,11 +11,15 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"mail/internal/domain"
 )
 
-const imageFilePrefix = "ri_"
+const (
+	imageFilePrefix = "ri_"
+	imageStatsTTL   = 5 * time.Second
+)
 
 func imageMailboxPrefix(mailboxID string) string {
 	sum := sha256.Sum256([]byte(mailboxID))
@@ -108,6 +112,7 @@ func (s *Service) prefetchAllowedImages(ctx context.Context, lm *loadedMessage, 
 		n, _, serr := s.imageFiles.Save(ctx, key, bytes.NewReader(data), s.imageMaxBytes)
 		if serr == nil {
 			saved += n
+			s.invalidateImageStats()
 		}
 	}
 	return saved, nil
@@ -149,7 +154,8 @@ func (s *Service) CachedRemoteImage(ctx context.Context, sessionID, messageID st
 	if rerr != nil {
 		return nil, "", unavailable("settings read failed")
 	}
-	rv, disabled := s.evaluateRemotePolicy(ctx, lm, []rawRemoteImage{target}, sessionID, remoteDefault)
+	ex := s.newExceptionSnapshot(ctx, lm.mailboxID)
+	rv, disabled := s.evaluateRemotePolicy(ctx, lm, []rawRemoteImage{target}, sessionID, remoteDefault, ex)
 	if disabled != "" {
 		return nil, "", domain.Errorf(domain.ErrNotFound, "image not found")
 	}
@@ -167,11 +173,33 @@ func (s *Service) CachedRemoteImage(ctx context.Context, sessionID, messageID st
 	return data, mimeForFormat(detected), nil
 }
 
-// ImageCacheStats reports the durable remote-image cache footprint.
+func (s *Service) invalidateImageStats() {
+	if s == nil {
+		return
+	}
+	s.imageStatsMu.Lock()
+	s.imageStatsOK = false
+	s.imageStatsMu.Unlock()
+}
+
+// ImageCacheStats reports the durable remote-image cache footprint. The scan
+// is reused for a short TTL so status polling does not walk the cache directory
+// on every call; saves and clears invalidate it immediately.
 func (s *Service) ImageCacheStats(ctx context.Context) (ContentCacheStats, error) {
 	if s == nil || s.imageFiles == nil {
 		return ContentCacheStats{}, nil
 	}
+	if err := ctx.Err(); err != nil {
+		return ContentCacheStats{}, err
+	}
+	now := s.now()
+	s.imageStatsMu.Lock()
+	if s.imageStatsOK && now.Before(s.imageStatsAt.Add(imageStatsTTL)) {
+		stats := s.imageStats
+		s.imageStatsMu.Unlock()
+		return stats, nil
+	}
+	s.imageStatsMu.Unlock()
 	entries, err := os.ReadDir(s.imageFiles.Root())
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -194,13 +222,20 @@ func (s *Service) ImageCacheStats(ctx context.Context) (ContentCacheStats, error
 		count++
 		total += info.Size()
 	}
-	return ContentCacheStats{Messages: count, Bytes: total}, nil
+	stats := ContentCacheStats{Messages: count, Bytes: total}
+	s.imageStatsMu.Lock()
+	s.imageStats = stats
+	s.imageStatsAt = s.now()
+	s.imageStatsOK = true
+	s.imageStatsMu.Unlock()
+	return stats, nil
 }
 
 func (s *Service) clearImageCache(ctx context.Context, mailboxID string) (int64, error) {
 	if s == nil || s.imageFiles == nil {
 		return 0, nil
 	}
+	defer s.invalidateImageStats()
 	entries, err := os.ReadDir(s.imageFiles.Root())
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
