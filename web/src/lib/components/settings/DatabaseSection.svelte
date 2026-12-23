@@ -11,6 +11,7 @@
   import Checkbox from '$lib/components/ui/Checkbox.svelte';
   import Badge from '$lib/components/ui/Badge.svelte';
   import AlertDialog from '$lib/components/ui/AlertDialog.svelte';
+  import SettingsCard from '$lib/components/settings/SettingsCard.svelte';
   import Skeleton from '$lib/components/ui/Skeleton.svelte';
   import HintTip from '$lib/components/ui/HintTip.svelte';
   import Banner from '$lib/components/ui/Banner.svelte';
@@ -198,24 +199,19 @@
       </div>
     </Banner>
 
-    <section class="panel">
-      <div class="flex flex-wrap items-start justify-between gap-2">
-        <h2 class="flex items-center gap-1.5 text-sm font-semibold">
-          <Database class="size-4" aria-hidden="true" /> {t('settings.database.title')}
-          <HintTip text={t('settings.database.engineFixed', { engine: engine === 'sqlite' ? 'SQLite' : 'PostgreSQL' })} ariaLabel={t('common.helpLabel', { label: t('settings.database.title') })} />
-        </h2>
-        <div class="flex flex-wrap items-center gap-1.5">
-          <Badge variant="primary" className="font-mono">{engine === 'sqlite' ? 'SQLite' : 'PostgreSQL'}</Badge>
-          {#if workersPaused}<Badge variant="warning">{t('settings.maintenance.workersPaused')}</Badge>{/if}
-          <Button variant="ghost" size="sm" loading={loading} onclick={load}><RefreshCw class="size-3.5" aria-hidden="true" /> {t('common.refresh')}</Button>
-        </div>
-      </div>
+    <SettingsCard title={t('settings.database.title')} help={t('settings.database.engineFixed', { engine: engine === 'sqlite' ? 'SQLite' : 'PostgreSQL' })}>
+      {#snippet icon()}<Database class="size-4" aria-hidden="true" />{/snippet}
+      {#snippet actions()}
+        <Badge variant="primary" className="font-mono">{engine === 'sqlite' ? 'SQLite' : 'PostgreSQL'}</Badge>
+        {#if workersPaused}<Badge variant="warning">{t('settings.maintenance.workersPaused')}</Badge>{/if}
+        <Button variant="ghost" size="sm" loading={loading} onclick={load}><RefreshCw class="size-3.5" aria-hidden="true" /> {t('common.refresh')}</Button>
+      {/snippet}
 
       {#if actionError}
-        <Banner variant="destructive" className="mt-3">{actionError}</Banner>
+        <Banner variant="destructive">{actionError}</Banner>
       {/if}
       {#if appliedAt}
-        <Banner variant="success" className="mt-3">{t('settings.database.applied')}</Banner>
+        <Banner variant="success">{t('settings.database.applied')}</Banner>
       {/if}
 
       {#if !isPostgres}
@@ -294,16 +290,13 @@
       {/if}
 
       {#if isPostgres}
-        <div class="mt-3 rounded-lg border border-warning-border bg-warning-bg/40 p-3">
-          <div class="flex items-center gap-2 text-xs">
-            <Checkbox checked={approvePrivate} onCheckedChange={(v) => { approvePrivate = v; }} ariaLabel={t('settings.database.approvePrivate')} />
-            <span class="font-medium">{t('settings.database.approvePrivate')}</span>
-            <HintTip text={t('settings.database.approvePrivateHint')} ariaLabel={t('common.helpLabel', { label: t('settings.database.approvePrivate') })} />
-          </div>
+        <div class="mt-3 flex items-center gap-2 border-t border-border pt-3 text-xs">
+          <Checkbox checked={approvePrivate} onCheckedChange={(v) => { approvePrivate = v; }} ariaLabel={t('settings.database.approvePrivate')} />
+          <span class="font-medium">{t('settings.database.approvePrivate')}</span>
+          <HintTip text={t('settings.database.approvePrivateHint')} ariaLabel={t('common.helpLabel', { label: t('settings.database.approvePrivate') })} />
         </div>
       {/if}
-
-      <div class="mt-3 flex flex-wrap items-center justify-end gap-2 border-t border-border pt-3">
+      {#snippet footer()}
         <Button variant="outline" loading={testing} disabled={applying} onclick={testDatabase}>
           {#if !testing}<Play class="size-3.5" aria-hidden="true" />{/if}
           {testing ? t('settings.database.testing') : t('settings.database.test')}
@@ -311,23 +304,22 @@
         <Button variant="primary" loading={applying} disabled={testing} onclick={askApply}>
           {applying ? t('settings.database.applying') : t('settings.database.apply')}
         </Button>
-      </div>
-    </section>
+      {/snippet}
+    </SettingsCard>
 
     {#if checks.length > 0 || lastAction}
-      <section class="panel">
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <h2 class="text-sm font-semibold">{t('settings.database.checks')}</h2>
+      <SettingsCard title={t('settings.database.checks')}>
+        {#snippet actions()}
           {#if checks.length > 0}
             <Badge variant={allChecksOk ? 'success' : 'destructive'}>{allChecksOk ? t('settings.database.testOk') : t('settings.database.testFailed')}</Badge>
           {/if}
-        </div>
+        {/snippet}
         {#if checks.length === 0}
-          <p class="mt-2 text-xs text-muted-foreground">{t('settings.database.noChecks')}</p>
+          <p class="text-xs text-muted-foreground">{t('settings.database.noChecks')}</p>
         {:else}
-          <ul class="mt-2 flex flex-col gap-1.5">
+          <ul class="divide-y divide-border border-t border-border">
             {#each checks as c, i (c.name + i)}
-              <li class={cn('flex items-start gap-2 rounded-md border p-2 text-xs', c.ok ? 'border-success-border bg-success-bg/60' : 'border-destructive/40 bg-destructive/5')}>
+              <li class="flex items-start gap-2 py-2 text-xs">
                 {#if c.ok}<CheckCircle2 class="mt-0.5 size-4 shrink-0 text-success-fg" aria-hidden="true" />{:else}<CircleAlert class="mt-0.5 size-4 shrink-0 text-destructive" aria-hidden="true" />{/if}
                 <div class="min-w-0 flex-1">
                   <p class="font-medium">{c.name === 'connectivity' ? t('settings.database.checkConnectivity') : c.name === 'permissions' ? t('settings.database.checkPermissions') : c.name === 'schema' ? t('settings.database.checkSchema') : c.name === 'tls' ? t('settings.database.checkTls') : c.name}</p>
@@ -337,7 +329,7 @@
             {/each}
           </ul>
         {/if}
-      </section>
+      </SettingsCard>
     {/if}
   {/if}
 </div>

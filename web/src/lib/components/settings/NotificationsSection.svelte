@@ -5,6 +5,7 @@
   import { statusStore } from '$lib/status.svelte';
   import { cn, jsonEqual } from '$lib/utils';
   import RegistryFields from '$lib/components/settings/RegistryFields.svelte';
+  import SettingsCard from '$lib/components/settings/SettingsCard.svelte';
   import Button from '$lib/components/ui/Button.svelte';
   import IconButton from '$lib/components/ui/IconButton.svelte';
   import Input from '$lib/components/ui/Input.svelte';
@@ -438,22 +439,17 @@
     <Banner variant="warning">{t('settings.notifications.pausedBanner')}</Banner>
   {/if}
 
-  <section>
-    <h2 class="mb-2 text-sm font-semibold">{t('settings.notifications.notifySectionTitle')}</h2>
-    <RegistryFields
-      keys={['notifications.enabled', 'notifications.unreadOnly', 'notifications.catchUpHours']}
-      {response}
-      {mailboxId}
-      bind:dirty={regDirty}
-      {onSaved}
-    />
-  </section>
+  <RegistryFields
+    title={t('settings.notifications.notifySectionTitle')}
+    keys={['notifications.enabled', 'notifications.unreadOnly', 'notifications.catchUpHours']}
+    {response}
+    {mailboxId}
+    bind:dirty={regDirty}
+    {onSaved}
+  />
 
-  <section class="settings-card">
-    <div class="card-head">
-      <h2 class="card-title">{t('settings.notifications.browserTitle')}</h2>
-    </div>
-    <div class="flex flex-col gap-4 p-4">
+  <SettingsCard title={t('settings.notifications.browserTitle')}>
+    <div class="flex flex-col gap-4">
       {#if browserError}<Banner variant="destructive">{browserError}</Banner>{/if}
       {#if browserNotice}<Banner variant="success">{browserNotice}</Banner>{/if}
 
@@ -481,18 +477,15 @@
         </Button>
       </div>
     </div>
-  </section>
+  </SettingsCard>
 
-  <section class="settings-card">
-    <div class="card-head">
-      <h2 class="card-title">{t('settings.notifications.destinationsTitle')}</h2>
-      <div class="flex items-center gap-1.5">
-        <IconButton label={t('common.refresh')} size="sm" disabled={loading} onclick={() => loadDestinations(false)}>
-          <RefreshCw class={loading ? 'size-3.5 animate-spin' : 'size-3.5'} aria-hidden="true" />
-        </IconButton>
-        <Button variant="primary" size="sm" onclick={openCreate}><Plus class="size-3.5" aria-hidden="true" /> {t('settings.notifications.addDestination')}</Button>
-      </div>
-    </div>
+  <SettingsCard title={t('settings.notifications.destinationsTitle')} bodyClass="p-0">
+    {#snippet actions()}
+      <IconButton label={t('common.refresh')} size="sm" disabled={loading} onclick={() => loadDestinations(false)}>
+        <RefreshCw class={loading ? 'size-3.5 animate-spin' : 'size-3.5'} aria-hidden="true" />
+      </IconButton>
+      <Button variant="primary" size="sm" onclick={openCreate}><Plus class="size-3.5" aria-hidden="true" /> {t('settings.notifications.addDestination')}</Button>
+    {/snippet}
 
     {#if loadError}
       <Banner variant="destructive" className="m-4">
@@ -566,34 +559,29 @@
       </ul>
     {/if}
 
-    <div class="m-4 rounded-[var(--radius-sm)] border border-border bg-background p-4">
-      <div class="flex flex-wrap items-start justify-between gap-2">
-        <h3 class="flex items-center gap-1 text-sm font-semibold">
-          {t('settings.notifications.fallbackTitle')}
-          <HintTip text={t('settings.notifications.fallbackHint')} ariaLabel={t('common.helpLabel', { label: t('settings.notifications.fallbackTitle') })} />
-        </h3>
+  </SettingsCard>
+
+  <SettingsCard title={t('settings.notifications.fallbackTitle')} help={t('settings.notifications.fallbackHint')}>
+    {#if fallbackError}<Banner variant="destructive">{fallbackError}</Banner>{/if}
+    {#if destinations.length === 0}
+      <p class="text-xs text-muted-foreground">{t('settings.notifications.noDestinations')}</p>
+    {:else}
+      <div class="flex flex-wrap gap-2">
+        {#each destinations as d (d.id)}
+          <label class={cn('flex items-center gap-2 rounded-[var(--radius-sm)] border px-2.5 py-1.5 text-xs', fallbackSelection.includes(d.id) ? 'border-primary/50 bg-accent' : 'border-border')}>
+            <Checkbox checked={fallbackSelection.includes(d.id)} ariaLabel={d.name} onCheckedChange={(v) => toggleFallback(d.id, v)} />
+            <span class="font-medium">{d.name}</span>
+          </label>
+        {/each}
       </div>
-      {#if fallbackError}<Banner variant="destructive" className="mt-2">{fallbackError}</Banner>{/if}
-      {#if destinations.length === 0}
-        <p class="mt-2 text-xs text-muted-foreground">{t('settings.notifications.noDestinations')}</p>
-      {:else}
-        <div class="mt-3 flex flex-wrap gap-2">
-          {#each destinations as d (d.id)}
-            <label class={cn('flex items-center gap-2 rounded-[var(--radius-sm)] border px-2.5 py-1.5 text-xs', fallbackSelection.includes(d.id) ? 'border-primary/50 bg-accent' : 'border-border')}>
-              <Checkbox checked={fallbackSelection.includes(d.id)} ariaLabel={d.name} onCheckedChange={(v) => toggleFallback(d.id, v)} />
-              <span class="font-medium">{d.name}</span>
-            </label>
-          {/each}
-        </div>
+    {/if}
+    {#snippet footer()}
+      {#if fallbackHasOverride}
+        <Button variant="ghost" size="sm" disabled={fallbackSaving} onclick={resetFallback}>{mailboxId ? t('settings.resetOverride') : t('settings.resetDefault')}</Button>
       {/if}
-      <div class="mt-3 flex flex-wrap justify-end gap-2">
-        {#if fallbackHasOverride}
-          <Button variant="ghost" size="sm" disabled={fallbackSaving} onclick={resetFallback}>{mailboxId ? t('settings.resetOverride') : t('settings.resetDefault')}</Button>
-        {/if}
-        <Button variant="outline" size="sm" loading={fallbackSaving} disabled={fallbackBaselineSorted === fallbackEffectiveSorted} onclick={saveFallback}>{t('common.save')}</Button>
-      </div>
-    </div>
-  </section>
+      <Button variant="outline" size="sm" loading={fallbackSaving} disabled={fallbackBaselineSorted === fallbackEffectiveSorted} onclick={saveFallback}>{t('common.save')}</Button>
+    {/snippet}
+  </SettingsCard>
 </div>
 
 <!-- Destination editor -->
@@ -603,7 +591,7 @@
   size="lg"
   closeOnOutsideClick={false}
 >
-  <form class="flex flex-col gap-3" onsubmit={(e) => { e.preventDefault(); void saveDestination(); }}>
+  <form id="destination-form" class="flex flex-col gap-3" onsubmit={(e) => { e.preventDefault(); void saveDestination(); }}>
     <ErrorSummary errors={formSummaryErrors} />
     {#if formError}<Banner variant="destructive">{formError}</Banner>{/if}
     <div class="grid gap-3 sm:grid-cols-2">
@@ -714,11 +702,11 @@
       <label class="flex items-center gap-2 text-xs"><Checkbox checked={clearSecret} onCheckedChange={(v) => { clearSecret = v; }} ariaLabel={t('settings.notifications.secretRevoke')} /><span>{t('settings.notifications.secretRevoke')}</span></label>
     {/if}
 
-    <div class="flex flex-wrap justify-end gap-2 pt-1">
-      <Button variant="ghost" type="button" disabled={saving} onclick={() => { dialogOpen = false; }}>{t('common.cancel')}</Button>
-      <Button variant="primary" type="submit" loading={saving}>{t('settings.notifications.save')}</Button>
-    </div>
   </form>
+  {#snippet footer()}
+    <Button variant="ghost" type="button" disabled={saving} onclick={() => { dialogOpen = false; }}>{t('common.cancel')}</Button>
+    <Button variant="primary" type="submit" form="destination-form" loading={saving}>{t('settings.notifications.save')}</Button>
+  {/snippet}
 </Dialog>
 
 <AlertDialog

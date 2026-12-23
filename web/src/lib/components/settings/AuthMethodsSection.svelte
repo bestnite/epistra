@@ -7,6 +7,7 @@
   import { browserSupportsWebAuthn, startRegistration } from '@simplewebauthn/browser';
   import { renderSVG } from 'uqr';
   import Button from '$lib/components/ui/Button.svelte';
+  import SettingsCard from '$lib/components/settings/SettingsCard.svelte';
   import Input from '$lib/components/ui/Input.svelte';
   import Badge from '$lib/components/ui/Badge.svelte';
   import Dialog from '$lib/components/ui/Dialog.svelte';
@@ -252,31 +253,28 @@
   }
 </script>
 
-<section class="panel">
-  <div class="flex flex-wrap items-start justify-between gap-2">
-    <h2 class="flex items-center gap-1.5 text-sm font-semibold">
-      <ShieldCheck class="size-4" aria-hidden="true" /> {t('settings.security.authMethodsTitle')}
-      <HintTip text={t('settings.security.authMethodsIntro')} ariaLabel={t('common.helpLabel', { label: t('settings.security.authMethodsTitle') })} />
-    </h2>
+<SettingsCard title={t('settings.security.authMethodsTitle')} help={t('settings.security.authMethodsIntro')}>
+  {#snippet icon()}<ShieldCheck class="size-4" aria-hidden="true" />{/snippet}
+  {#snippet actions()}
     <Button variant="ghost" size="sm" loading={loading} onclick={loadStatus}>
       {#if !loading}<RefreshCw class="size-3.5" aria-hidden="true" />{/if} {t('common.refresh')}
     </Button>
-  </div>
+  {/snippet}
 
   {#if loadError}
-    <div class="banner banner-destructive mt-3" role="alert">
+    <div class="banner banner-destructive" role="alert">
       <CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
       <span class="flex-1">{loadError}</span>
       <Button variant="outline" size="sm" onclick={loadStatus}>{t('common.retry')}</Button>
     </div>
   {:else if loading && !status}
-    <div class="mt-3 flex flex-col gap-2">
+    <div class="flex flex-col gap-2">
       <Skeleton className="h-14 w-full" />
       <Skeleton className="h-14 w-full" />
     </div>
   {:else if status}
     <!-- TOTP -->
-    <div class="mt-3 rounded-lg border border-border p-3">
+    <div>
       <div class="flex flex-wrap items-start justify-between gap-2">
         <div class="min-w-0 flex-1">
           <h3 class="flex flex-wrap items-center gap-1.5 text-xs font-semibold">
@@ -301,7 +299,7 @@
     </div>
 
     <!-- Passkeys -->
-    <div class="mt-3 rounded-lg border border-border p-3">
+    <div class="mt-4 border-t border-border pt-4">
       <div class="flex flex-wrap items-start justify-between gap-2">
         <div class="min-w-0 flex-1">
           <h3 class="flex flex-wrap items-center gap-1.5 text-xs font-semibold">
@@ -328,9 +326,9 @@
       {#if status.passkeys.length === 0}
         <p class="mt-3 text-xs text-muted-foreground">{t('settings.security.passkeyEmpty')}</p>
       {:else}
-        <ul class="mt-3 flex flex-col gap-2">
+        <ul class="mt-3 divide-y divide-border border-t border-border">
           {#each status.passkeys as pk (pk.id)}
-            <li class="flex flex-wrap items-center gap-2 rounded-md border border-border bg-muted/15 p-2.5 text-xs">
+            <li class="flex flex-wrap items-center gap-2 py-2.5 text-xs">
               <div class="min-w-0 flex-1">
                 <div class="flex flex-wrap items-center gap-1.5">
                   <span class="font-medium break-all">{pk.name || '—'}</span>
@@ -351,7 +349,7 @@
       {/if}
     </div>
   {/if}
-</section>
+</SettingsCard>
 
 <!-- TOTP setup dialog -->
 <Dialog
@@ -367,7 +365,7 @@
     }
   }}
 >
-  <form class="flex flex-col gap-3" onsubmit={(e) => { e.preventDefault(); void enableTotp(); }}>
+  <form id="totp-setup-form" class="flex flex-col gap-3" onsubmit={(e) => { e.preventDefault(); void enableTotp(); }}>
     {#if setupError}
       <div class="banner banner-destructive" role="alert">
         <CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span>{setupError}</span>
@@ -383,7 +381,7 @@
         />
       </div>
     {/if}
-    <div class="rounded-md border border-border bg-muted/25 p-3">
+    <div>
       <div class="flex flex-wrap items-center justify-between gap-2">
         <span class="label-text">{t('settings.security.totpSecretLabel')}</span>
         <Button variant="outline" size="sm" type="button" disabled={!setupSecret} onclick={() => copyValue(setupSecret, 'secret')}>
@@ -393,7 +391,7 @@
       </div>
       <pre class="scroll-area mt-2 break-all rounded border border-border bg-background p-2 font-mono text-xs">{setupSecret || '—'}</pre>
     </div>
-    <div class="rounded-md border border-border bg-muted/25 p-3">
+    <div>
       <div class="flex flex-wrap items-center justify-between gap-2">
         <span class="label-text">{t('settings.security.totpUriLabel')}</span>
         <Button variant="outline" size="sm" type="button" disabled={!setupUri} onclick={() => copyValue(setupUri, 'uri')}>
@@ -419,13 +417,13 @@
       />
       {#if setupFieldError}<p class="field-error" role="alert">{setupFieldError}</p>{/if}
     </label>
-    <div class="flex justify-end gap-2">
-      <Button variant="ghost" type="button" disabled={enableBusy} onclick={resetTotpSetup}>{t('common.cancel')}</Button>
-      <Button variant="primary" type="submit" loading={enableBusy}>
-        {enableBusy ? t('settings.security.totpEnabling') : t('settings.security.totpEnableSubmit')}
-      </Button>
-    </div>
   </form>
+  {#snippet footer()}
+    <Button variant="ghost" type="button" disabled={enableBusy} onclick={resetTotpSetup}>{t('common.cancel')}</Button>
+    <Button variant="primary" type="submit" form="totp-setup-form" loading={enableBusy}>
+      {enableBusy ? t('settings.security.totpEnabling') : t('settings.security.totpEnableSubmit')}
+    </Button>
+  {/snippet}
 </Dialog>
 
 <AlertDialog

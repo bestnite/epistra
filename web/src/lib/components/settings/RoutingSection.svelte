@@ -589,7 +589,7 @@
   size="xl"
   closeOnOutsideClick={false}
 >
-  <form class="flex flex-col gap-3" onsubmit={(e) => { e.preventDefault(); void saveRule(); }}>
+  <form id="routing-rule-form" class="flex flex-col gap-3" onsubmit={(e) => { e.preventDefault(); void saveRule(); }}>
     {#if formError}
       <Banner variant="destructive">{formError}</Banner>
     {/if}
@@ -620,7 +620,7 @@
       </div>
     </div>
 
-    <div class="rounded-lg border border-border p-3">
+    <div class="border-t border-border pt-3">
       <h3 class="flex items-center gap-1 text-xs font-semibold">
         {t('settings.routing.conditions')}
         <HintTip text={t('settings.routing.conditionsHint')} ariaLabel={t('common.helpLabel', { label: t('settings.routing.conditions') })} />
@@ -662,7 +662,7 @@
     </div>
 
     {#if form.action === 'notify' || form.action === 'adjust'}
-      <div class="rounded-lg border border-border p-3">
+      <div class="border-t border-border pt-3">
         <h3 class="flex items-center gap-1 text-xs font-semibold">
           {t('settings.routing.targets')}
           <HintTip
@@ -687,7 +687,7 @@
               {#each form.targets as target (target.destinationId)}
                 {@const dest = destinations.find((d) => d.id === target.destinationId)}
                 {#if dest}
-                  <div class="rounded-md border border-border bg-muted/20 p-2.5">
+                  <div class="border-t border-border pt-2.5">
                     <div class="flex items-center justify-between gap-2">
                       <p class="text-xs font-semibold">{dest.name} <span class="font-normal text-muted-foreground">· {kindLabel(dest.kind)}</span></p>
                       <button type="button" class="inline-flex size-5 items-center justify-center rounded hover:bg-accent" aria-label={`${t('common.remove')} ${dest.name}`} onclick={() => toggleDestination(dest.id, false)}><X class="size-3" aria-hidden="true" /></button>
@@ -734,14 +734,12 @@
       </div>
     {/if}
 
-    <div class="flex flex-wrap justify-between gap-2 border-t border-border pt-3">
-      <Button variant="outline" type="button" onclick={openPreview}><Play class="size-3.5" aria-hidden="true" /> {t('settings.routing.preview')}</Button>
-      <div class="flex flex-wrap gap-2">
-        <Button variant="ghost" type="button" disabled={saving} onclick={() => { dialogOpen = false; }}>{t('common.cancel')}</Button>
-        <Button variant="primary" type="submit" loading={saving}>{editingId ? t('settings.routing.saveRule') : t('settings.routing.addRule')}</Button>
-      </div>
-    </div>
   </form>
+  {#snippet footer()}
+    <Button variant="outline" type="button" className="mr-auto" onclick={openPreview}><Play class="size-3.5" aria-hidden="true" /> {t('settings.routing.preview')}</Button>
+    <Button variant="ghost" type="button" disabled={saving} onclick={() => { dialogOpen = false; }}>{t('common.cancel')}</Button>
+    <Button variant="primary" type="submit" form="routing-rule-form" loading={saving}>{editingId ? t('settings.routing.saveRule') : t('settings.routing.addRule')}</Button>
+  {/snippet}
 </Dialog>
 
 <!-- Dry-run preview dialog -->

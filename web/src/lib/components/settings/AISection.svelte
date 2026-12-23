@@ -9,6 +9,7 @@
   import Select from '$lib/components/ui/Select.svelte';
   import Checkbox from '$lib/components/ui/Checkbox.svelte';
   import Banner from '$lib/components/ui/Banner.svelte';
+  import SettingsCard from '$lib/components/settings/SettingsCard.svelte';
   import Skeleton from '$lib/components/ui/Skeleton.svelte';
   import HintTip from '$lib/components/ui/HintTip.svelte';
   import FormField from '$lib/components/FormField.svelte';
@@ -168,18 +169,15 @@
   </Banner>
 {:else if config}
   <div class="flex flex-col gap-4">
-    <section class="panel">
-      <h2 class="flex items-center gap-1.5 text-sm font-semibold">
-        <Sparkles class="size-4" aria-hidden="true" /> {t('settings.ai.providerTitle')}
-        <HintTip text={t('settings.ai.providerHint')} ariaLabel={t('common.helpLabel', { label: t('settings.ai.providerTitle') })} />
-      </h2>
+    <SettingsCard title={t('settings.ai.providerTitle')} help={t('settings.ai.providerHint')}>
+      {#snippet icon()}<Sparkles class="size-4" aria-hidden="true" />{/snippet}
 
       <ErrorSummary errors={summaryErrors} />
       {#if saveError}
         <Banner variant="destructive" className="mt-2"><span class="flex-1">{saveError}</span></Banner>
       {/if}
 
-      <form class="mt-3 flex flex-col gap-3" onsubmit={(e) => { e.preventDefault(); void save(); }}>
+      <form id="ai-provider-form" class="mt-3 flex flex-col gap-3" onsubmit={(e) => { e.preventDefault(); void save(); }}>
         <FormField
           label={t('settings.ai.baseUrl.label')}
           id="field-baseUrl"
@@ -278,12 +276,12 @@
           />
         </FormField>
 
-        <div class="flex justify-end border-t border-border pt-3">
-          <Button variant="primary" type="submit" loading={saving} disabled={!dirty || saving}>
-            {saving ? t('common.saving') : t('common.save')}
-          </Button>
-        </div>
       </form>
-    </section>
+      {#snippet footer()}
+        <Button variant="primary" type="submit" form="ai-provider-form" loading={saving} disabled={!dirty || saving}>
+          {saving ? t('common.saving') : t('common.save')}
+        </Button>
+      {/snippet}
+    </SettingsCard>
   </div>
 {/if}

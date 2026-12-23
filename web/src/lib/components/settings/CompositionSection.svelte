@@ -6,6 +6,7 @@
   import { app } from '$lib/state.svelte';
   import { cn, formatBytes, jsonEqual } from '$lib/utils';
   import RegistryFields from '$lib/components/settings/RegistryFields.svelte';
+  import SettingsCard from '$lib/components/settings/SettingsCard.svelte';
   import RichEditor from '$lib/components/RichEditor.svelte';
   import Button from '$lib/components/ui/Button.svelte';
   import IconButton from '$lib/components/ui/IconButton.svelte';
@@ -266,36 +267,36 @@
 </script>
 
 <div class="flex flex-col gap-4">
-  <section>
-    <h2 class="mb-2 text-sm font-semibold">{t('settings.composition.composeSectionTitle')}</h2>
-    <RegistryFields
-      keys={['compose.mode', 'compose.quoteReplies', 'compose.autosaveDelaySeconds', 'compose.defaultMailboxId']}
-      {response}
-      {mailboxId}
-      {mailboxes}
-      bind:dirty={regDirty}
-      {onSaved}
-    />
-  </section>
+  <RegistryFields
+    title={t('settings.composition.composeSectionTitle')}
+    keys={['compose.mode', 'compose.quoteReplies', 'compose.autosaveDelaySeconds', 'compose.defaultMailboxId']}
+    {response}
+    {mailboxId}
+    {mailboxes}
+    bind:dirty={regDirty}
+    {onSaved}
+  />
 
-  <section class="panel">
-    <div class="flex flex-wrap items-start justify-between gap-2">
-      <div>
-        <h2 class="flex items-center gap-1.5 text-sm font-semibold">
-          {t('settings.composition.signatureTitle')}
-          <HintTip text={signatureHelp} ariaLabel={t('common.helpLabel', { label: t('settings.composition.signatureTitle') })} />
-        </h2>
+  <SettingsCard>
+    {#snippet head()}
+      <div class="card-head">
+        <div class="min-w-0">
+          <h2 class="card-title flex items-center gap-1.5">
+            {t('settings.composition.signatureTitle')}
+            <HintTip text={signatureHelp} ariaLabel={t('common.helpLabel', { label: t('settings.composition.signatureTitle') })} />
+          </h2>
+        </div>
+        <div class="card-head-actions">
+          <Badge variant={mailboxId ? 'primary' : 'secondary'}>{sigScopeLabel}</Badge>
+          {#if hasOverride}
+            <Badge variant="outline">{t('settings.overridden')}</Badge>
+            <Button variant="ghost" size="sm" loading={resetting} disabled={savingSig} onclick={resetSignature}><RotateCcw class="size-3.5" aria-hidden="true" /> {mailboxId ? t('settings.resetOverride') : t('settings.resetDefault')}</Button>
+          {:else}
+            <Badge variant="outline">{t(mailboxId ? 'settings.inherited' : 'settings.sourceDefault')}</Badge>
+          {/if}
+        </div>
       </div>
-      <div class="flex flex-wrap items-center gap-1.5">
-        <Badge variant={mailboxId ? 'primary' : 'secondary'}>{sigScopeLabel}</Badge>
-        {#if hasOverride}
-          <Badge variant="outline">{t('settings.overridden')}</Badge>
-          <Button variant="ghost" size="sm" loading={resetting} disabled={savingSig} onclick={resetSignature}><RotateCcw class="size-3.5" aria-hidden="true" /> {mailboxId ? t('settings.resetOverride') : t('settings.resetDefault')}</Button>
-        {:else}
-          <Badge variant="outline">{t(mailboxId ? 'settings.inherited' : 'settings.sourceDefault')}</Badge>
-        {/if}
-      </div>
-    </div>
+    {/snippet}
 
     <ErrorSummary errors={summaryErrors} />
     {#if sigError}
@@ -323,21 +324,19 @@
           />
         </div>
         {#if inlineUploadIds.length > 0}
-          <div class="rounded-lg border border-border bg-muted/20 p-2">
-            <p class="mb-1 text-xs font-medium">{t('settings.composition.signatureInlineAssets')}</p>
-            <ul class="flex flex-col gap-1">
-              {#each inlineUploadIds as id (id)}
-                <li class="flex items-center gap-2 rounded-md border border-border bg-background px-2 py-1 text-xs">
-                  {#if imageUrls[id]}
-                    <img src={imageUrls[id]} alt="" class="size-7 shrink-0 rounded border border-border object-cover" />
-                  {:else}
-                    <ImageIcon class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-                  {/if}
-                  <span class="min-w-0 flex-1 truncate font-mono">{uploadNames[id] || id}</span>
-                  <IconButton label={t('settings.composition.signatureRemoveImage', { name: uploadNames[id] || id })} size="sm" onclick={() => removeInline(id)}><X class="size-3.5" aria-hidden="true" /></IconButton>
-                </li>
-              {/each}
-            </ul>
+          <div class="flex flex-wrap items-center gap-1.5">
+            <span class="text-xs font-medium">{t('settings.composition.signatureInlineAssets')}</span>
+            {#each inlineUploadIds as id (id)}
+              <span class="inline-flex max-w-full items-center gap-1 rounded-md border border-border bg-background px-2 py-1 text-xs">
+                {#if imageUrls[id]}
+                  <img src={imageUrls[id]} alt="" class="size-5 shrink-0 rounded border border-border object-cover" />
+                {:else}
+                  <ImageIcon class="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                {/if}
+                <span class="max-w-[12rem] truncate font-mono">{uploadNames[id] || id}</span>
+                <IconButton label={t('settings.composition.signatureRemoveImage', { name: uploadNames[id] || id })} size="sm" onclick={() => removeInline(id)}><X class="size-3.5" aria-hidden="true" /></IconButton>
+              </span>
+            {/each}
           </div>
         {/if}
         <label class="flex flex-col gap-1">
@@ -365,7 +364,7 @@
       </div>
     </div>
 
-    <div class="mt-3 flex flex-wrap items-center justify-end gap-2 border-t border-border pt-3">
+    {#snippet footer()}
       {#if sigDirty}
         <Button variant="ghost" size="sm" disabled={savingSig} onclick={loadSignature}>{t('settings.discardChanges')}</Button>
       {/if}
@@ -373,6 +372,6 @@
         {#if !savingSig}<Save class="size-4" aria-hidden="true" />{/if}
         {savingSig ? t('settings.savingSection') : t('settings.composition.signatureSave')}
       </Button>
-    </div>
-  </section>
+    {/snippet}
+  </SettingsCard>
 </div>
