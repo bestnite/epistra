@@ -1348,6 +1348,7 @@
     color: var(--muted-foreground);
     font-size: 0.875rem;
     cursor: pointer;
+    transition: background-color var(--dur) var(--ease), border-color var(--dur) var(--ease), color var(--dur) var(--ease);
   }
   .settings-mobile-nav button.active { background: var(--primary); border-color: var(--primary); color: var(--primary-foreground); }
   .settings-layout { flex: 1; min-height: 0; display: flex; }
@@ -1381,7 +1382,14 @@
   .settings-nav-top.active { background: var(--muted); color: var(--foreground); font-weight: 500; }
   .settings-nav-top svg { width: 16px; height: 16px; flex: 0 0 auto; }
   .settings-nav-label { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .settings-nav-caret { width: 14px !important; height: 14px !important; margin-left: auto; opacity: 0.55; }
+  .settings-nav-caret {
+    width: 14px !important;
+    height: 14px !important;
+    margin-left: auto;
+    opacity: 0.55;
+    transition: transform var(--dur) var(--ease);
+  }
+  .settings-nav-top.active .settings-nav-caret { transform: rotate(90deg); }
   .settings-nav-sub {
     display: flex;
     flex-direction: column;
