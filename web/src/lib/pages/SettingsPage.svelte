@@ -6,6 +6,8 @@
   import { app } from '$lib/state.svelte';
   import { router } from '$lib/router.svelte';
   import { cn } from '$lib/utils';
+  import { motionDuration } from '$lib/motion';
+  import { slide } from 'svelte/transition';
   import Button from '$lib/components/ui/Button.svelte';
   import IconButton from '$lib/components/ui/IconButton.svelte';
   import Select from '$lib/components/ui/Select.svelte';
@@ -24,7 +26,7 @@
   import Banner from '$lib/components/ui/Banner.svelte';
   import {
     ArrowLeft, RefreshCw, SlidersHorizontal, BookOpen, PencilLine, AtSign, BellRing,
-    Sparkles, Activity, Server, LockKeyhole, ChevronDown, ChevronRight
+    Sparkles, Activity, Server, LockKeyhole, ChevronRight
   } from '@lucide/svelte';
 
   type SectionKey =
@@ -573,14 +575,15 @@
             >
               <Icon class="size-4 shrink-0" aria-hidden="true" />
               <span class="settings-nav-label">{t(`settings.section.${s.key}`)}</span>
-              {#if section === s.key}
-                <ChevronDown class="settings-nav-caret" aria-hidden="true" />
-              {:else}
-                <ChevronRight class="settings-nav-caret" aria-hidden="true" />
-              {/if}
+              <ChevronRight class={cn('settings-nav-caret', section === s.key && 'active')} aria-hidden="true" />
             </button>
             {#if section === s.key}
-              <div class="settings-nav-sub" role="group" aria-label={t(`settings.section.${s.key}`)}>
+              <div
+                class="settings-nav-sub"
+                role="group"
+                aria-label={t(`settings.section.${s.key}`)}
+                transition:slide={{ duration: motionDuration(160) }}
+              >
                 {#each subnav as item (item.id)}
                   <button
                     type="button"
