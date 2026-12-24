@@ -87,7 +87,7 @@
   let seq = 0;
   let activeId: string | null = null;
   let markTimer: ReturnType<typeof setTimeout> | null = null;
-  const autoReadInFlight = new Set<string>();
+  const autoReadInFlight = new Map<string, Promise<void>>();
 
   // Frame state
   let frame = $state<HTMLIFrameElement | null>(null);
@@ -374,10 +374,19 @@
 
   const grantStates = new Map<string, GrantState>();
   let destroyed = false;
+  const CALIBRATE_DELAY_MS = 800;
+  const CALIBRATE_RETRY_BASE_MS = 250;
+  const CALIBRATE_MAX_RETRIES = 4;
   let calibrateTimer: ReturnType<typeof setTimeout> | null = null;
+  let calibrateRetries = 0;
+  let calibrateDeferred = false;
   let activeRefresh: Promise<void> | null = null;
   let activeRefreshId: string | null = null;
   let activeRefreshMarker: symbol | null = null;
+  let activeRefreshAgain = false;
+  let activeRefreshShowError = false;
+  let refreshDeferred = false;
+  let refreshDeferredShowError = false;
   let reloadWhenVisible = false;
 
   function isActiveMessage(id: string): boolean {
@@ -420,6 +429,7 @@
     if (!state) return;
     state.pending = Math.max(0, state.pending - 1);
     if (state.pending === 0 && state.revokeRequested) void runRevoke(id, state);
+    rearmDeferredDetailWork();
   }
 
   function runRevoke(id: string, state: GrantState): Promise<void> {
@@ -434,6 +444,7 @@
           state.maybe = false;
           state.revokeRequested = false;
           invalidateCachedMessage(id);
+          rearmDeferredDetailWork();
           if (isActiveMessage(id) && detail?.message.id === id) {
             // The active view may still show the granted viewer; reload it
             // after the revoke promise settles.
@@ -476,6 +487,43 @@
       clearTimeout(calibrateTimer);
       calibrateTimer = null;
     }
+  }
+
+  function resetCalibrateState(): void {
+    clearCalibrateTimer();
+    calibrateRetries = 0;
+    calibrateDeferred = false;
+  }
+
+  function resetRefreshWork(): void {
+    activeRefreshAgain = false;
+    activeRefreshShowError = false;
+    refreshDeferred = false;
+    refreshDeferredShowError = false;
+  }
+
+  function rearmDeferredDetailWork(): void {
+    if (destroyed) return;
+    if (refreshDeferred && activeId && detail && detail.message.id === activeId && !loading && !hasPendingDetailMutation()) {
+      const showError = refreshDeferredShowError;
+      refreshDeferred = false;
+      refreshDeferredShowError = false;
+      void refreshActiveDetail(showError);
+    }
+    if (!calibrateDeferred || calibrateTimer) return;
+    const id = activeId;
+    if (!id || !detail || detail.message.id !== id) {
+      calibrateDeferred = false;
+      return;
+    }
+    if (document.hidden) {
+      calibrateDeferred = false;
+      reloadWhenVisible = true;
+      return;
+    }
+    if (loading || hasPendingDetailMutation() || hasRemoteGrantActivity(id)) return;
+    calibrateDeferred = false;
+    scheduleCalibrateActive();
   }
 
   function cancelFrameImages() {
@@ -523,7 +571,11 @@
     const token = ++seq;
     reloadWhenVisible = false;
     clearMarkTimer();
-    clearCalibrateTimer();
+    resetCalibrateState();
+    resetRefreshWork();
+    activeRefresh = null;
+    activeRefreshId = null;
+    activeRefreshMarker = null;
     resetMessageUi();
     const cached = getCachedDetail(id);
     if (cached) {
@@ -537,6 +589,7 @@
       if (token !== seq) return;
       if (cached.fresh) scheduleMarkRead();
       else void refreshActiveDetail(false);
+      rearmDeferredDetailWork();
       return;
     }
     detail = null;
@@ -578,69 +631,137 @@
       await tick();
       if (token !== seq) return;
       scheduleMarkRead();
+      rearmDeferredDetailWork();
     } catch (err) {
       if (token !== seq) return;
       loading = false;
       loadError = localizeError(err);
+      rearmDeferredDetailWork();
     }
+  }
+
+  function deferActiveRefresh(showError: boolean): void {
+    refreshDeferred = true;
+    if (showError || activeRefreshShowError) refreshDeferredShowError = true;
+    activeRefreshAgain = false;
+    activeRefreshShowError = false;
   }
 
   function refreshActiveDetail(showError = false): Promise<void> {
     const id = activeId;
     if (!id || !detail || detail.message.id !== id || destroyed) return Promise.resolve();
-    if (activeRefresh && activeRefreshId === id) return activeRefresh;
-    const generation = readerCacheGeneration();
-    const token = seq;
+    if (activeRefresh && activeRefreshId === id) {
+      activeRefreshAgain = true;
+      if (showError) activeRefreshShowError = true;
+      return activeRefresh;
+    }
+    if (loading || hasPendingDetailMutation()) {
+      deferActiveRefresh(showError);
+      return Promise.resolve();
+    }
+    if (refreshDeferred) {
+      showError = showError || refreshDeferredShowError;
+      refreshDeferred = false;
+      refreshDeferredShowError = false;
+    }
     const marker = Symbol('reader-refresh');
     activeRefreshMarker = marker;
+    let showErr = showError || activeRefreshShowError;
+    let token = seq;
+    activeRefreshAgain = false;
+    activeRefreshShowError = false;
     const task = (async () => {
       try {
-        await waitForRevoke(id);
-        if (token !== seq || !isActiveMessage(id) || detail?.message.id !== id) return;
-        const raw = await readDetail(id, api.messages.get);
-        if (token !== seq || !isActiveMessage(id) || detail?.message.id !== id) return;
-        if (!isReaderCacheGenerationValid(generation)) {
-          if (isActiveMessage(id)) {
-            activeRefresh = null;
-            activeRefreshId = null;
-            activeRefreshMarker = null;
-            void refreshActiveDetail(showError);
+        while (true) {
+          if (activeRefreshAgain) {
+            if (activeRefreshShowError) showErr = true;
+            activeRefreshShowError = false;
+            activeRefreshAgain = false;
           }
-          return;
-        }
-        if (hasPendingDetailMutation() || loading) return;
-        const fresh = normalizeDetail(raw);
-        let settings = readerSettingsFromDetail(fresh);
-        let settingsResolved = Boolean(settings);
-        if (!settings) {
-          const loaded = await fetchReaderSettings(fresh.message.mailboxId);
-          if (token !== seq || !isActiveMessage(id) || detail?.message.id !== id) return;
-          if (!isReaderCacheGenerationValid(generation)) return;
-          if (loaded) {
-            settings = loaded;
-            settingsResolved = true;
-          } else {
-            settings = eff;
+          token = seq;
+          if (destroyed || activeId !== id || detail?.message.id !== id) return;
+          if (loading || hasPendingDetailMutation()) {
+            deferActiveRefresh(showErr);
+            return;
           }
+          const generation = readerCacheGeneration();
+          await waitForRevoke(id);
+          if (destroyed || token !== seq || activeId !== id || detail?.message.id !== id) return;
+          if (loading || hasPendingDetailMutation()) {
+            deferActiveRefresh(showErr);
+            return;
+          }
+          const raw = await readDetail(id, api.messages.get);
+          if (destroyed || token !== seq || activeId !== id || detail?.message.id !== id) return;
+          if (!isReaderCacheGenerationValid(generation)) {
+            if (loading || hasPendingDetailMutation()) {
+              deferActiveRefresh(showErr);
+              return;
+            }
+            continue;
+          }
+          if (hasPendingDetailMutation() || loading) {
+            deferActiveRefresh(showErr);
+            return;
+          }
+          const fresh = normalizeDetail(raw);
+          let settings = readerSettingsFromDetail(fresh);
+          let settingsResolved = Boolean(settings);
+          if (!settings) {
+            const loaded = await fetchReaderSettings(fresh.message.mailboxId);
+            if (destroyed || token !== seq || activeId !== id || detail?.message.id !== id) return;
+            if (!isReaderCacheGenerationValid(generation)) {
+              if (loading || hasPendingDetailMutation()) {
+                deferActiveRefresh(showErr);
+                return;
+              }
+              continue;
+            }
+            if (loading || hasPendingDetailMutation()) {
+              deferActiveRefresh(showErr);
+              return;
+            }
+            if (loaded) {
+              settings = loaded;
+              settingsResolved = true;
+            } else {
+              settings = eff;
+            }
+          }
+          if (hasPendingDetailMutation() || loading) {
+            deferActiveRefresh(showErr);
+            return;
+          }
+          const keepMode = contentMode;
+          detail = fresh;
+          contentMode = keepMode;
+          eff = settings;
+          noteTemporaryGrantFromDetail(fresh);
+          if (settingsResolved && isCacheableDetail(fresh) && !hasRemoteGrantActivity(id)) putCachedDetail(fresh, settings);
+          else invalidateCachedMessage(id);
+          if (detail.message.unread && !markTimer) scheduleMarkRead();
+          if (!activeRefreshAgain) return;
         }
-        if (hasPendingDetailMutation()) return;
-        const keepMode = contentMode;
-        detail = fresh;
-        contentMode = keepMode;
-        eff = settings;
-        noteTemporaryGrantFromDetail(fresh);
-        if (settingsResolved && isCacheableDetail(fresh) && !hasRemoteGrantActivity(id)) putCachedDetail(fresh, settings);
-        else invalidateCachedMessage(id);
-        if (detail.message.unread && !markTimer) scheduleMarkRead();
       } catch (err) {
-        if (showError && token === seq && isActiveMessage(id)) {
+        if (showErr && token === seq && isActiveMessage(id)) {
           app.toast({ title: localizeError(err), variant: 'destructive' });
+        }
+        if (token === seq && activeRefreshAgain && !destroyed && activeId === id && detail?.message.id === id) {
+          activeRefreshAgain = false;
+          refreshDeferred = true;
+          if (activeRefreshShowError) refreshDeferredShowError = true;
+          activeRefreshShowError = false;
+          setTimeout(() => {
+            if (!destroyed) rearmDeferredDetailWork();
+          }, 0);
         }
       } finally {
         if (activeRefreshMarker === marker) {
           activeRefresh = null;
           activeRefreshId = null;
           activeRefreshMarker = null;
+          activeRefreshAgain = false;
+          activeRefreshShowError = false;
         }
       }
     })();
@@ -649,16 +770,37 @@
     return task;
   }
 
-  function scheduleCalibrateActive(): void {
-    if (!activeId || !detail) return;
+  function armCalibrate(delay: number): void {
     clearCalibrateTimer();
     calibrateTimer = setTimeout(() => {
       calibrateTimer = null;
       const id = activeId;
-      if (document.hidden || !id || !detail || detail.message.id !== id || loading || hasPendingDetailMutation()) return;
-      if (hasRemoteGrantActivity(id)) return;
+      if (destroyed || !id || !detail || detail.message.id !== id) return;
+      if (document.hidden) {
+        calibrateDeferred = false;
+        calibrateRetries = 0;
+        reloadWhenVisible = true;
+        return;
+      }
+      if (loading || hasPendingDetailMutation() || hasRemoteGrantActivity(id)) {
+        calibrateDeferred = true;
+        if (calibrateRetries < CALIBRATE_MAX_RETRIES) {
+          calibrateRetries += 1;
+          armCalibrate(Math.min(CALIBRATE_DELAY_MS, CALIBRATE_RETRY_BASE_MS * calibrateRetries));
+        }
+        return;
+      }
+      calibrateDeferred = false;
+      calibrateRetries = 0;
       void refreshActiveDetail(false);
-    }, 800);
+    }, delay);
+  }
+
+  function scheduleCalibrateActive(): void {
+    if (!activeId || !detail) return;
+    calibrateDeferred = false;
+    calibrateRetries = 0;
+    armCalibrate(CALIBRATE_DELAY_MS);
   }
 
   function onResourceEvent(event: ResourceEvent): void {
@@ -669,7 +811,8 @@
     if (event.kind === 'reset') {
       seq += 1;
       clearMarkTimer();
-      clearCalibrateTimer();
+      resetCalibrateState();
+      resetRefreshWork();
       activeRefresh = null;
       activeRefreshId = null;
       activeRefreshMarker = null;
@@ -686,6 +829,8 @@
       if (event.kind === 'purge' && event.op === 'remove' && detail) {
         seq++;
         clearMarkTimer();
+        resetCalibrateState();
+        resetRefreshWork();
         revokeFrameBlobs();
         detail = null;
         loading = false;
@@ -700,6 +845,8 @@
           if (document.hidden) {
             detail = null;
             reloadWhenVisible = true;
+            resetCalibrateState();
+            resetRefreshWork();
           } else void loadDetail(activeId);
         }
         return;
@@ -765,8 +912,7 @@
     const prevUnread = detail.message.unread;
     const handle = onoptimistic?.(id, 'read') ?? null;
     applyLocalFlagOp(id, 'read');
-    autoReadInFlight.add(id);
-    void (async () => {
+    const task = (async () => {
       try {
         const res = await api.messages.mutate({ ids: [id], op: 'read' }, mailboxId);
         const r = res.results?.find((x) => x.id === id) ?? res.results?.[0];
@@ -783,10 +929,13 @@
         handle?.rollback();
         if (detail?.message.id === id) rollbackLocalFlagOp(id, 'read', prevUnread, false);
         app.toast({ title: t('reader.markReadFailed', { reason: localizeError(err) }), variant: 'destructive' });
-      } finally {
-        autoReadInFlight.delete(id);
       }
     })();
+    autoReadInFlight.set(id, task);
+    const cleanup = () => {
+      if (autoReadInFlight.get(id) === task) autoReadInFlight.delete(id);
+    };
+    void task.then(cleanup, cleanup);
   }
 
   async function refreshViewer() {
@@ -837,7 +986,8 @@
     const prev = activeId;
     activeId = id;
     clearMarkTimer();
-    clearCalibrateTimer();
+    resetCalibrateState();
+    resetRefreshWork();
     activeRefresh = null;
     activeRefreshId = null;
     activeRefreshMarker = null;
@@ -917,7 +1067,8 @@
     destroyed = true;
     seq += 1;
     clearMarkTimer();
-    clearCalibrateTimer();
+    resetCalibrateState();
+    resetRefreshWork();
     if (hoverTimer) clearTimeout(hoverTimer);
     revokeFrameBlobs();
     requestRevoke(activeId);
@@ -931,9 +1082,12 @@
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (headersOpen || linkDialog.open || trashConfirm || moveOpen || unsubOpen || relatedOpen || muteOpen || receiptOpen || ruleDlg.open) return;
       const k = e.key.toLowerCase();
-      if (k === 'r') { e.preventDefault(); void startDraft('reply'); }
-      else if (k === 'a') { e.preventDefault(); void startDraft('reply_all'); }
-      else if (k === 'f' || k === 'u') {
+      if (k === 'r' || k === 'a') {
+        if (draftBusy) return;
+        e.preventDefault();
+        void startDraft(k === 'r' ? 'reply' : 'reply_all');
+      } else if (k === 'f' || k === 'u') {
+        if (!caps.flags || actionBusy) return;
         e.preventDefault();
         void mutateOne(k === 'f' ? (detail.message.flagged ? 'unflag' : 'flag') : (detail.message.unread ? 'read' : 'unread'));
       }
@@ -968,45 +1122,56 @@
   async function mutateOne(op: 'read' | 'unread' | 'flag' | 'unflag' | 'archive' | 'trash' | 'junk' | 'not_junk' | 'move' | 'add_label' | 'remove_label', folderId?: string, silent = false) {
     if (!detail || actionBusy) return false;
     const id = detail.message.id;
-    const prevUnread = detail.message.unread;
-    const prevFlagged = detail.message.flagged;
-    const optimisticOp: FlagMutationOp | null =
-      op === 'read' || op === 'unread' || op === 'flag' || op === 'unflag' ? op : null;
+    const mailboxId = detail.message.mailboxId;
     actionBusy = op;
-    const handle = optimisticOp ? onoptimistic?.(id, optimisticOp) : null;
-    if (optimisticOp) applyLocalFlagOp(id, optimisticOp);
     try {
-      const res = await api.messages.mutate({ ids: [id], op, folderId }, detail.message.mailboxId);
-      const r = res.results?.find((x) => x.id === id) ?? res.results?.[0];
-      if (!r || !r.ok) {
+      // Wait for a pending automatic read of the same message so the manual
+      // mutation is sent after it and neither write can overwrite the other.
+      const autoRead = autoReadInFlight.get(id);
+      if (autoRead) {
+        try { await autoRead; } catch { /* auto read reports its own failure */ }
+      }
+      if (destroyed || !detail || detail.message.id !== id) return false;
+      const prevUnread = detail.message.unread;
+      const prevFlagged = detail.message.flagged;
+      const optimisticOp: FlagMutationOp | null =
+        op === 'read' || op === 'unread' || op === 'flag' || op === 'unflag' ? op : null;
+      const handle = optimisticOp ? onoptimistic?.(id, optimisticOp) : null;
+      if (optimisticOp) applyLocalFlagOp(id, optimisticOp);
+      try {
+        const res = await api.messages.mutate({ ids: [id], op, folderId }, mailboxId);
+        const r = res.results?.find((x) => x.id === id) ?? res.results?.[0];
+        if (!r || !r.ok) {
+          handle?.rollback();
+          if (optimisticOp) rollbackLocalFlagOp(id, optimisticOp, prevUnread, prevFlagged);
+          const reason = r?.error || (r?.unsupported ? t('error.unsupported') : t('error.generic'));
+          if (op === 'read' && silent) app.toast({ title: t('reader.markReadFailed', { reason }), variant: 'destructive' });
+          else app.toast({ title: t('reader.actionFailed', { reason }), variant: 'destructive' });
+          return false;
+        }
+        handle?.commit();
+        onchanged?.({ id, op, folderId });
+        if (!silent) {
+          if (op === 'read') app.toast({ title: t('reader.markedRead'), duration: 2200 });
+          else if (op === 'unread') app.toast({ title: t('reader.markedUnread'), duration: 2200 });
+          else if (op === 'archive') app.toast({ title: t('reader.archiveDone'), duration: 2200 });
+          else if (op === 'junk') app.toast({ title: t('actions.markedJunk'), duration: 2200 });
+          else if (op === 'not_junk') app.toast({ title: t('actions.markedNotJunk'), duration: 2200 });
+        }
+        if (isActiveMessage(id) && (op === 'archive' || op === 'trash' || op === 'junk' || op === 'not_junk' || op === 'move')) {
+          onclose?.();
+        }
+        return true;
+      } catch (err) {
         handle?.rollback();
         if (optimisticOp) rollbackLocalFlagOp(id, optimisticOp, prevUnread, prevFlagged);
-        const reason = r?.error || (r?.unsupported ? t('error.unsupported') : t('error.generic'));
-        if (op === 'read' && silent) app.toast({ title: t('reader.markReadFailed', { reason }), variant: 'destructive' });
-        else app.toast({ title: t('reader.actionFailed', { reason }), variant: 'destructive' });
+        const reason = localizeError(err);
+        app.toast({ title: op === 'read' && silent ? t('reader.markReadFailed', { reason }) : t('reader.actionFailed', { reason }), variant: 'destructive' });
         return false;
       }
-      handle?.commit();
-      onchanged?.({ id, op, folderId });
-      if (!silent) {
-        if (op === 'read') app.toast({ title: t('reader.markedRead'), duration: 2200 });
-        else if (op === 'unread') app.toast({ title: t('reader.markedUnread'), duration: 2200 });
-        else if (op === 'archive') app.toast({ title: t('reader.archiveDone'), duration: 2200 });
-        else if (op === 'junk') app.toast({ title: t('actions.markedJunk'), duration: 2200 });
-        else if (op === 'not_junk') app.toast({ title: t('actions.markedNotJunk'), duration: 2200 });
-      }
-      if (isActiveMessage(id) && (op === 'archive' || op === 'trash' || op === 'junk' || op === 'not_junk' || op === 'move')) {
-        onclose?.();
-      }
-      return true;
-    } catch (err) {
-      handle?.rollback();
-      if (optimisticOp) rollbackLocalFlagOp(id, optimisticOp, prevUnread, prevFlagged);
-      const reason = localizeError(err);
-      app.toast({ title: op === 'read' && silent ? t('reader.markReadFailed', { reason }) : t('reader.actionFailed', { reason }), variant: 'destructive' });
-      return false;
     } finally {
       actionBusy = '';
+      rearmDeferredDetailWork();
     }
   }
 
@@ -1824,6 +1989,7 @@
       if (isActiveMessage(id)) receiptResult = { status: 'failed', detail: localizeError(err) };
     } finally {
       receiptBusy = false;
+      rearmDeferredDetailWork();
     }
   }
 
