@@ -281,13 +281,19 @@ func (r *folderRepo) UpdateFolderCounts(ctx context.Context, mailboxID, provider
 }
 
 func (r *folderRepo) AdjustFolderUnread(ctx context.Context, mailboxID, providerID string, delta int, updatedAt time.Time) error {
-	if delta == 0 {
+	return r.AdjustFolderCounts(ctx, mailboxID, providerID, delta, 0, updatedAt)
+}
+
+func (r *folderRepo) AdjustFolderCounts(ctx context.Context, mailboxID, providerID string, unreadDelta, totalDelta int, updatedAt time.Time) error {
+	if unreadDelta == 0 && totalDelta == 0 {
 		return nil
 	}
 	_, err := r.s.exec(ctx, `UPDATE folders
-		SET unread_count = MAX(unread_count + ?, 0), updated_at = ?
+		SET unread_count = MAX(unread_count + ?, 0),
+			total_count = MAX(total_count + ?, 0),
+			updated_at = ?
 		WHERE mailbox_id = ? AND provider_id = ? AND counts_known = 1`,
-		delta, ms(updatedAt), mailboxID, providerID)
+		unreadDelta, totalDelta, ms(updatedAt), mailboxID, providerID)
 	return err
 }
 

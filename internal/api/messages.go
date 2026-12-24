@@ -995,7 +995,7 @@ func (s *Server) mutateItem(ctx context.Context, core *app.Core, mb *domain.Mail
 		err = prov.Mutate(opCtx, item.providerID, mutation)
 	}
 	cancel()
-	s.recordMutationOutcome(ctx, core, mb.ID, op, item, err, results)
+	s.recordMutationOutcome(ctx, core, mb.ID, op, item, mutation, err, results)
 }
 
 func (s *Server) mutateBatchGroup(ctx context.Context, core *app.Core, mb *domain.Mailbox, prov domain.Provider, mutator domain.BatchMutator, setupCtx context.Context, items []queuedMutation, mutation domain.Mutation, op string, results []mutationResult) {
@@ -1038,7 +1038,7 @@ func (s *Server) mutateBatchGroup(ctx context.Context, core *app.Core, mb *domai
 	cancel()
 	if len(perItem) == len(items) {
 		for i, item := range items {
-			s.recordMutationOutcome(ctx, core, mb.ID, op, item, perItem[i], results)
+			s.recordMutationOutcome(ctx, core, mb.ID, op, item, mutation, perItem[i], results)
 		}
 		return
 	}
@@ -1078,19 +1078,43 @@ func mutationBatchFallbackAllowed(err error) bool {
 	return true
 }
 
-func (s *Server) recordMutationOutcome(ctx context.Context, core *app.Core, mailboxID, op string, item queuedMutation, err error, results []mutationResult) {
+func (s *Server) recordMutationOutcome(ctx context.Context, core *app.Core, mailboxID, op string, item queuedMutation, mutation domain.Mutation, err error, results []mutationResult) {
 	res := mutationResult{ID: item.id}
 	if err != nil {
 		res.Error = providerErrorCategory(err)
 		res.Unsupported = errors.Is(err, domain.ErrUnsupported)
 	} else {
-		maintainMutationCache(ctx, core, item.id, mailboxID, op)
+		maintainMutationCacheWithFolder(ctx, core, item.id, mailboxID, op, mutation.FolderID)
 		res.OK = true
 	}
 	results[item.idx] = res
 }
 
 func maintainMutationCache(ctx context.Context, core *app.Core, id, mailboxID, op string) {
+	maintainMutationCacheWithFolder(ctx, core, id, mailboxID, op, "")
+}
+
+type folderCountDelta struct {
+	unread int
+	total  int
+}
+
+func addFolderCountDelta(deltas map[string]folderCountDelta, providerID string, unread, total int) {
+	if providerID == "" {
+		return
+	}
+	cur := deltas[providerID]
+	cur.unread += unread
+	cur.total += total
+	deltas[providerID] = cur
+}
+
+// maintainMutationCacheWithFolder keeps the local cache consistent after the
+// provider accepted a mutation. targetFolderID is the resolved provider folder
+// id for move, add_label and remove_label. Folder counts are shifted in the
+// same step so sidebar badges reflect local changes before the next flagsync,
+// which remains the authoritative source.
+func maintainMutationCacheWithFolder(ctx context.Context, core *app.Core, id, mailboxID, op, targetFolderID string) {
 	// Best-effort cache maintenance after the provider accepted the change.
 	switch op {
 	case "read", "unread", "flag", "unflag":
@@ -1121,10 +1145,82 @@ func maintainMutationCache(ctx context.Context, core *app.Core, id, mailboxID, o
 				}
 			}
 		}
-	case "archive", "trash", "junk", "not_junk", "move", "remove_label":
+	case "archive", "trash", "junk", "not_junk", "remove_label":
+		// The cached row is dropped, so it leaves every folder it was cached
+		// in. Provider-side destination folders are not part of the request
+		// for these ops, so only source folders are adjusted here; the next
+		// flagsync snapshot reconciles the rest.
+		if meta := cachedMutationMeta(ctx, core, id, mailboxID); meta != nil {
+			deltas := removeFromFoldersDelta(meta)
+			applyFolderCountDeltas(ctx, core, mailboxID, deltas)
+		}
+		_ = core.Store.Messages().DeleteMessage(ctx, id)
+	case "move":
+		// The cached row is dropped from its source folders and added to the
+		// target folder; summed per folder, a move to an already present
+		// folder cancels out.
+		if meta := cachedMutationMeta(ctx, core, id, mailboxID); meta != nil {
+			deltas := removeFromFoldersDelta(meta)
+			addFolderCountDelta(deltas, targetFolderID, messageUnreadDelta(meta), 1)
+			applyFolderCountDeltas(ctx, core, mailboxID, deltas)
+		}
 		_ = core.Store.Messages().DeleteMessage(ctx, id)
 	case "add_label":
-		// Retain the row; membership will refresh on the next sync.
+		// Retain the row; membership will refresh on the next sync. Skip the
+		// count shift when the cached message already belongs to the target.
+		if targetFolderID == "" {
+			return
+		}
+		meta := cachedMutationMeta(ctx, core, id, mailboxID)
+		if meta == nil {
+			return
+		}
+		for _, folderID := range meta.FolderIDs {
+			if folderID == targetFolderID {
+				return
+			}
+		}
+		deltas := map[string]folderCountDelta{}
+		addFolderCountDelta(deltas, targetFolderID, messageUnreadDelta(meta), 1)
+		applyFolderCountDeltas(ctx, core, mailboxID, deltas)
+		// Track the new membership locally so a repeated add_label stays a
+		// no-op instead of shifting counts twice before the next sync.
+		next := append(append([]string(nil), meta.FolderIDs...), targetFolderID)
+		_ = core.Store.Messages().SetFolderMembership(ctx, id, next)
+	}
+}
+
+func cachedMutationMeta(ctx context.Context, core *app.Core, id, mailboxID string) *domain.MessageMeta {
+	meta, err := core.Store.Messages().GetMessage(ctx, id)
+	if err != nil || meta == nil || meta.MailboxID != mailboxID {
+		return nil
+	}
+	return meta
+}
+
+func messageUnreadDelta(meta *domain.MessageMeta) int {
+	if meta.Unread {
+		return 1
+	}
+	return 0
+}
+
+func removeFromFoldersDelta(meta *domain.MessageMeta) map[string]folderCountDelta {
+	deltas := make(map[string]folderCountDelta)
+	unread := -messageUnreadDelta(meta)
+	for _, folderID := range meta.FolderIDs {
+		addFolderCountDelta(deltas, folderID, unread, -1)
+	}
+	return deltas
+}
+
+func applyFolderCountDeltas(ctx context.Context, core *app.Core, mailboxID string, deltas map[string]folderCountDelta) {
+	now := time.Now().UTC()
+	for providerID, d := range deltas {
+		if d.unread == 0 && d.total == 0 {
+			continue
+		}
+		_ = core.Store.Folders().AdjustFolderCounts(ctx, mailboxID, providerID, d.unread, d.total, now)
 	}
 }
 

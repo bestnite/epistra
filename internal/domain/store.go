@@ -93,6 +93,11 @@ type FolderRepo interface {
 	// result never drops below zero. A later flagsync snapshot remains the
 	// authoritative value.
 	AdjustFolderUnread(ctx context.Context, mailboxID, providerID string, delta int, updatedAt time.Time) error
+	// AdjustFolderCounts shifts one folder's unread and total counts by the
+	// given deltas without touching other folders. Unknown counts stay
+	// untouched and neither result drops below zero. A later flagsync
+	// snapshot remains the authoritative value.
+	AdjustFolderCounts(ctx context.Context, mailboxID, providerID string, unreadDelta, totalDelta int, updatedAt time.Time) error
 	DeleteFolders(ctx context.Context, mailboxID string) error
 }
 
