@@ -214,6 +214,99 @@ test('in-flight revalidations are shared across repeated calls and context switc
   }
 });
 
+test('a forced refresh runs another read after an in-flight refresh', async () => {
+  const first = deferred();
+  const second = deferred();
+  let calls = 0;
+  const h = harness(() => (++calls === 1 ? first.promise : second.promise), { calibrationDelayMs: 60_000 });
+  try {
+    h.cache.activate(ctx(), 2);
+    const initial = h.cache.revalidateActive();
+    const forced = h.cache.revalidateActive({ force: true });
+    assert.equal(forced, initial, 'the running loop absorbs the forced request');
+    assert.equal(h.calls.length, 1);
+    first.resolve(page([row('m2')], { exhausted: true }));
+    await sleep(0);
+    assert.equal(h.calls.length, 2, 'the forced request must trigger a fresh read');
+    second.resolve(page([row('m3')], { exhausted: true }));
+    const [, refreshed] = await Promise.all([initial, forced]);
+    assert.deepEqual(refreshed.rows.map((m) => m.id), ['m3']);
+    assert.equal(h.cache.activeSnapshot().dirty, false);
+  } finally { h.cleanup(); }
+});
+
+test('a busy list queues a forced refresh and coalesces concurrent forced calls', async () => {
+  const first = deferred();
+  const second = deferred();
+  const third = deferred();
+  let calls = 0;
+  const h = harness(() => [first, second, third][calls++].promise, { calibrationDelayMs: 60_000 });
+  try {
+    h.cache.activate(ctx(), 2);
+    const initial = h.cache.revalidateActive();
+    const f1 = h.cache.revalidateActive({ force: true });
+    const f2 = h.cache.revalidateActive({ force: true });
+    assert.equal(f1, initial);
+    assert.equal(f2, initial);
+    first.resolve(page([row('m2')], { exhausted: true }));
+    await sleep(0);
+    assert.equal(h.calls.length, 2, 'two forced requests share one follow-up read');
+    const f3 = h.cache.revalidateActive({ force: true });
+    assert.equal(f3, initial);
+    second.resolve(page([row('m2')], { exhausted: true }));
+    await sleep(0);
+    assert.equal(h.calls.length, 3, 'a forced request during the follow-up read runs once more');
+    third.resolve(page([row('m4'), row('m2')], { exhausted: true }));
+    const settled = await f3;
+    assert.deepEqual(settled.rows.map((m) => m.id), ['m4', 'm2']);
+    assert.equal(h.cache.activeSnapshot().dirty, false);
+  } finally { h.cleanup(); }
+});
+
+test('events during a follow-up read keep scheduling refreshes until the list is stable', async () => {
+  const responses = [deferred(), deferred(), deferred()];
+  let calls = 0;
+  const h = harness(() => responses[calls++].promise, { calibrationDelayMs: 60_000 });
+  try {
+    h.cache.activate(ctx(), 2);
+    const refresh = h.cache.revalidateActive();
+    h.emit({ kind: 'messages', ids: ['gone'], op: 'archive' });
+    responses[0].resolve(page([row('m2')], { exhausted: true }));
+    await sleep(0);
+    assert.equal(h.calls.length, 2, 'a revision bump during a read triggers a follow-up');
+    h.emit({ kind: 'messages', ids: ['gone'], op: 'archive' });
+    responses[1].resolve(page([row('m2')], { exhausted: true }));
+    await sleep(0);
+    assert.equal(h.calls.length, 3, 'a second bump during the follow-up must not be dropped');
+    responses[2].resolve(page([row('m3'), row('m2')], { exhausted: true }));
+    const settled = await refresh;
+    assert.deepEqual(settled.rows.map((m) => m.id), ['m3', 'm2']);
+    assert.equal(h.cache.activeSnapshot().dirty, false);
+    assert.equal(h.calls.length, 3, 'the loop stops once the list is stable');
+  } finally { h.cleanup(); }
+});
+
+test('a calibration tick during an in-flight refresh still revalidates the dirty list', async () => {
+  const first = deferred();
+  const second = deferred();
+  let calls = 0;
+  const h = harness(() => (++calls === 1 ? first.promise : second.promise));
+  try {
+    h.cache.activate(ctx(), 2);
+    const refresh = h.cache.revalidateActive();
+    h.emit({ kind: 'messages', ids: ['gone'], op: 'archive' });
+    await flushCalibration();
+    assert.equal(h.calls.length, 1, 'the calibration tick coalesces into the running refresh');
+    first.resolve(page([row('m2')], { exhausted: true }));
+    await sleep(0);
+    assert.equal(h.calls.length, 2, 'the refresh loop must still cover the dirty tick');
+    second.resolve(page([row('m2')], { exhausted: true }));
+    const settled = await refresh;
+    assert.deepEqual(settled.rows.map((m) => m.id), ['m2']);
+    assert.equal(h.cache.activeSnapshot().dirty, false);
+  } finally { h.cleanup(); }
+});
+
 test('pagination deduplicates, stores in the origin context, and survives switches', async () => {
   const more = deferred();
   const h = harness((query) => {

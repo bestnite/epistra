@@ -49,6 +49,7 @@ interface Entry {
   limit?: number;
   revision: number;
   refresh?: Promise<InboxSnapshot>;
+  refreshForce: boolean;
   more?: Promise<InboxSnapshot>;
   pending: Set<Mutation>;
   reads: Set<Mutation[]>;
@@ -144,7 +145,7 @@ export class InboxCache {
     this.activeKey = key;
     const entry: Entry = this.entries.get(key) ?? {
       ctx, data: { ...empty(key), loading: true, scrollTop: this.getScroll(key) },
-      revision: 0, pending: new Set(), reads: new Set()
+      revision: 0, refreshForce: false, pending: new Set(), reads: new Set()
     };
     entry.ctx = ctx;
     entry.limit = limit ?? this.defaultLimit;
@@ -193,19 +194,37 @@ export class InboxCache {
     const entry = this.entries.get(this.activeKey);
     if (!entry) return Promise.resolve(empty(''));
     const data = entry.data;
-    if (entry.refresh) return entry.refresh;
+    if (entry.refresh) {
+      // A forced call must not be absorbed by an in-flight read; the running
+      // loop schedules one more round once the current one settles.
+      if (force) entry.refreshForce = true;
+      return entry.refresh;
+    }
     if (!force && data.loaded && !data.dirty && this.now() - data.loadedAt < INBOX_FRESH_MS) {
       return Promise.resolve(this.view(entry));
     }
-    const revision = entry.revision;
-    entry.refresh = this.read(entry, false).then(async (snapshot) => {
-      // Coalesce hints during a read into one follow-up for the visible list.
-      if (this.entries.get(this.activeKey) === entry && revision !== entry.revision && !data.error) {
-        return this.read(entry, false);
+    let request: Promise<InboxSnapshot> | undefined;
+    request = (async () => {
+      let snapshot: InboxSnapshot = this.view(entry);
+      try {
+        for (;;) {
+          entry.refreshForce = false;
+          const revision = entry.revision;
+          snapshot = await this.read(entry, false);
+          const active = this.entries.get(this.activeKey) === entry;
+          // Keep revalidating the visible list until a round covers every
+          // hint it saw: a forced request that arrived while it was in flight,
+          // or a revision bumped by an event during a successful read.
+          if (!active || (!entry.refreshForce && (data.error || revision === entry.revision))) break;
+        }
+      } finally {
+        entry.refreshForce = false;
+        if (entry.refresh === request) entry.refresh = undefined;
       }
       return snapshot;
-    }).finally(() => { entry.refresh = undefined; });
-    return entry.refresh;
+    })();
+    entry.refresh = request;
+    return request;
   }
 
   loadMoreActive(): Promise<InboxSnapshot> {
