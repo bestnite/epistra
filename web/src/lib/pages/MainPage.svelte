@@ -110,8 +110,11 @@
   let moveSeq = 0;
 
   let listViewport = $state<HTMLDivElement | null>(null);
+  let drawerEl = $state<HTMLDivElement | null>(null);
   let mobileSidebarOpen = $state(false);
   let sidebarCollapsed = $state(false);
+  let sidebarAnimating = $state(false);
+  let paneEnter = $state<'' | 'reader' | 'list'>('');
   let composePickerOpen = $state(false);
   let composeDefaultMailboxId = $state('');
   let sidebarWidth = $state(SIDEBAR_DEFAULT);
@@ -145,6 +148,11 @@
   let prevSelected: string | null = null;
   let mediaQuery: MediaQueryList | null = null;
   let noticeDismissed = $state(false);
+  let sidebarAnimTimer: ReturnType<typeof setTimeout> | undefined;
+  let paneEnterTimer: ReturnType<typeof setTimeout> | undefined;
+  let drawerOpener: HTMLElement | null = null;
+  let drawerWasOpen = false;
+  let prevActiveReaderId: string | null | undefined;
 
   // URL-derived context
   const mailboxId = $derived(router.route.query.get('mailboxId') || '');
@@ -158,6 +166,50 @@
   const searchMode = $derived(router.route.path === '/search');
   const selectedDraftId = $derived(router.route.query.get('draft') || null);
   const activeReaderId = $derived(draftsMode ? selectedDraftId : selectedId);
+
+  // Single-pane list <-> reader switches get one entry animation. The first
+  // observed value is the initial route, so page load stays still.
+  $effect(() => {
+    const id = activeReaderId;
+    if (prevActiveReaderId === undefined) {
+      prevActiveReaderId = id;
+      return;
+    }
+    if (id === prevActiveReaderId) return;
+    const wasOpen = prevActiveReaderId !== null;
+    prevActiveReaderId = id;
+    // Switching directly between two messages keeps the reader mounted; only
+    // list <-> reader changes are pane switches.
+    if ((id !== null) === wasOpen) return;
+    paneEnter = id ? 'reader' : 'list';
+    if (paneEnterTimer) clearTimeout(paneEnterTimer);
+    paneEnterTimer = setTimeout(() => {
+      paneEnter = '';
+      paneEnterTimer = undefined;
+    }, 240);
+  });
+
+  // The drawer stays mounted while it is applicable so both open and close
+  // animate. Move focus into it on open and back to the opener on close.
+  $effect(() => {
+    if (mobileSidebarOpen) {
+      drawerWasOpen = true;
+      void tick().then(() => {
+        if (!mobileSidebarOpen) return;
+        drawerEl?.focus({ preventScroll: true });
+      });
+      return;
+    }
+    if (!drawerWasOpen) return;
+    drawerWasOpen = false;
+    const target = drawerOpener;
+    drawerOpener = null;
+    if (target?.isConnected) {
+      void tick().then(() => {
+        if (!mobileSidebarOpen && target.isConnected) target.focus({ preventScroll: true });
+      });
+    }
+  });
 
   const unified = $derived(!mailboxId && !folderId);
   const singlePane = $derived(isNarrow || layout === 'single');
@@ -513,7 +565,7 @@
     sidebarDrawer = drawerQuery.matches;
     const onDrawerMq = (e: MediaQueryListEvent) => {
       sidebarDrawer = e.matches;
-      if (e.matches) mobileSidebarOpen = false;
+      mobileSidebarOpen = false;
     };
     drawerQuery.addEventListener('change', onDrawerMq);
     try {
@@ -572,6 +624,8 @@
       releaseStatus();
       stopActiveViewTimer();
       deleteActiveView();
+      if (sidebarAnimTimer) clearTimeout(sidebarAnimTimer);
+      if (paneEnterTimer) clearTimeout(paneEnterTimer);
     };
   });
 
@@ -907,9 +961,29 @@
     router.navigate(buildHref({ filter: next === 'all' ? null : next }));
   }
 
+  function openMobileSidebar() {
+    const active = document.activeElement;
+    drawerOpener = active instanceof HTMLElement && !active.closest('.drawer') ? active : null;
+    mobileSidebarOpen = true;
+  }
+
   function toggleCollapse() {
+    const restoreFocus = document.activeElement instanceof Element &&
+      document.activeElement.closest('[data-sidebar-toggle]') !== null &&
+      document.activeElement.matches(':focus-visible');
     sidebarCollapsed = !sidebarCollapsed;
     try { localStorage.setItem('mail.sidebarCollapsed', sidebarCollapsed ? '1' : '0'); } catch { /* ignore */ }
+    sidebarAnimating = true;
+    if (sidebarAnimTimer) clearTimeout(sidebarAnimTimer);
+    sidebarAnimTimer = setTimeout(() => {
+      sidebarAnimating = false;
+      sidebarAnimTimer = undefined;
+    }, 240);
+    if (restoreFocus) {
+      void tick().then(() => {
+        document.querySelector<HTMLElement>('.sidebar [data-sidebar-toggle]')?.focus({ preventScroll: true });
+      });
+    }
   }
 
   function openCompose() {
@@ -1331,7 +1405,8 @@
   'mail-shell',
   singlePane && 'single-pane',
   singlePane && activeReaderId && 'show-reader',
-  mobileSidebarOpen && 'sidebar-open'
+  sidebarAnimating && 'sidebar-animating',
+  paneEnter && `pane-enter-${paneEnter}`
 )} style={`--sidebar-w:${effectiveSidebarWidth}px;--list-w:${effectiveListWidth}px`}>
   {#if sidebarDocked}
     <MailSidebar
@@ -1379,10 +1454,19 @@
     />
   {/if}
 
-  {#if mobileSidebarOpen}
-    <div class="fixed inset-0 z-40 flex" role="dialog" aria-modal="true" aria-label={t('sidebar.mailboxes')}>
-      <button type="button" class="absolute inset-0 cursor-default bg-black/45" onclick={() => { mobileSidebarOpen = false; }} aria-label={t('common.close')}></button>
-      <div class="relative z-10 h-full">
+  {#if !sidebarDocked}
+    <div
+      bind:this={drawerEl}
+      class={cn('drawer', mobileSidebarOpen && 'open')}
+      role={mobileSidebarOpen ? 'dialog' : undefined}
+      aria-modal={mobileSidebarOpen ? 'true' : undefined}
+      aria-hidden={!mobileSidebarOpen}
+      aria-label={t('sidebar.mailboxes')}
+      inert={!mobileSidebarOpen}
+      tabindex="-1"
+    >
+      <button type="button" class="drawer-scrim" onclick={() => { mobileSidebarOpen = false; }} aria-label={t('common.close')} tabindex="-1"></button>
+      <div class="drawer-panel">
         <MailSidebar
           {mailboxes}
           {status}
@@ -1430,7 +1514,7 @@
       listWidth={effectiveListWidth}
       {maxListWidth}
       showmenu={sidebarDrawer || singlePane}
-      onmenu={() => { mobileSidebarOpen = true; }}
+      onmenu={openMobileSidebar}
       onresize={setListWidth}
       onreset={resetListWidth}
     />
@@ -1446,7 +1530,7 @@
       listWidth={effectiveListWidth}
       {maxListWidth}
       showmenu={sidebarDrawer || singlePane}
-      onmenu={() => { mobileSidebarOpen = true; }}
+      onmenu={openMobileSidebar}
       oncompose={openCompose}
       onresize={setListWidth}
       onreset={resetListWidth}
@@ -1457,7 +1541,7 @@
     <section class="list-pane" aria-label={listTitle}>
       <header class="pane-head list-head">
         {#if sidebarDrawer || singlePane}
-          <IconButton label={t('app.menu')} onclick={() => { mobileSidebarOpen = true; }}>
+          <IconButton label={t('app.menu')} onclick={openMobileSidebar}>
             <Menu class="size-4" aria-hidden="true" />
           </IconButton>
         {/if}

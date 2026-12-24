@@ -41,7 +41,7 @@
   <Dialog.Portal>
     <Dialog.Overlay class="dialog-overlay" />
     <Dialog.Content
-      class={cn('dialog-content animate-in', widths[size], className)}
+      class={cn('dialog-content', widths[size], className)}
       interactOutsideBehavior={closeOnOutsideClick ? 'close' : 'ignore'}
     >
       <div class="dialog-header">

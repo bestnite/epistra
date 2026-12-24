@@ -168,6 +168,7 @@
     aria-orientation="vertical"
     tabindex="-1"
     class="menu-content fixed max-h-[min(70dvh,28rem)] overflow-y-auto"
+    class:menu-enter={positioned}
     style:left={`${posX}px`}
     style:top={`${posY}px`}
     style:visibility={positioned ? undefined : 'hidden'}

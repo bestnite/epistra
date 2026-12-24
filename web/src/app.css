@@ -23,8 +23,12 @@
   --ratio: 1.143;
   --measure: 68ch;
   --room: 1;
+  --dur-fast: 100ms;
   --dur: 120ms;
+  --dur-content: 160ms;
+  --dur-panel: 200ms;
   --ease: cubic-bezier(0.2, 0, 0, 1);
+  --ease-in: cubic-bezier(0.4, 0, 1, 1);
 
   /* lightness triple (OKLCH) */
   --ink: 14%;
@@ -204,7 +208,7 @@
   :focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
   ::selection { background: color-mix(in oklab, var(--primary) 19%, transparent); }
   @media (prefers-reduced-motion: reduce) {
-    :root { --dur: 0ms; }
+    :root { --dur-fast: 0ms; --dur: 0ms; --dur-content: 0ms; --dur-panel: 0ms; }
     *, *::before, *::after {
       animation-duration: 0.001ms !important;
       animation-iteration-count: 1 !important;
@@ -814,6 +818,9 @@
     flex: 0 0 56px;
     align-items: stretch;
   }
+  .sidebar.collapsed .rail-head,
+  .sidebar.collapsed .rail-body,
+  .sidebar.collapsed .rail-foot { width: 56px; }
   .sidebar.collapsed .rail-head {
     height: 56px;
     flex: 0 0 auto;
@@ -1471,24 +1478,55 @@
   .mail-shell.single-pane.show-reader .reader-pane { display: flex; flex: 1 1 auto; }
   .sync-card .spacer { flex: 1; }
 
+  /* ------------------------------------------------------------ drawer */
+  .drawer {
+    position: fixed;
+    inset: 0;
+    z-index: 40;
+    display: flex;
+    outline: none;
+    visibility: hidden;
+    transition: visibility 0s linear var(--dur-panel);
+  }
+  .drawer.open { visibility: visible; transition: visibility 0s linear 0s; }
+  .drawer-scrim {
+    position: absolute;
+    inset: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: var(--overlay);
+    cursor: default;
+    opacity: 0;
+    transition: opacity var(--dur-content) var(--ease);
+  }
+  .drawer.open .drawer-scrim { opacity: 1; }
+  .drawer-panel {
+    position: relative;
+    z-index: 1;
+    flex: 0 0 auto;
+    height: 100%;
+    width: var(--sidebar-w, 256px);
+    max-width: calc(100vw - 2rem);
+    transform: translateX(-100%);
+    transition: transform var(--dur-panel) var(--ease);
+  }
+  .drawer.open .drawer-panel { transform: none; }
+  .drawer-panel .sidebar {
+    position: relative;
+    inset: auto;
+    z-index: auto;
+    width: 100%;
+    height: 100%;
+    transform: none;
+    transition: none;
+    box-shadow: var(--shadow-pop);
+  }
+
   /* ------------------------------------------------------------ responsive */
   .scrim { display: none; }
   @media (max-width: 1120px) {
-    .sidebar {
-      position: fixed;
-      inset: 0 auto 0 0;
-      width: 272px;
-      transform: translateX(-100%);
-      transition: transform var(--dur) var(--ease);
-    }
-    .mail-shell.sidebar-open .sidebar { transform: translateX(0); box-shadow: var(--shadow-pop); }
-    .mail-shell.sidebar-open .scrim {
-      display: block;
-      position: fixed;
-      inset: 0;
-      z-index: 20;
-      background: var(--overlay);
-    }
+    .drawer-panel { width: 272px; }
     .sidebar-close { display: inline-flex; }
     .mobile-only { display: inline-flex; }
     .list-pane { flex: 0 0 var(--list-w, 360px); width: var(--list-w, 360px); }
@@ -1589,11 +1627,6 @@
 
 .reader-frame { width: 100%; border: 0; display: block; background: transparent; }
 
-.animate-in { animation: fade-in 120ms ease-out; }
-@keyframes fade-in {
-  from { opacity: 0; transform: translate(-50%, -48%); }
-  to { opacity: 1; transform: translate(-50%, -50%); }
-}
 .skeleton {
   background: linear-gradient(90deg, var(--muted) 25%, color-mix(in oklab, var(--muted) 55%, var(--accent)) 50%, var(--muted) 75%);
   background-size: 200% 100%;
@@ -1603,4 +1636,159 @@
 @keyframes shimmer {
   from { background-position: 200% 0; }
   to { background-position: -200% 0; }
+}
+
+/* ------------------------------------------------------------ motion */
+@keyframes motion-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes pane-in-right {
+  from { opacity: 0; transform: translateX(12px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes pane-in-left {
+  from { opacity: 0; transform: translateX(-12px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes reader-content-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes section-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes status-detail-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes motion-pop-in {
+  from { opacity: 0; transform: scale(0.98); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes motion-pop-out {
+  from { opacity: 1; transform: none; }
+  to { opacity: 0; transform: scale(0.98); }
+}
+@keyframes motion-context-in {
+  from { opacity: 0; transform: translateY(-2px) scale(0.98); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes tooltip-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes tooltip-out {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+@keyframes dialog-overlay-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes dialog-overlay-out {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+@keyframes dialog-content-in {
+  from { opacity: 0; transform: translate(-50%, -50%) translateY(8px) scale(0.98); }
+  to { opacity: 1; transform: translate(-50%, -50%) translateY(0) scale(1); }
+}
+@keyframes dialog-content-out {
+  from { opacity: 1; transform: translate(-50%, -50%) translateY(0) scale(1); }
+  to { opacity: 0; transform: translate(-50%, -50%) translateY(4px) scale(0.99); }
+}
+
+/* Sidebar expand/collapse: the width transition is only active during the
+   toggle so splitter dragging stays immediate. */
+.mail-shell.sidebar-animating .sidebar {
+  overflow: hidden;
+  transition: width var(--dur-panel) var(--ease), flex-basis var(--dur-panel) var(--ease);
+}
+.mail-shell.sidebar-animating .sidebar:not(.collapsed) .sidebar-head,
+.mail-shell.sidebar-animating .sidebar:not(.collapsed) .sidebar-body,
+.mail-shell.sidebar-animating .sidebar:not(.collapsed) .sidebar-foot,
+.mail-shell.sidebar-animating .sidebar:not(.collapsed) .sidebar-warning {
+  animation: motion-fade-in var(--dur-content) var(--ease) both;
+}
+.mail-shell.sidebar-animating .sidebar.collapsed .rail-head,
+.mail-shell.sidebar-animating .sidebar.collapsed .rail-body,
+.mail-shell.sidebar-animating .sidebar.collapsed .rail-foot {
+  animation: motion-fade-in var(--dur-fast) var(--ease) both;
+}
+
+/* Single-pane list <-> reader switch. MainPage only adds these classes after a
+   real selection change, so the initial page load does not animate. */
+.mail-shell.single-pane.pane-enter-reader .reader-pane {
+  animation: pane-in-right var(--dur-content) var(--ease) both;
+}
+.mail-shell.single-pane.pane-enter-list .list-pane {
+  animation: pane-in-left var(--dur-content) var(--ease) both;
+}
+
+/* Reader content entry. */
+.reader-article.reader-content-enter {
+  animation: reader-content-in var(--dur-content) var(--ease) both;
+}
+
+/* Settings section entry. */
+.settings-section-body.section-enter {
+  animation: section-in var(--dur-content) var(--ease) both;
+}
+
+/* Status dock archive details. */
+.status-detail-enter {
+  animation: status-detail-in var(--dur) var(--ease) both;
+}
+
+/* Floating surfaces. bits-ui renders the positioning transform on an outer
+   wrapper, so scaling the inner content does not disturb placement. */
+.menu-content[data-state='open'],
+.popover-content[data-state='open'],
+.select-content[data-state='open'] {
+  animation: motion-pop-in var(--dur-fast) var(--ease) both;
+  transform-origin: var(--bits-floating-transform-origin, center);
+}
+.menu-content[data-state='closed'],
+.popover-content[data-state='closed'],
+.select-content[data-state='closed'] {
+  animation: motion-pop-out var(--dur-fast) var(--ease-in) both;
+  transform-origin: var(--bits-floating-transform-origin, center);
+}
+.menu-content.menu-enter {
+  animation: motion-context-in var(--dur-fast) var(--ease) both;
+  transform-origin: top left;
+}
+.tooltip-content[data-state='delayed-open'],
+.tooltip-content[data-state='instant-open'] {
+  animation: tooltip-in var(--dur-fast) var(--ease) both;
+}
+.tooltip-content[data-state='closed'] {
+  animation: tooltip-out var(--dur-fast) var(--ease-in) both;
+}
+
+/* Dialogs and alert dialogs. */
+.dialog-overlay[data-state='open'] {
+  animation: dialog-overlay-in var(--dur) var(--ease) both;
+}
+.dialog-overlay[data-state='closed'] {
+  animation: dialog-overlay-out var(--dur-fast) var(--ease-in) both;
+}
+.dialog-content[data-state='open'] {
+  animation: dialog-content-in var(--dur-content) var(--ease) both;
+}
+.dialog-content[data-state='closed'] {
+  animation: dialog-content-out var(--dur-fast) var(--ease-in) both;
+}
+
+/* The base tokens live outside the cascade layers, so zero them here too for
+   reduced motion (the base-layer override above does not win the cascade). */
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --dur-fast: 0ms;
+    --dur: 0ms;
+    --dur-content: 0ms;
+    --dur-panel: 0ms;
+  }
 }

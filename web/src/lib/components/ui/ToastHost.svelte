@@ -3,6 +3,7 @@
   import { t } from '$lib/i18n/index.svelte';
   import { X, CircleAlert, CheckCircle2, Info, TriangleAlert } from '@lucide/svelte';
   import { fly } from 'svelte/transition';
+  import { motionDuration } from '$lib/motion';
   import { cn } from '$lib/utils';
 </script>
 
@@ -20,7 +21,7 @@
         toast.variant === 'success' && 'border-success-border'
       )}
       role={toast.variant === 'destructive' ? 'alert' : 'status'}
-      transition:fly={{ y: 8, duration: 140 }}
+      transition:fly={{ y: 8, duration: motionDuration(140) }}
     >
       <span class="flex h-5 shrink-0 items-center" aria-hidden="true">
         {#if toast.variant === 'destructive'}

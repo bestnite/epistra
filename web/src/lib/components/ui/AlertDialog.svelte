@@ -34,7 +34,7 @@
 <AlertDialog.Root bind:open>
   <AlertDialog.Portal>
     <AlertDialog.Overlay class="dialog-overlay" />
-    <AlertDialog.Content class="dialog-content max-w-[30rem] animate-in">
+    <AlertDialog.Content class="dialog-content max-w-[30rem]">
       <div class="px-4 pt-4 pb-2">
         <AlertDialog.Title class="text-base font-semibold leading-5 tracking-tight">{title}</AlertDialog.Title>
         <AlertDialog.Description class={cn('mt-1.5 text-sm leading-relaxed text-muted-foreground', !description && 'sr-only')}>

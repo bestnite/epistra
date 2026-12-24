@@ -817,6 +817,22 @@
     }
   });
 
+  // Replay the content entry animation when a different message detail is
+  // rendered, without remounting the article (which would reload the iframe).
+  let articleEnter = $state(false);
+  let lastArticleId = '';
+  $effect(() => {
+    const id = detail?.message.id ?? '';
+    if (id === lastArticleId) return;
+    lastArticleId = id;
+    articleEnter = false;
+    if (!id) return;
+    const raf = requestAnimationFrame(() => {
+      articleEnter = true;
+    });
+    return () => cancelAnimationFrame(raf);
+  });
+
   $effect(() => resources.subscribe(onResourceEvent));
 
   // Keep the shared summary store attached while a reader is mounted.
@@ -2292,7 +2308,7 @@ hr{border:0;border-top:1px solid ${border};margin:1em 0;}
 
     <!-- Scrollable message content -->
     <ScrollArea className="min-h-0 flex-1" viewportClass="reader-scroll" bind:viewport={contentViewport}>
-      <article class="reader-article">
+      <article class={cn('reader-article', articleEnter && 'reader-content-enter')}>
         <div class="reader-meta">
           <span class="avatar" aria-hidden="true">{(detail.message.fromName || detail.message.fromAddress || '?').slice(0, 1).toUpperCase()}</span>
           <div class="sender-block">

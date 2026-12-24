@@ -96,6 +96,8 @@
   let pendingAction = $state<{ kind: 'section'; value: string } | { kind: 'scope'; value: string } | { kind: 'back' } | null>(null);
   let seq = 0;
   let focusedKey = '';
+  let sectionEnter = $state(false);
+  let previousSection: SectionKey | null = null;
 
   const section = $derived.by<SectionKey>(() => {
     if (router.route.path === '/settings') return 'interface';
@@ -103,6 +105,31 @@
     const focus = router.route.query.get('focus') || '';
     if (SECTIONS.some((s) => s.key === raw)) return raw as SectionKey;
     return legacyRoute(raw, focus)?.section ?? 'interface';
+  });
+
+  // Fade the section content in after a section change. The first render does
+  // not animate so a freshly opened settings page stays still.
+  $effect(() => {
+    const current = section;
+    if (previousSection === null) {
+      previousSection = current;
+      return;
+    }
+    if (previousSection === current) return;
+    previousSection = current;
+    sectionEnter = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const raf = requestAnimationFrame(() => {
+      sectionEnter = true;
+      timer = setTimeout(() => {
+        sectionEnter = false;
+        timer = undefined;
+      }, 240);
+    });
+    return () => {
+      cancelAnimationFrame(raf);
+      if (timer) clearTimeout(timer);
+    };
   });
 
   const selectedMailboxId = $derived.by(() => {
@@ -583,7 +610,7 @@
           </h2>
         </header>
 
-        <div class="settings-section-body">
+        <div class="settings-section-body" class:section-enter={sectionEnter}>
           {#if loadError}
             <Banner variant="destructive">
               {#snippet actions()}<Button variant="outline" size="sm" onclick={refresh}>{t('common.retry')}</Button>{/snippet}
