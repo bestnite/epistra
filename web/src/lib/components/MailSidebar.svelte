@@ -1,10 +1,12 @@
 <script lang="ts">
   import { untrack } from 'svelte';
+  import { slide } from 'svelte/transition';
   import type { Component } from 'svelte';
   import type { Folder, MailboxView, PendingListener } from '$lib/api';
   import { t, errorCategory, folderRoleLabel, mailboxStateLabel } from '$lib/i18n/index.svelte';
   import { app } from '$lib/state.svelte';
   import { cn, formatDate, copyText } from '$lib/utils';
+  import { motionDuration } from '$lib/motion';
   import Button from '$lib/components/ui/Button.svelte';
   import IconButton from '$lib/components/ui/IconButton.svelte';
   import MessageContextMenu, { type ContextMenuItem } from '$lib/components/MessageContextMenu.svelte';
@@ -296,7 +298,7 @@
   {#if collapsed}
     <div class="rail-head">
       {#if oncollapse}
-        <IconButton label={t('app.expandSidebar')} size="sm" onclick={() => oncollapse?.()}>
+        <IconButton label={t('app.expandSidebar')} size="sm" data-sidebar-toggle onclick={() => oncollapse?.()}>
           <PanelLeftOpen class="size-4" aria-hidden="true" />
         </IconButton>
       {/if}
@@ -401,7 +403,7 @@
         <X class="size-4" aria-hidden="true" />
       </IconButton>
     {:else if oncollapse}
-      <IconButton label={t('app.collapseSidebar')} size="sm" onclick={() => oncollapse?.()}>
+      <IconButton label={t('app.collapseSidebar')} size="sm" data-sidebar-toggle onclick={() => oncollapse?.()}>
         <PanelLeftClose class="size-4" aria-hidden="true" />
       </IconButton>
     {/if}
@@ -514,7 +516,7 @@
             </p>
           {/if}
           {#if expanded}
-            <div class="folder-list" id={`mailbox-folders-${m.id}`}>
+            <div class="folder-list" id={`mailbox-folders-${m.id}`} transition:slide={{ duration: motionDuration(160) }}>
               {#each sortedFolders(m) as f (f.id)}
                 {@const FIcon = folderIcon(f.role)}
                 {@const countText = folderCountText(f)}

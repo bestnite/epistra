@@ -490,7 +490,7 @@
       {#if archiveDetailsOpen && detailArchives.length > 0}
         <div
           id="status-dock-archive-details"
-          class="fixed inset-x-2 bottom-8 z-50 pb-2 sm:absolute sm:inset-x-auto sm:bottom-full sm:right-0 sm:w-[28rem]"
+          class="status-detail-enter fixed inset-x-2 bottom-8 z-50 pb-2 sm:absolute sm:inset-x-auto sm:bottom-full sm:right-0 sm:w-[28rem]"
           role="region"
           aria-label={t('statusDock.archiveTitle')}
         >
