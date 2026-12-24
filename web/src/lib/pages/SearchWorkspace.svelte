@@ -100,7 +100,7 @@
   let providerLoading = $state(false);
   let providerLoaded = $state(false);
   let providerError = $state('');
-  let providerMoreBusy = $state('');
+  let providerMoreBusy = $state<Record<string, boolean>>({});
   let providerMoreError = $state<Record<string, string>>({});
   let lastProviderQuery = $state<ProviderSearchQuery | null>(null);
   let lastProviderMailboxes: string[] = [];
@@ -275,7 +275,7 @@
     providerLoaded = false;
     providerError = '';
     providerLoading = false;
-    providerMoreBusy = '';
+    providerMoreBusy = {};
     providerMoreError = {};
     lastProviderQuery = null;
     lastProviderMailboxes = [];
@@ -436,6 +436,7 @@
     providerError = '';
     providerLoaded = false;
     providerGroups = [];
+    providerMoreBusy = {};
     providerMoreError = {};
     const ids = [...selectedMailboxes].filter((id) => mailboxes.some((m) => m.id === id));
     if (ids.length === 0) {
@@ -481,6 +482,7 @@
     const token = ++providerSeq;
     providerLoading = true;
     providerError = '';
+    providerMoreBusy = {};
     try {
       const res = await api.search.providers({
         query: lastProviderQuery,
@@ -503,8 +505,9 @@
   }
 
   async function loadMoreProvider(group: ProviderSearchGroup) {
-    if (!group.nextPageToken || !lastProviderQuery || providerMoreBusy) return;
-    providerMoreBusy = group.mailboxId;
+    if (!group.nextPageToken || !lastProviderQuery || providerMoreBusy[group.mailboxId]) return;
+    const token = providerSeq;
+    providerMoreBusy = { ...providerMoreBusy, [group.mailboxId]: true };
     providerMoreError = { ...providerMoreError, [group.mailboxId]: '' };
     try {
       const res = await api.search.providers({
@@ -512,6 +515,7 @@
         mailboxes: [{ mailboxId: group.mailboxId, pageToken: group.nextPageToken }],
         limit: pageSize
       });
+      if (token !== providerSeq) return;
       const next = res.results?.[0];
       providerGroups = providerGroups.map((g) => {
         if (g.mailboxId !== group.mailboxId) return g;
@@ -532,9 +536,14 @@
         };
       });
     } catch (err) {
+      if (token !== providerSeq) return;
       providerMoreError = { ...providerMoreError, [group.mailboxId]: t('search.providerError', { reason: localizeError(err) }) };
     } finally {
-      providerMoreBusy = '';
+      if (token === providerSeq) {
+        const busy = { ...providerMoreBusy };
+        delete busy[group.mailboxId];
+        providerMoreBusy = busy;
+      }
     }
   }
 
@@ -746,8 +755,8 @@
                       </Badge>
                       <span class="flex-1"></span>
                       {#if g.nextPageToken}
-                        <Button variant="outline" size="sm" loading={providerMoreBusy === g.mailboxId} onclick={() => loadMoreProvider(g)}>
-                          {providerMoreBusy === g.mailboxId ? t('search.providerLoadingMore') : t('search.providerLoadMore')}
+                        <Button variant="outline" size="sm" loading={Boolean(providerMoreBusy[g.mailboxId])} onclick={() => loadMoreProvider(g)}>
+                          {providerMoreBusy[g.mailboxId] ? t('search.providerLoadingMore') : t('search.providerLoadMore')}
                         </Button>
                       {/if}
                     </div>

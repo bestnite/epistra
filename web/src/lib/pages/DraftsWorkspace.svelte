@@ -86,6 +86,8 @@
   let loadSeq = 0;
   let lastLoaded = 0;
   let loadedRevision = -1;
+  let pendingDraftsRefresh = false;
+  let pendingResumeRefresh = false;
   let composing = false;
   let previewViewport = $state<HTMLDivElement | null>(null);
 
@@ -206,22 +208,48 @@
   onMount(() => {
     void load(true);
     const release = resources.subscribe((event) => {
-      if (document.hidden || loading || refreshing || searchLoading || batchBusy || busyId || deleteBusy) return;
-      if (event.kind === 'drafts' && event.op !== 'sent') {
-        void load(false);
+      if (event.kind === 'reset') {
+        pendingDraftsRefresh = false;
+        pendingResumeRefresh = false;
         return;
       }
-      if (event.kind === 'resume' && (loadedRevision !== resources.draftRevision || Date.now() - lastLoaded > 30_000)) {
-        void load(false);
+      if (event.kind === 'drafts' && event.op !== 'sent') {
+        pendingDraftsRefresh = true;
+        flushPendingRefresh();
+        return;
+      }
+      if (event.kind === 'resume' && resumeRefreshDue()) {
+        pendingResumeRefresh = true;
+        flushPendingRefresh();
       }
     });
     return () => {
       destroyed = true;
+      pendingDraftsRefresh = false;
+      pendingResumeRefresh = false;
       loadSeq += 1;
       detailToken += 1;
       release();
     };
   });
+
+  function resumeRefreshDue(): boolean {
+    return loadedRevision !== resources.draftRevision || Date.now() - lastLoaded > 30_000;
+  }
+
+  // Deferred list refresh: events arriving while the view is hidden or busy
+  // are recorded and flushed once the in-flight work settles.
+  function flushPendingRefresh() {
+    if (destroyed || (!pendingDraftsRefresh && !pendingResumeRefresh)) return;
+    if (document.hidden || loading || refreshing || searchLoading || batchBusy || busyId || deleteBusy) return;
+    if (pendingDraftsRefresh || (pendingResumeRefresh && resumeRefreshDue())) {
+      pendingDraftsRefresh = false;
+      pendingResumeRefresh = false;
+      void load(false);
+      return;
+    }
+    pendingResumeRefresh = false;
+  }
 
   function normalizeDraft(d: Draft): Draft {
     return {
@@ -270,6 +298,7 @@
       if (token === loadSeq && !destroyed) {
         loading = false;
         refreshing = false;
+        flushPendingRefresh();
       }
     }
   }
@@ -454,6 +483,7 @@
       app.toast({ title: t('drafts.duplicateFailed', { reason: localizeError(err) }), variant: 'destructive' });
     } finally {
       busyId = '';
+      flushPendingRefresh();
     }
   }
 
@@ -479,6 +509,7 @@
       void load(false);
     } finally {
       deleteBusy = false;
+      flushPendingRefresh();
     }
   }
 
@@ -595,6 +626,7 @@
     if (destroyed) return;
     selectMode = false;
     batchBusy = false;
+    flushPendingRefresh();
     batchOp = '';
     batchProgress = { done: 0, total: 0 };
     batchResultKind = 'send';
@@ -650,6 +682,7 @@
     if (destroyed) return;
     selectMode = false;
     batchBusy = false;
+    flushPendingRefresh();
     batchOp = '';
     batchProgress = { done: 0, total: 0 };
     batchResultKind = 'discard';
