@@ -218,6 +218,19 @@ func (r fFolders) UpdateFolderCounts(ctx context.Context, mailboxID, providerID 
 	return nil
 }
 
+func (r fFolders) AdjustFolderUnread(ctx context.Context, mailboxID, providerID string, delta int, updatedAt time.Time) error {
+	r.s.lock()
+	defer r.s.unlock()
+	for i := range r.s.data.folders[mailboxID] {
+		f := &r.s.data.folders[mailboxID][i]
+		if f.ProviderID == providerID && f.CountsKnown {
+			f.UnreadCount = max(f.UnreadCount+delta, 0)
+			f.UpdatedAt = updatedAt
+		}
+	}
+	return nil
+}
+
 func (r fFolders) DeleteFolders(ctx context.Context, mailboxID string) error {
 	r.s.lock()
 	defer r.s.unlock()

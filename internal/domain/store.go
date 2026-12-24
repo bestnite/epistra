@@ -88,6 +88,11 @@ type FolderRepo interface {
 	// UpdateFolderCounts changes only the provider-reported counts for one
 	// folder, leaving names, roles and other folders untouched.
 	UpdateFolderCounts(ctx context.Context, mailboxID, providerID string, total, unread int, countsKnown bool, updatedAt time.Time) error
+	// AdjustFolderUnread shifts one folder's unread count by delta without
+	// touching totals or other folders. Unknown counts stay untouched and the
+	// result never drops below zero. A later flagsync snapshot remains the
+	// authoritative value.
+	AdjustFolderUnread(ctx context.Context, mailboxID, providerID string, delta int, updatedAt time.Time) error
 	DeleteFolders(ctx context.Context, mailboxID string) error
 }
 

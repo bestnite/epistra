@@ -87,6 +87,7 @@
   let seq = 0;
   let activeId: string | null = null;
   let markTimer: ReturnType<typeof setTimeout> | null = null;
+  const autoReadInFlight = new Set<string>();
 
   // Frame state
   let frame = $state<HTMLIFrameElement | null>(null);
@@ -732,7 +733,7 @@
     }
   }
 
-  function scheduleMarkRead() {
+  function scheduleMarkRead(retryDelayMs?: number) {
     clearMarkTimer();
     if (!detail || !detail.message.unread) return;
     if (eff.markReadPolicy === 'manual') return;
@@ -741,12 +742,51 @@
       return;
     }
     const id = detail.message.id;
-    const delayMs = Math.max(0, Math.min(120, eff.markReadDelay)) * 1000;
+    const delayMs = retryDelayMs ?? Math.max(0, Math.min(120, eff.markReadDelay)) * 1000;
     markTimer = setTimeout(() => {
-      if (activeId === id && detail && detail.message.id === id && detail.message.unread) {
-        void mutateOne('read', undefined, true);
+      markTimer = null;
+      if (destroyed || activeId !== id || !detail || detail.message.id !== id || !detail.message.unread) return;
+      // A manual mutation locks the reader briefly. Defer instead of dropping
+      // the pending read, otherwise the message stays unread until reload.
+      if (actionBusy) {
+        scheduleMarkRead(150);
+        return;
       }
+      autoMarkRead(id, detail.message.mailboxId);
     }, delayMs);
+  }
+
+  // Automatic read marking has its own per-message in-flight state so it is
+  // neither blocked by nor blocking user mutations on another message.
+  function autoMarkRead(id: string, mailboxId: string) {
+    if (destroyed || activeId !== id || !detail || detail.message.id !== id || !detail.message.unread) return;
+    if (detail.message.junk || detail.message.phishing) return;
+    if (autoReadInFlight.has(id)) return;
+    const prevUnread = detail.message.unread;
+    const handle = onoptimistic?.(id, 'read') ?? null;
+    applyLocalFlagOp(id, 'read');
+    autoReadInFlight.add(id);
+    void (async () => {
+      try {
+        const res = await api.messages.mutate({ ids: [id], op: 'read' }, mailboxId);
+        const r = res.results?.find((x) => x.id === id) ?? res.results?.[0];
+        if (!r || !r.ok) {
+          handle?.rollback();
+          if (detail?.message.id === id) rollbackLocalFlagOp(id, 'read', prevUnread, false);
+          const reason = r?.error || (r?.unsupported ? t('error.unsupported') : t('error.generic'));
+          app.toast({ title: t('reader.markReadFailed', { reason }), variant: 'destructive' });
+          return;
+        }
+        handle?.commit();
+        onchanged?.({ id, op: 'read' });
+      } catch (err) {
+        handle?.rollback();
+        if (detail?.message.id === id) rollbackLocalFlagOp(id, 'read', prevUnread, false);
+        app.toast({ title: t('reader.markReadFailed', { reason: localizeError(err) }), variant: 'destructive' });
+      } finally {
+        autoReadInFlight.delete(id);
+      }
+    })();
   }
 
   async function refreshViewer() {

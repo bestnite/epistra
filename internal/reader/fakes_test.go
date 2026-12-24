@@ -108,6 +108,18 @@ func (r fakeFolderRepo) UpdateFolderCounts(ctx context.Context, mailboxID, provi
 	}
 	return nil
 }
+func (r fakeFolderRepo) AdjustFolderUnread(ctx context.Context, mailboxID, providerID string, delta int, updatedAt time.Time) error {
+	r.s.mu.Lock()
+	defer r.s.mu.Unlock()
+	for i := range r.s.folders[mailboxID] {
+		f := &r.s.folders[mailboxID][i]
+		if f.ProviderID == providerID && f.CountsKnown {
+			f.UnreadCount = max(f.UnreadCount+delta, 0)
+			f.UpdatedAt = updatedAt
+		}
+	}
+	return nil
+}
 func (r fakeFolderRepo) DeleteFolders(ctx context.Context, mailboxID string) error { return nil }
 
 type fakeMessageRepo struct{ s *fakeStore }

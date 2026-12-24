@@ -1108,6 +1108,18 @@ func maintainMutationCache(ctx context.Context, core *app.Core, id, mailboxID, o
 				flagged = false
 			}
 			_ = core.Store.Messages().UpdateFlags(ctx, id, unread, flagged)
+			// Shift cached folder counts in the same step so sidebar badges
+			// reflect a local read change before the next provider refresh.
+			if unread != meta.Unread {
+				delta := -1
+				if unread {
+					delta = 1
+				}
+				now := time.Now().UTC()
+				for _, folderID := range meta.FolderIDs {
+					_ = core.Store.Folders().AdjustFolderUnread(ctx, mailboxID, folderID, delta, now)
+				}
+			}
 		}
 	case "archive", "trash", "junk", "not_junk", "move", "remove_label":
 		_ = core.Store.Messages().DeleteMessage(ctx, id)
