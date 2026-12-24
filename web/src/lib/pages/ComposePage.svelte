@@ -344,6 +344,15 @@
     }, autosaveDelay * 1000);
   }
 
+  function scheduleAutosaveAfterFailure(err: unknown) {
+    if (!dirty || !ready || !draft || senderSwitching || conflict.open) return;
+    if (err instanceof ApiError) {
+      // 409 (conflict dialog), 422 (field validation), 401 and other 4xx are not retryable by a timer.
+      if (err.status >= 400 && err.status < 500) return;
+    }
+    scheduleAutosave();
+  }
+
   function settingsValue(resp: SettingsResponse | null | undefined, key: string, fallback: unknown): unknown {
     const item = resp?.snapshot?.items?.[key];
     if (item && item.value !== undefined) return item.value;
@@ -1196,6 +1205,7 @@
       }
       saveError = localizeError(err);
       if (err instanceof ApiError && err.status === 401) return false;
+      scheduleAutosaveAfterFailure(err);
       return false;
     } finally {
       saving = false;
@@ -1928,9 +1938,24 @@
     clearAutosave();
     let keepSending = false;
     try {
+      if (saving) {
+        await waitForSaveIdle();
+        if (conflict.open) {
+          sendError = { title: t('compose.sendBlockedConflict') };
+          return;
+        }
+        if (!disposed && saveError) {
+          sendError = { title: t('compose.sendFailed', { reason: saveError }) };
+          return;
+        }
+      }
       if (dirty || (!draft.id && hasComposeContent())) {
         const ok = await saveDraft({ manual: true });
-        if (!ok) return;
+        if (!ok) {
+          if (!disposed && conflict.open) sendError = { title: t('compose.sendBlockedConflict') };
+          else if (!disposed && saveError) sendError = { title: t('compose.sendFailed', { reason: saveError }) };
+          return;
+        }
       }
       if (!draft) return;
       const key = uuid();
