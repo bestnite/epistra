@@ -1600,6 +1600,8 @@
     .reader-back { display: inline-flex; }
     .reader-head { padding: 0 0.5rem; }
     .reader-scroll { padding: 1.25rem 1.125rem 2.5rem; }
+    .sender-line { flex-wrap: wrap; gap: 0.125rem 0.5rem; }
+    .sender-address { max-width: 100%; overflow: visible; text-overflow: clip; white-space: normal; overflow-wrap: anywhere; }
     .reader-subject { margin-top: 1.125rem; }
     .message-scroll { padding: 2px 0.625rem 1rem; }
     .list-tools { padding: 0 0.625rem 0.5rem; }
