@@ -2,6 +2,7 @@ package notifications
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -140,7 +141,7 @@ func (e *Engine) doHTTP(ctx context.Context, service string, makeReq func(contex
 		return httpOutcome{errCategory: "network_error"}
 	}
 	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 8192))
+	rawBody, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
 	status := resp.StatusCode
 	if status >= 200 && status < 300 {
 		return httpOutcome{status: status}
@@ -152,7 +153,30 @@ func (e *Engine) doHTTP(ctx context.Context, service string, makeReq func(contex
 			out.hasRetryAfter = true
 		}
 	}
+	if status == http.StatusTooManyRequests && service == KindTelegram && !out.hasRetryAfter {
+		if d := parseTelegramRetryAfter(rawBody); d > 0 {
+			out.retryAfter = d
+			out.hasRetryAfter = true
+		}
+	}
 	return out
+}
+
+// parseTelegramRetryAfter extracts Telegram Bot API parameters.retry_after on
+// a 429 response. The body is bounded by the caller and never logged.
+func parseTelegramRetryAfter(raw []byte) time.Duration {
+	var env struct {
+		Parameters struct {
+			RetryAfter int `json:"retry_after"`
+		} `json:"parameters"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return 0
+	}
+	if env.Parameters.RetryAfter <= 0 {
+		return 0
+	}
+	return time.Duration(env.Parameters.RetryAfter) * time.Second
 }
 
 func isRetryableOutcome(o httpOutcome) bool {
@@ -255,6 +279,11 @@ func buildDeliveryRequest(ctx context.Context, dest *domain.Destination, secret 
 				req.Header.Set("Authorization", "Bearer "+secret.Token)
 			}
 		}
+	case KindTelegram:
+		req, err = buildTelegramRequest(ctx, dest, secret, fields, deepURL, isTest, opt)
+		if err != nil {
+			return nil, err
+		}
 	default:
 		return nil, errors.New("unsupported destination kind")
 	}
@@ -321,6 +350,14 @@ func (e *Engine) preflight(ctx context.Context, job *domain.NotificationJob) (*p
 				excerpt = truncateRunes(sanitizeText(excerpt), maxBodyExcerptRunes)
 				if excerpt != "" {
 					fields["body_excerpt"] = excerpt
+				}
+			}
+		}
+		if strings.TrimSpace(dest.Kind) == KindTelegram &&
+			normaliseTelegramFormat(dest.Format) == FormatHTML && e.bodyExcerptHTML != nil {
+			if raw, err := e.bodyExcerptHTML(ctx, job.MailboxID, job.MessageID); err == nil {
+				if rich := sanitizeTelegramHTML(raw, maxBodyExcerptRunes); rich != "" {
+					fields["body_excerpt_html"] = rich
 				}
 			}
 		}

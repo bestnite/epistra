@@ -275,7 +275,7 @@ type SendRecipientOutcome struct {
 type Destination struct {
 	ID               string    `json:"id"`
 	Name             string    `json:"name"`
-	Kind             string    `json:"kind"` // "ntfy", "webhook" or "webpush"
+	Kind             string    `json:"kind"` // "ntfy", "webhook", "webpush" or "telegram"
 	Enabled          bool      `json:"enabled"`
 	PrivacyMax       string    `json:"privacyMax"` // "generic", "mailbox", "sender", "subject", "full"
 	Endpoint         string    `json:"endpoint,omitempty"`
@@ -284,6 +284,10 @@ type Destination struct {
 	Priority         int       `json:"priority,omitempty"`
 	TitleFormat      string    `json:"titleFormat,omitempty"`
 	ClickLink        bool      `json:"clickLink,omitempty"`
+	ChatID           string    `json:"chatId,omitempty"`          // telegram destination chat id
+	MessageThreadID  int64     `json:"messageThreadId,omitempty"` // optional telegram forum topic id
+	Format           string    `json:"format,omitempty"`          // telegram message format: "html" (default) or "plain"
+	Silent           bool      `json:"silent,omitempty"`          // telegram: deliver without notification sound
 	HasToken         bool      `json:"hasToken,omitempty"`
 	HasSecret        bool      `json:"hasSecret,omitempty"`
 	SecretCiphertext string    `json:"-"`
@@ -294,7 +298,7 @@ type Destination struct {
 
 // DestinationSecret is the encrypted JSON stored in SecretCiphertext.
 type DestinationSecret struct {
-	Token  string `json:"token,omitempty"`  // ntfy access token / webhook bearer secret
+	Token  string `json:"token,omitempty"`  // ntfy access token / webhook bearer secret / telegram bot token
 	Header string `json:"header,omitempty"` // optional bearer header name
 	P256DH string `json:"p256dh,omitempty"` // webpush subscription public key (base64url)
 	Auth   string `json:"auth,omitempty"`   // webpush subscription auth secret (base64url)

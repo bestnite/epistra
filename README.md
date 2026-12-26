@@ -21,7 +21,7 @@ Epistra is a self-hosted, web-first personal webmail client for one owner with m
 - **Privacy-first reader** — sanitized HTML, simplified HTML and plain text views. Remote content is blocked by default with per-site, sender, domain and mailbox exceptions; suspicious links are flagged; read receipts default to off; unsubscribe supports verified RFC 8058 one-click requests, HTTPS pages and prepared mailto drafts.
 - **Compose and organize** — rich-text and plain-text modes, reply / reply all / forward, Cc/Bcc, attachments, inline images, signatures, autosaved server-side drafts across devices, and batch actions with per-message results. Sending is idempotent and never retries an uncertain submission automatically.
 - **Background sync** — polls every 5 minutes by default with per-mailbox overrides, uses IMAP IDLE and provider push notifications where available, and falls back to polling. Choose whether to download mailbox history when connecting; new bodies and permitted images can be prefetched automatically.
-- **Notifications** — ntfy, generic webhooks and Web Push, with ordered routing rules, message previews, per-destination disclosure limits, retries and delivery history.
+- **Notifications** — ntfy, Telegram, generic webhooks and Web Push, with ordered routing rules, message previews, per-destination disclosure limits, retries and delivery history.
 - **Built-in MCP** — expose mail tools to MCP clients at `/mcp` with scoped bearer tokens (`read`, `triage`, `compose`, `send`).
 - **Single-owner security** — local password with optional TOTP and passkeys, encrypted provider credentials, a separate master key and recovery credential, and web-managed settings for every option.
 

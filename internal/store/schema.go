@@ -1,7 +1,7 @@
 package store
 
 // SchemaVersion is the latest schema version known to this binary.
-const SchemaVersion int64 = 15
+const SchemaVersion int64 = 16
 
 type migration struct {
 	Version    int64
@@ -514,5 +514,14 @@ var migrations = []migration{
 		// are backfilled by rebuilding the index when it is first created.
 		Version:    15,
 		Statements: []string{},
+	},
+	{
+		Version: 16,
+		Statements: []string{
+			`ALTER TABLE destinations ADD COLUMN chat_id TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE destinations ADD COLUMN message_thread_id BIGINT NOT NULL DEFAULT 0`,
+			`ALTER TABLE destinations ADD COLUMN format TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE destinations ADD COLUMN silent INTEGER NOT NULL DEFAULT 0`,
+		},
 	},
 }

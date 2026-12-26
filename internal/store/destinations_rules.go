@@ -10,20 +10,24 @@ import (
 type destinationRepo struct{ s *Store }
 
 const destinationCols = `id, name, kind, enabled, privacy_max, endpoint, topic,
-	client_id, priority, title_format, click_link, secret_ciphertext, fingerprint, created_at, updated_at`
+	client_id, priority, title_format, click_link, chat_id, message_thread_id,
+	format, silent, secret_ciphertext, fingerprint, created_at, updated_at`
 
 func scanDestination(row rowScanner) (*domain.Destination, error) {
 	var d domain.Destination
-	var enabled, clickLink, priority, createdAt, updatedAt int64
+	var enabled, clickLink, silent, priority, threadID, createdAt, updatedAt int64
 	err := row.Scan(&d.ID, &d.Name, &d.Kind, &enabled, &d.PrivacyMax, &d.Endpoint,
-		&d.Topic, &d.ClientID, &priority, &d.TitleFormat, &clickLink, &d.SecretCiphertext,
+		&d.Topic, &d.ClientID, &priority, &d.TitleFormat, &clickLink, &d.ChatID,
+		&threadID, &d.Format, &silent, &d.SecretCiphertext,
 		&d.Fingerprint, &createdAt, &updatedAt)
 	if err != nil {
 		return nil, mapNotFound(err)
 	}
 	d.Enabled = intBool(enabled)
 	d.ClickLink = intBool(clickLink)
+	d.Silent = intBool(silent)
 	d.Priority = int(priority)
+	d.MessageThreadID = threadID
 	d.CreatedAt = fromMS(createdAt)
 	d.UpdatedAt = fromMS(updatedAt)
 	if d.SecretCiphertext != "" {
@@ -39,10 +43,12 @@ func (r *destinationRepo) CreateDestination(ctx context.Context, d *domain.Desti
 	}
 	_, err := r.s.exec(ctx, `INSERT INTO destinations (
 		id, name, kind, enabled, privacy_max, endpoint, topic, client_id, priority,
-		title_format, click_link, secret_ciphertext, fingerprint, created_at, updated_at
-	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		title_format, click_link, chat_id, message_thread_id, format, silent,
+		secret_ciphertext, fingerprint, created_at, updated_at
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		d.ID, d.Name, d.Kind, boolInt(d.Enabled), d.PrivacyMax, d.Endpoint,
 		d.Topic, d.ClientID, d.Priority, d.TitleFormat, boolInt(d.ClickLink),
+		d.ChatID, d.MessageThreadID, d.Format, boolInt(d.Silent),
 		d.SecretCiphertext, d.Fingerprint, ms(d.CreatedAt), ms(d.UpdatedAt))
 	return mapWriteError("create destination", err)
 }
@@ -53,11 +59,13 @@ func (r *destinationRepo) UpdateDestination(ctx context.Context, d *domain.Desti
 	}
 	res, err := r.s.exec(ctx, `UPDATE destinations SET
 		name = ?, kind = ?, enabled = ?, privacy_max = ?, endpoint = ?, topic = ?,
-		client_id = ?, priority = ?, title_format = ?, click_link = ?,
+		client_id = ?, priority = ?, title_format = ?, click_link = ?, chat_id = ?,
+		message_thread_id = ?, format = ?, silent = ?,
 		secret_ciphertext = ?, fingerprint = ?, updated_at = ?
 		WHERE id = ?`,
 		d.Name, d.Kind, boolInt(d.Enabled), d.PrivacyMax, d.Endpoint, d.Topic,
-		d.ClientID, d.Priority, d.TitleFormat, boolInt(d.ClickLink), d.SecretCiphertext,
+		d.ClientID, d.Priority, d.TitleFormat, boolInt(d.ClickLink), d.ChatID,
+		d.MessageThreadID, d.Format, boolInt(d.Silent), d.SecretCiphertext,
 		d.Fingerprint, ms(d.UpdatedAt), d.ID)
 	if err != nil {
 		return mapWriteError("update destination", err)

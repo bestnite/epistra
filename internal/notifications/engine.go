@@ -19,9 +19,10 @@ import (
 
 // Destination kinds supported by the notification engine.
 const (
-	KindNtfy    = "ntfy"
-	KindWebhook = "webhook"
-	KindWebPush = "webpush"
+	KindNtfy     = "ntfy"
+	KindWebhook  = "webhook"
+	KindWebPush  = "webpush"
+	KindTelegram = "telegram"
 )
 
 // NoticeNtfyTopicNotAccessControl is the metadata notice key for ntfy
@@ -91,6 +92,10 @@ type Options struct {
 	// full disclosure level. It runs in the delivery worker, never inside the
 	// sync transaction. A nil callback or an error omits the excerpt.
 	BodyExcerpt func(ctx context.Context, mailboxID, messageID string) (string, error)
+	// BodyExcerptHTML returns the message's HTML source for rich Telegram
+	// summaries. It is sanitized into a Telegram-supported subset before
+	// delivery; a nil callback or an error falls back to escaped plain text.
+	BodyExcerptHTML func(ctx context.Context, mailboxID, messageID string) (string, error)
 	// Paused gates background delivery; explicit test and replay actions are
 	// allowed while paused.
 	Paused       func() bool
@@ -111,6 +116,7 @@ type Engine struct {
 	publicBaseURL    func() string
 	vapidKeys        func(context.Context) (string, string, error)
 	bodyExcerpt      func(context.Context, string, string) (string, error)
+	bodyExcerptHTML  func(context.Context, string, string) (string, error)
 	paused           func() bool
 	pollInterval     time.Duration
 	deliverMu        chan struct{}
@@ -139,6 +145,7 @@ func New(opts Options) (*Engine, error) {
 		publicBaseURL:    opts.PublicBaseURL,
 		vapidKeys:        opts.VAPIDKeys,
 		bodyExcerpt:      opts.BodyExcerpt,
+		bodyExcerptHTML:  opts.BodyExcerptHTML,
 		paused:           opts.Paused,
 		pollInterval:     opts.PollInterval,
 		deliverMu:        make(chan struct{}, 1),
@@ -240,6 +247,11 @@ func (e *Engine) loadSecret(dest *domain.Destination) (*domain.DestinationSecret
 			return nil, errors.New("secret_invalid")
 		}
 		if ValidateWebPushKeys(sec.P256DH, sec.Auth) != nil {
+			return nil, errors.New("secret_invalid")
+		}
+	}
+	if strings.TrimSpace(dest.Kind) == KindTelegram {
+		if !ValidTelegramToken(sec.Token) {
 			return nil, errors.New("secret_invalid")
 		}
 	}
@@ -666,6 +678,9 @@ func (e *Engine) Preview(ctx context.Context, req PreviewRequest) (*PreviewResul
 		case KindWebPush:
 			pd.Title = renderTitle(level, target.TitleFormat, effective)
 			pd.Body = buildWebPushBody(level, effective)
+		case KindTelegram:
+			pd.Title = renderTitle(level, target.TitleFormat, effective)
+			pd.Body = buildNtfyBody(level, effective)
 		}
 		result.Destinations = append(result.Destinations, pd)
 	}
@@ -684,6 +699,11 @@ type TestResult struct {
 // whether the endpoint is permitted. API save handlers call this before
 // persisting a destination.
 func (e *Engine) ValidateDestination(ctx context.Context, d *domain.Destination) error {
+	if strings.TrimSpace(d.Kind) == KindTelegram {
+		// Telegram always uses the fixed api.telegram.org endpoint; there is
+		// no owner-supplied endpoint to run through the outbound allowlist.
+		return ValidateDestinationConfig(d)
+	}
 	if e.validateEndpoint == nil {
 		return ValidateDestinationConfig(d)
 	}

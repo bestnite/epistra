@@ -42,7 +42,7 @@ internal/headerindex/ durable full-header index worker, per-folder progress/curs
 internal/events/      in-process SSE fan-out broker for coarse UI refresh hints
 internal/offline/     durable body-prefetch queue and full-history archive worker
 internal/realtime/    IMAP/Gmail watchers and Microsoft Graph subscription manager/webhook
-internal/notifications/ rule evaluation, privacy filtering, ntfy/webhook jobs and worker
+internal/notifications/ rule evaluation, privacy filtering, ntfy/webhook/webpush/telegram jobs and worker
 internal/compose/     drafts, autosave versions, uploads, reply/forward drafts, MIME build, send attempts
 internal/reader/      sanitization, remote-content policy, links, shortcuts, unsubscribe, receipts
 internal/ai/          OpenAI-compatible and Anthropic text providers, encrypted AI config, summary job state, compose writing/polishing
@@ -155,7 +155,9 @@ func ValidatePublicHTTPSURL(raw string) (hostname string, err error)
 func IsPublicIP(ip netip.Addr) bool
 ```
 Services that accept private targets: notification delivery (`ntfy` / `webhook`),
-IMAP, SMTP. OAuth/Gmail/Graph endpoints are public HTTPS.
+IMAP, SMTP. Telegram delivery and chat probes always target the fixed public
+`api.telegram.org` host (policy service `telegram`). OAuth/Gmail/Graph endpoints
+are public HTTPS.
 
 **internal/settings** (consumer packages may declare the subset they need)
 
@@ -554,7 +556,10 @@ API key is never returned or exported with preferences.
   UNIQUE(draft_id, idempotency_key); partial UNIQUE(draft_id, draft_version) WHERE
   status='pending').
 - `destinations` (id PK, name, kind, enabled, privacy_max, endpoint, topic, priority,
-  title_format, click_link, secret_ciphertext, fingerprint, created_at, updated_at).
+  title_format, click_link, chat_id, message_thread_id, format, silent,
+  secret_ciphertext, fingerprint, created_at, updated_at). Schema migration 16 adds
+  the Telegram routing/presentation columns `chat_id`, `message_thread_id`, `format`
+  and `silent`; existing rows default to empty/0.
 - `rules` (id PK, position, enabled, mailbox_id, match_from_addresses_json,
   match_from_domains_json, match_list_ids_json, match_subject_json, action,
   destination_ids_json, targets_json, created_at, updated_at). Schema migration 8
@@ -762,13 +767,14 @@ opaque notification token and redirect to a validated local SPA route
 - `POST /api/settings/import/preview` `{document, options:{includeExceptions?, mailboxMap?, destinationMap?}}` → ImportPreview (including new automatic image hosts if exceptions selected, unresolved references, disabled rules).
 - `POST /api/settings/import` same body (fresh auth) → applies the validated import atomically in one store transaction; unresolved references stay disabled, never guessed; returns preview + applied.
 - `GET /api/notifications/destinations` → `{destinations:[DestinationView]}` (no secret values and no full endpoint URL; `hasToken/hasSecret`, endpoint host, topic).
-- `POST /api/notifications/destinations` `{name, kind, enabled, privacyMax?, endpoint?, topic?, token?, priority?, titleFormat?, clickLink?, secret?, header?}` (fresh auth if secret/token present) → validates target policy, encrypts secrets, returns DestinationView. `privacyMax` defaults to `full`.
+- `POST /api/notifications/destinations` `{name, kind, enabled, privacyMax?, endpoint?, topic?, token?, priority?, titleFormat?, clickLink?, chatId?, messageThreadId?, format?, silent?, secret?, header?}` (fresh auth if secret/token present) → validates target policy, encrypts secrets, returns DestinationView. `privacyMax` defaults to `full`. `kind` is `ntfy`, `webhook` or `telegram`; Telegram requires a `token` bot secret and numeric `chatId`, defaults `format` to `html`, `silent` and `clickLink` to true, clears `endpoint`/`topic`/`priority`, and rejects clearing or replacing its bot token through `secret`. Changing Telegram `chatId` or `messageThreadId` requires fresh auth like an endpoint change.
 - `PUT /api/notifications/destinations/{id}` non-secret fields; `POST /api/notifications/destinations/{id}/secret` `{token?, secret?, header?, clear?:bool}` (fresh auth) rotates/revokes write-only secrets; `DELETE /api/notifications/destinations/{id}` disables/cancels queued jobs and removes destination.
+- `POST /api/notifications/telegram/chats` `{destinationId?, token?}` (fresh auth) → `{botUsername?, chats:[{id, type, title?, username?, messageThreadId?}], error?}`. Read-only `getMe` then `getUpdates` (`timeout=0`, `limit=20`, no offset consumption) with either an unsaved form token or a saved Telegram destination's decrypted token; the token is never returned or logged. Probe failures are sanitized categories (`token_invalid`, `webhook_conflict`, `rate_limited`, `timeout`, `network_error`, `telegram_error`, `telegram_unavailable`) in `error`; malformed tokens are rejected locally without a network call.
 - `GET /api/notifications/webpush/key` → `{publicKey}` (installation VAPID public key; key pair created sealed in meta on first use).
 - `POST /api/notifications/webpush/subscribe` `{clientId, name?, endpoint, keys:{p256dh, auth}, enabled?, privacyMax?, titleFormat?}` → validates the subscription keys, HTTPS public push endpoint and destination policy; creates or refreshes one `webpush` destination identified by `clientId` (matched by client id, then identical endpoint), seals `p256dh`/`auth`, returns DestinationView with `clientId` and `endpointHost` only. `privacyMax` defaults to `full`. Generic destination create/update/secret routes reject webpush subscription fields; generic update may rename, toggle, and adjust privacy level and title format.
 - `POST /api/notifications/destinations/{id}/test` → explicit synthetic test delivery (not a mail event, no job); `{ok, status?, error?}` sanitized.
 - `GET /api/notifications/rules` → `{rules:[Rule]}`.
-- `POST /api/notifications/rules` / `PUT /api/notifications/rules/{id}` `{enabled, mailboxId?, matchFromAddresses?, matchFromDomains?, matchListIds?, matchSubjectContains?, action, targets?, destinationIds?}` → validate addresses/domains (no display names/public suffixes), list IDs exact; action is mute, notify or adjust. Notify and adjust need ≥1 existing target; each target may set priority (ntfy only), privacyMax, titleFormat (ntfy/webpush), disableLink and, for adjust, suppress. Adjust targets need at least one override; priority/title reject incompatible target kinds; mute must carry no targets. Legacy `destinationIds` is accepted as override-free targets and preserves stored overrides for matching ids on update.
+- `POST /api/notifications/rules` / `PUT /api/notifications/rules/{id}` `{enabled, mailboxId?, matchFromAddresses?, matchFromDomains?, matchListIds?, matchSubjectContains?, action, targets?, destinationIds?}` → validate addresses/domains (no display names/public suffixes), list IDs exact; action is mute, notify or adjust. Notify and adjust need ≥1 existing target; each target may set priority (ntfy only), privacyMax, titleFormat (ntfy/webpush/telegram), disableLink and, for adjust, suppress. Adjust targets need at least one override; priority/title reject incompatible target kinds; mute must carry no targets. Legacy `destinationIds` is accepted as override-free targets and preserves stored overrides for matching ids on update.
 - `DELETE /api/notifications/rules/{id}`; `PUT /api/notifications/rules/order` `{ids:[...]}` full permutation.
 - `POST /api/notifications/rules/preview` `{rule?: RuleInput, event:{mailboxId, from?, listId?, subject?, receivedAt?, unread?}, destinationIds?}` → `{decision, decidingRule?, wouldBeOverriddenBy?, selectedDestinations:[{id,name,kind?,privacyMax,priority?,titleFormat?,clickLink,allowedFields,title,body}], skippedTargets:[{id,name,reason}], payloadPreview}`. It uses the same route-then-adjust evaluator as queueing; skipped reasons include `missing`, `disabled` and `suppressed`. Dry run only; no delivery/job/ledger writes.
 - `GET /api/notifications/jobs?mailboxId=&destinationId=&status=&limit=` → `{jobs:[JobView]}` (sanitized errors/payload); `POST /api/notifications/jobs/{id}/replay` `{confirm:true}` → revalidates current destination/permissions and re-queues terminal failed/canceled job to the same destination (creates/reuses same event+destination; if destination config changed, privacy intersected; never to a different endpoint). `POST /api/notifications/jobs/{id}/cancel` optional. `GET /api/notifications/events?mailboxId=&limit=` → arrival ledger.
@@ -943,7 +949,21 @@ opaque notification token and redirect to a validated local SPA route
   destination endpoint and is validated as public HTTPS (outbound policy service
   `webpush`). Push service 404/410 is a permanent failure; 429/5xx follow the
   shared retry/Retry-After path; opaque deep links and test sends work like other
-  channels. Worker honors pause. Dry-run preview never queues.
+  channels. Telegram destinations use the fixed `https://api.telegram.org`
+  `sendMessage` endpoint (outbound policy service `telegram`), bot token sealed
+  in the destination secret, and send a single HTML-default or plain text message
+  assembled from the escaped title/metadata plus an optional inline button for the
+  authenticated deep link; link previews are disabled, silent delivery sets
+  `disable_notification`, and HTML mode's body excerpt is rebuilt server-side from
+  a whitelist (`b`, `i`, `u`, `s`, `code`, `pre`, `blockquote`, absolute http/https
+  `a[href]`) with escaped text/attributes, dropped active/layout markup, block
+  line breaks and bounded truncation closing open tags. The reader's
+  `ExcerptHTML` supplies display HTML through the body cache only when the
+  destination is Telegram + HTML + allowed full excerpt and no verification-like
+  subject matched; a missing/failed fetch falls back to escaped plain excerpt.
+  Telegram 429 `parameters.retry_after` feeds the shared retry delay; no Telegram
+  webhook or inbound interaction exists and notifications never mark mail read.
+  Worker honors pause. Dry-run preview never queues.
 - **compose**: optimistic drafts, autosave, duplicate/conflict, conversion preview,
   uploads validation (raster inline limits; ordinary attachments; ownership;
   orphan GC grace; never purge uploads referenced by saved draft/signature/attempt),
@@ -1186,7 +1206,9 @@ This is getting long; let's continue but avoid overanalyzing inside doc. Worker 
     resolve/reassign/discard drafts/attempts, per-mailbox name/sort order and
     SMTP sent-copy policy); Notifications (destination CRUD write-only secrets,
     test send, disclosure level per destination, ntfy click link warning,
-    webhook secret, Web Push per-browser enable/disable, ordered routing rules
+    webhook secret, Web Push per-browser enable/disable, Telegram token/chat/topic/
+    format/silent delivery with a getUpdates-based Get Chat ID picker and sanitized
+    probe errors, ordered routing rules
     with add/edit/enable, preview/dry-run before enable showing deciding rule,
     skipped targets, redacted payload, higher-priority override, undo mute);
     AI (shared model service, prefilled editable summary/compose/polish prompts with {{language}} placeholders;

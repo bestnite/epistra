@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ApiError, api, type Destination, type SettingsResponse } from '$lib/api';
+  import { ApiError, api, type Destination, type SettingsResponse, type TelegramChat } from '$lib/api';
   import { t, localizeError, localizeApiErrorWithCode, hasKey } from '$lib/i18n/index.svelte';
   import { app } from '$lib/state.svelte';
   import { statusStore } from '$lib/status.svelte';
@@ -32,7 +32,7 @@
   } from '$lib/browser-notifications';
   import {
     Plus, Send, Pencil, Trash2, KeyRound, Bell, Webhook, Radio, CheckCircle2, CircleAlert,
-    LoaderCircle, RefreshCw, ShieldOff, MonitorSmartphone
+    LoaderCircle, RefreshCw, ShieldOff, MonitorSmartphone, MessageCircle
   } from '@lucide/svelte';
 
   let {
@@ -78,7 +78,7 @@
   let clearSecret = $state(false);
   let form = $state({
     name: '',
-    kind: 'ntfy' as 'ntfy' | 'webhook' | 'webpush',
+    kind: 'ntfy' as 'ntfy' | 'webhook' | 'telegram' | 'webpush',
     enabled: false,
     privacyMax: 'full',
     endpoint: '',
@@ -87,9 +87,18 @@
     priority: 3,
     titleFormat: '',
     clickLink: false,
+    chatId: '',
+    messageThreadId: '',
+    format: 'html' as 'html' | 'plain',
+    silent: true,
     secret: '',
     header: ''
   });
+  let telegramChats = $state<TelegramChat[]>([]);
+  let telegramBot = $state('');
+  let telegramProbeError = $state('');
+  let telegramProbing = $state(false);
+  let telegramProbed = $state(false);
 
   // Fallback destination list (string_list key)
   let fallbackSelection = $state<string[]>([]);
@@ -206,7 +215,12 @@
   ]);
   const kindOptions = $derived([
     { value: 'ntfy', label: t('settings.notifications.kindNtfy') },
-    { value: 'webhook', label: t('settings.notifications.kindWebhook') }
+    { value: 'webhook', label: t('settings.notifications.kindWebhook') },
+    { value: 'telegram', label: t('settings.notifications.kindTelegram') }
+  ]);
+  const formatOptions = $derived([
+    { value: 'html', label: t('settings.notifications.formatHtml') },
+    { value: 'plain', label: t('settings.notifications.formatPlain') }
   ]);
   const priorityOptions = $derived([1, 2, 3, 4, 5].map((n) => ({ value: String(n), label: String(n) })));
 
@@ -218,15 +232,47 @@
   function kindIcon(kind: string) {
     if (kind === 'ntfy') return Radio;
     if (kind === 'webpush') return MonitorSmartphone;
+    if (kind === 'telegram') return MessageCircle;
     return Webhook;
+  }
+
+  function kindOptionLabel(kind: string, title?: string, username?: string): string {
+    const titleText = (title || '').trim();
+    const handle = username ? `@${username}` : '';
+    if (titleText && handle && !titleText.includes(handle)) return `${titleText} · ${handle}`;
+    return titleText || handle || t('settings.notifications.telegramChatUntitled');
+  }
+
+  function resetTelegramProbe() {
+    telegramChats = [];
+    telegramBot = '';
+    telegramProbeError = '';
+    telegramProbed = false;
+  }
+
+  function setFormKind(kind: 'ntfy' | 'webhook' | 'telegram') {
+    const previous = form.kind;
+    form.kind = kind;
+    fieldErrors = {};
+    resetTelegramProbe();
+    if (kind === 'telegram' && previous !== 'telegram' && !editingId) {
+      form.clickLink = true;
+      form.silent = true;
+      form.format = 'html';
+    }
   }
 
   function openCreate() {
     editingId = '';
-    form = { name: '', kind: 'ntfy', enabled: false, privacyMax: 'full', endpoint: '', topic: '', token: '', priority: 3, titleFormat: '', clickLink: false, secret: '', header: '' };
+    form = {
+      name: '', kind: 'ntfy', enabled: false, privacyMax: 'full', endpoint: '', topic: '', token: '',
+      priority: 3, titleFormat: '', clickLink: false, chatId: '', messageThreadId: '', format: 'html',
+      silent: true, secret: '', header: ''
+    };
     formError = '';
     fieldErrors = {};
     clearSecret = false;
+    resetTelegramProbe();
     dialogOpen = true;
   }
 
@@ -234,7 +280,7 @@
     editingId = d.id;
     form = {
       name: d.name || '',
-      kind: d.kind === 'webpush' ? 'webpush' : d.kind === 'webhook' ? 'webhook' : 'ntfy',
+      kind: d.kind === 'webpush' ? 'webpush' : d.kind === 'webhook' ? 'webhook' : d.kind === 'telegram' ? 'telegram' : 'ntfy',
       enabled: Boolean(d.enabled),
       privacyMax: d.privacyMax || 'full',
       endpoint: '',
@@ -243,12 +289,17 @@
       priority: typeof d.priority === 'number' ? d.priority : 3,
       titleFormat: d.titleFormat || '',
       clickLink: Boolean(d.clickLink),
+      chatId: d.chatId || '',
+      messageThreadId: typeof d.messageThreadId === 'number' && d.messageThreadId > 0 ? String(d.messageThreadId) : '',
+      format: d.format === 'plain' ? 'plain' : 'html',
+      silent: d.kind === 'telegram' ? Boolean(d.silent) : true,
       secret: '',
       header: ''
     };
     formError = '';
     fieldErrors = {};
     clearSecret = false;
+    resetTelegramProbe();
     dialogOpen = true;
   }
 
@@ -256,8 +307,60 @@
     const errs: Record<string, string> = {};
     if (!form.name.trim()) errs.name = t('settings.notifications.nameRequired');
     if (form.kind === 'ntfy' && !form.topic.trim()) errs.topic = t('settings.notifications.topicRequired');
-    if (form.kind !== 'webpush' && !editingId && !form.endpoint.trim()) errs.endpoint = t('settings.notifications.endpointRequired');
+    if ((form.kind === 'ntfy' || form.kind === 'webhook') && !editingId && !form.endpoint.trim()) errs.endpoint = t('settings.notifications.endpointRequired');
+    if (form.kind === 'telegram') {
+      if (!/^-?[0-9]{1,20}$/.test(form.chatId.trim())) errs.chatId = t('settings.notifications.chatIdRequired');
+      if (form.messageThreadId.trim() && !/^[0-9]{1,18}$/.test(form.messageThreadId.trim())) errs.messageThreadId = t('settings.notifications.messageThreadIdInvalid');
+      if (!form.token.trim() && (!editingId || !editingDest?.hasToken)) errs.token = t('settings.notifications.telegramTokenRequired');
+    }
     return errs;
+  }
+
+  async function probeTelegramChats() {
+    if (telegramProbing) return;
+    telegramProbeError = '';
+    telegramProbed = false;
+    telegramChats = [];
+    const token = form.token.trim();
+    if (!token && !editingId) {
+      fieldErrors = { ...fieldErrors, token: t('settings.notifications.telegramTokenRequired') };
+      return;
+    }
+    if (!token && editingId && !editingDest?.hasToken) {
+      fieldErrors = { ...fieldErrors, token: t('settings.notifications.telegramTokenRequired') };
+      return;
+    }
+    telegramProbing = true;
+    try {
+      const res = await api.notifications.telegramChats({
+        token: token || undefined,
+        destinationId: editingId || undefined
+      });
+      telegramBot = res.botUsername || '';
+      telegramChats = res.chats || [];
+      telegramProbed = true;
+      if (res.error) {
+        const key = `settings.notifications.telegramError.${res.error}`;
+        telegramProbeError = hasKey(key) ? t(key) : t('settings.notifications.telegramProbeFailed');
+      }
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 422) {
+        fieldErrors = { ...fieldErrors, ...err.fieldErrors() };
+      } else {
+        telegramProbeError = localizeError(err);
+      }
+    } finally {
+      telegramProbing = false;
+    }
+  }
+
+  function selectTelegramChat(chat: TelegramChat) {
+    form.chatId = chat.id;
+    if (typeof chat.messageThreadId === 'number' && chat.messageThreadId > 0) {
+      form.messageThreadId = String(chat.messageThreadId);
+    }
+    fieldErrors = { ...fieldErrors };
+    delete fieldErrors.chatId;
   }
 
   async function saveDestination() {
@@ -286,15 +389,19 @@
         kind: form.kind,
         enabled: form.enabled,
         privacyMax: form.privacyMax,
-        endpoint: form.endpoint.trim() || undefined,
+        endpoint: form.kind === 'ntfy' || form.kind === 'webhook' ? form.endpoint.trim() || undefined : undefined,
         topic: form.kind === 'ntfy' ? form.topic.trim() : undefined,
         priority: form.kind === 'ntfy' ? Number(form.priority) : undefined,
         titleFormat: form.titleFormat.trim() || undefined,
-        clickLink: form.clickLink
+        clickLink: form.clickLink,
+        chatId: form.kind === 'telegram' ? form.chatId.trim() : undefined,
+        messageThreadId: form.kind === 'telegram' ? (form.messageThreadId.trim() ? Number(form.messageThreadId.trim()) : 0) : undefined,
+        format: form.kind === 'telegram' ? form.format : undefined,
+        silent: form.kind === 'telegram' ? form.silent : undefined
       };
       if (!editingId) {
         const input: Record<string, unknown> = { ...base };
-        if (form.kind === 'ntfy' && form.token.trim()) input.token = form.token.trim();
+        if ((form.kind === 'ntfy' || form.kind === 'telegram') && form.token.trim()) input.token = form.token.trim();
         if (form.kind === 'webhook') {
           if (form.secret.trim()) input.secret = form.secret.trim();
           if (form.header.trim()) input.header = form.header.trim();
@@ -304,7 +411,7 @@
         await api.notifications.updateDestination(editingId, base as Parameters<typeof api.notifications.updateDestination>[1]);
         if (clearSecret) {
           await api.notifications.setDestinationSecret(editingId, { clear: true });
-        } else if (form.kind === 'ntfy' && form.token.trim()) {
+        } else if ((form.kind === 'ntfy' || form.kind === 'telegram') && form.token.trim()) {
           await api.notifications.setDestinationSecret(editingId, { token: form.token.trim() });
         } else if (form.kind === 'webhook' && (form.secret.trim() || form.header.trim())) {
           if (form.secret.trim()) {
@@ -424,11 +531,13 @@
     }
   }
 
-  const formSummaryErrors = $derived.by<SummaryError[]>(() => Object.entries(fieldErrors).map(([field, message]) => ({
-    field,
-    label: hasKey(`settings.notifications.${field}`) ? t(`settings.notifications.${field}`) : field,
-    message
-  })));
+  const formSummaryErrors = $derived.by<SummaryError[]>(() => Object.entries(fieldErrors).map(([field, message]) => {
+    let label = hasKey(`settings.notifications.${field}`) ? t(`settings.notifications.${field}`) : field;
+    if (field === 'token' && form.kind === 'telegram' && hasKey('settings.notifications.telegramToken')) {
+      label = t('settings.notifications.telegramToken');
+    }
+    return { field, label, message };
+  }));
 
   const editingDest = $derived(destinations.find((d) => d.id === editingId) || null);
   const workersPaused = $derived(Boolean(status?.workersPaused));
@@ -484,6 +593,8 @@
                   {d.endpointHost || 'ntfy.sh'} · {d.topic || '—'}
                 {:else if d.kind === 'webpush'}
                   {t('settings.notifications.kindWebPush')} · {d.endpointHost || '—'} · {privacyLabel(d.privacyMax)}
+                {:else if d.kind === 'telegram'}
+                  {t('settings.notifications.kindTelegram')} · {d.chatId || '—'}{d.messageThreadId ? ` #${d.messageThreadId}` : ''} · {privacyLabel(d.privacyMax)}
                 {:else}
                   {d.endpointHost || '—'} · {privacyLabel(d.privacyMax)}
                 {/if}
@@ -507,7 +618,7 @@
               <IconButton label={t('common.edit')} size="sm" onclick={() => openEdit(d)}>
                 <Pencil class="size-3.5" aria-hidden="true" />
               </IconButton>
-              {#if d.kind !== 'webpush' && (d.hasToken || d.hasSecret)}
+              {#if d.kind !== 'webpush' && d.kind !== 'telegram' && (d.hasToken || d.hasSecret)}
                 <IconButton label={t('settings.notifications.secretRevoke')} size="sm" onclick={() => { revokeTarget = d; revokeOpen = true; }}>
                   <KeyRound class="size-3.5" aria-hidden="true" />
                 </IconButton>
@@ -611,7 +722,7 @@
       {:else}
         <label class="flex flex-col gap-1">
           <span class="label-text">{t('settings.notifications.kind')}</span>
-          <Select value={form.kind} options={kindOptions} ariaLabel={t('settings.notifications.kind')} onValueChange={(v) => { form.kind = v === 'webhook' ? 'webhook' : 'ntfy'; fieldErrors = {}; }} />
+          <Select value={form.kind} options={kindOptions} ariaLabel={t('settings.notifications.kind')} onValueChange={(v) => { setFormKind(v === 'webhook' ? 'webhook' : v === 'telegram' ? 'telegram' : 'ntfy'); }} />
         </label>
       {/if}
       <div class="flex flex-col gap-1">
@@ -659,6 +770,65 @@
           <span class="label-text">{t('settings.notifications.priority')}</span>
           <Select value={String(form.priority)} options={priorityOptions} ariaLabel={t('settings.notifications.priority')} onValueChange={(v) => { form.priority = Number(v) || 3; }} />
         </label>
+      </div>
+    {:else if form.kind === 'telegram'}
+      <div class="grid gap-3 sm:grid-cols-2">
+        <label class="flex flex-col gap-1">
+          <span class="label-text">{t('settings.notifications.telegramToken')}</span>
+          <Input type="password" autocomplete="new-password" value={form.token} invalid={Boolean(fieldErrors.token)} placeholder={editingDest?.hasToken ? t('settings.notifications.secretKeep') : undefined} aria-label={t('settings.notifications.telegramToken')} oninput={(e) => { form.token = e.currentTarget.value; }} />
+          {#if editingDest?.hasToken}<span class="text-xs text-muted-foreground">{t('settings.notifications.secretConfigured')} · {t('settings.notifications.secretReplace')}</span>{/if}
+          {#if fieldErrors.token}<span class="field-error">{fieldErrors.token}</span>{/if}
+        </label>
+        <div class="flex flex-col gap-1">
+          <span class="label-text">{t('settings.notifications.chatId')}</span>
+          <div class="flex gap-2">
+            <Input id="field-chat-id" bind:value={form.chatId} invalid={Boolean(fieldErrors.chatId)} placeholder="-1001234567890" aria-label={t('settings.notifications.chatId')} />
+            <Button type="button" variant="outline" size="sm" loading={telegramProbing} onclick={() => { void probeTelegramChats(); }}>
+              {t('settings.notifications.getChatId')}
+            </Button>
+          </div>
+          {#if fieldErrors.chatId}<span class="field-error">{fieldErrors.chatId}</span>{/if}
+        </div>
+      </div>
+      {#if telegramProbeError}
+        <p class="text-xs text-destructive" role="alert">{telegramProbeError}</p>
+      {/if}
+      {#if telegramChats.length > 0}
+        <div class="flex flex-col gap-1 rounded-[var(--radius-sm)] border border-border p-2">
+          {#each telegramChats as chat (`${chat.id}:${chat.messageThreadId || 0}`)}
+            <button
+              type="button"
+              class="flex items-center justify-between gap-2 rounded-[var(--radius-sm)] px-2 py-1.5 text-left text-xs hover:bg-accent"
+              onclick={() => selectTelegramChat(chat)}
+            >
+              <span class="min-w-0 truncate">
+                <span class="font-medium">{kindOptionLabel(chat.type, chat.title, chat.username)}</span>
+                <span class="ml-1 text-muted-foreground">{chat.id}{chat.messageThreadId ? ` · #${chat.messageThreadId}` : ''}</span>
+              </span>
+              <span class="shrink-0 text-muted-foreground">{chat.type}</span>
+            </button>
+          {/each}
+        </div>
+      {:else if telegramProbed && telegramBot && !telegramProbeError}
+        <p class="rounded-[var(--radius-sm)] border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
+          {t('settings.notifications.telegramStartHint', { bot: telegramBot })}
+        </p>
+      {/if}
+      <div class="grid gap-3 sm:grid-cols-2">
+        <label class="flex flex-col gap-1">
+          <span class="label-text">{t('settings.notifications.messageThreadId')}</span>
+          <Input bind:value={form.messageThreadId} invalid={Boolean(fieldErrors.messageThreadId)} inputmode="numeric" aria-label={t('settings.notifications.messageThreadId')} />
+          {#if fieldErrors.messageThreadId}<span class="field-error">{fieldErrors.messageThreadId}</span>{/if}
+        </label>
+        <label class="flex flex-col gap-1">
+          <span class="label-text">{t('settings.notifications.format')}</span>
+          <Select value={form.format} options={formatOptions} ariaLabel={t('settings.notifications.format')} onValueChange={(v) => { form.format = v === 'plain' ? 'plain' : 'html'; }} />
+        </label>
+      </div>
+      <div class="flex items-center gap-2">
+        <Switch checked={form.silent} ariaLabel={t('settings.notifications.silent')} onCheckedChange={(v) => { form.silent = v; }} />
+        <span class="text-xs">{t('settings.notifications.silent')}</span>
+        <HintTip text={t('settings.notifications.silentHint')} ariaLabel={t('common.helpLabel', { label: t('settings.notifications.silent') })} />
       </div>
     {:else}
       <label class="flex flex-col gap-1">

@@ -43,6 +43,7 @@ import type {
   RulePreview,
   RulePreviewRequest,
   SendAttempt,
+  TelegramChatsResult,
   SendResultResponse,
   SessionInfo,
   SettingsResponse,
@@ -420,6 +421,8 @@ export const api = {
       POST<Destination>(`/api/notifications/destinations/${enc(id)}/secret`, input),
     deleteDestination: (id: string) => DELETE<{ ok: boolean }>(`/api/notifications/destinations/${enc(id)}`),
     testDestination: (id: string) => POST<{ ok: boolean; status?: number; error?: string }>(`/api/notifications/destinations/${enc(id)}/test`),
+    telegramChats: (input: { destinationId?: string; token?: string }) =>
+      POST<TelegramChatsResult>('/api/notifications/telegram/chats', input),
     webPushKey: () => GET<{ publicKey: string }>('/api/notifications/webpush/key'),
     subscribeWebPush: (input: WebPushSubscribeInput) => POST<Destination>('/api/notifications/webpush/subscribe', input),
     rules: () => GET<{ rules: Rule[] }>('/api/notifications/rules'),

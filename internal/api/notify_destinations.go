@@ -29,40 +29,48 @@ const (
 // distinguish omitted values from explicit false/zero/empty values on updates.
 // Every active-secret field is write-only and is never returned.
 type notifyDestinationInput struct {
-	Name        *string `json:"name,omitempty"`
-	Kind        *string `json:"kind,omitempty"`
-	Enabled     *bool   `json:"enabled,omitempty"`
-	PrivacyMax  *string `json:"privacyMax,omitempty"`
-	Endpoint    *string `json:"endpoint,omitempty"`
-	Topic       *string `json:"topic,omitempty"`
-	Priority    *int    `json:"priority,omitempty"`
-	TitleFormat *string `json:"titleFormat,omitempty"`
-	ClickLink   *bool   `json:"clickLink,omitempty"`
-	Token       *string `json:"token,omitempty"`
-	Secret      *string `json:"secret,omitempty"`
-	Header      *string `json:"header,omitempty"`
-	ClearSecret *bool   `json:"clearSecret,omitempty"`
+	Name            *string `json:"name,omitempty"`
+	Kind            *string `json:"kind,omitempty"`
+	Enabled         *bool   `json:"enabled,omitempty"`
+	PrivacyMax      *string `json:"privacyMax,omitempty"`
+	Endpoint        *string `json:"endpoint,omitempty"`
+	Topic           *string `json:"topic,omitempty"`
+	Priority        *int    `json:"priority,omitempty"`
+	TitleFormat     *string `json:"titleFormat,omitempty"`
+	ClickLink       *bool   `json:"clickLink,omitempty"`
+	ChatID          *string `json:"chatId,omitempty"`
+	MessageThreadID *int64  `json:"messageThreadId,omitempty"`
+	Format          *string `json:"format,omitempty"`
+	Silent          *bool   `json:"silent,omitempty"`
+	Token           *string `json:"token,omitempty"`
+	Secret          *string `json:"secret,omitempty"`
+	Header          *string `json:"header,omitempty"`
+	ClearSecret     *bool   `json:"clearSecret,omitempty"`
 }
 
 // notifyDestinationView is the public destination shape. It never contains
 // ciphertext, tokens, bearer secrets or header names, only configured status.
 type notifyDestinationView struct {
-	ID           string    `json:"id"`
-	Name         string    `json:"name"`
-	Kind         string    `json:"kind"`
-	Enabled      bool      `json:"enabled"`
-	PrivacyMax   string    `json:"privacyMax"`
-	EndpointHost string    `json:"endpointHost,omitempty"`
-	Topic        string    `json:"topic,omitempty"`
-	ClientID     string    `json:"clientId,omitempty"`
-	Priority     int       `json:"priority,omitempty"`
-	TitleFormat  string    `json:"titleFormat,omitempty"`
-	ClickLink    bool      `json:"clickLink,omitempty"`
-	HasToken     bool      `json:"hasToken"`
-	HasSecret    bool      `json:"hasSecret"`
-	Notices      []string  `json:"notices,omitempty"`
-	CreatedAt    time.Time `json:"createdAt"`
-	UpdatedAt    time.Time `json:"updatedAt"`
+	ID              string    `json:"id"`
+	Name            string    `json:"name"`
+	Kind            string    `json:"kind"`
+	Enabled         bool      `json:"enabled"`
+	PrivacyMax      string    `json:"privacyMax"`
+	EndpointHost    string    `json:"endpointHost,omitempty"`
+	Topic           string    `json:"topic,omitempty"`
+	ClientID        string    `json:"clientId,omitempty"`
+	Priority        int       `json:"priority,omitempty"`
+	TitleFormat     string    `json:"titleFormat,omitempty"`
+	ClickLink       bool      `json:"clickLink,omitempty"`
+	ChatID          string    `json:"chatId,omitempty"`
+	MessageThreadID int64     `json:"messageThreadId,omitempty"`
+	Format          string    `json:"format,omitempty"`
+	Silent          bool      `json:"silent,omitempty"`
+	HasToken        bool      `json:"hasToken"`
+	HasSecret       bool      `json:"hasSecret"`
+	Notices         []string  `json:"notices,omitempty"`
+	CreatedAt       time.Time `json:"createdAt"`
+	UpdatedAt       time.Time `json:"updatedAt"`
 }
 
 func notifyDestinationViewFrom(d *domain.Destination) notifyDestinationView {
@@ -71,25 +79,32 @@ func notifyDestinationViewFrom(d *domain.Destination) notifyDestinationView {
 	}
 	has := strings.TrimSpace(d.SecretCiphertext) != "" && strings.TrimSpace(d.Kind) != notifications.KindWebPush
 	v := notifyDestinationView{
-		ID:           d.ID,
-		Name:         d.Name,
-		Kind:         d.Kind,
-		Enabled:      d.Enabled,
-		PrivacyMax:   d.PrivacyMax,
-		EndpointHost: notifyEndpointHost(d.Endpoint),
-		Topic:        d.Topic,
-		ClientID:     d.ClientID,
-		Priority:     d.Priority,
-		TitleFormat:  d.TitleFormat,
-		ClickLink:    d.ClickLink,
-		HasToken:     has,
-		HasSecret:    has,
-		Notices:      notifications.DestinationNotices(d.Kind),
-		CreatedAt:    d.CreatedAt.UTC(),
-		UpdatedAt:    d.UpdatedAt.UTC(),
+		ID:              d.ID,
+		Name:            d.Name,
+		Kind:            d.Kind,
+		Enabled:         d.Enabled,
+		PrivacyMax:      d.PrivacyMax,
+		EndpointHost:    notifyEndpointHost(d.Endpoint),
+		Topic:           d.Topic,
+		ClientID:        d.ClientID,
+		Priority:        d.Priority,
+		TitleFormat:     d.TitleFormat,
+		ClickLink:       d.ClickLink,
+		ChatID:          d.ChatID,
+		MessageThreadID: d.MessageThreadID,
+		Format:          d.Format,
+		Silent:          d.Silent,
+		HasToken:        has,
+		HasSecret:       has,
+		Notices:         notifications.DestinationNotices(d.Kind),
+		CreatedAt:       d.CreatedAt.UTC(),
+		UpdatedAt:       d.UpdatedAt.UTC(),
 	}
 	if strings.TrimSpace(v.PrivacyMax) == "" {
 		v.PrivacyMax = notifications.PrivacyGeneric
+	}
+	if strings.TrimSpace(d.Kind) == notifications.KindTelegram && strings.TrimSpace(v.Format) == "" {
+		v.Format = notifications.FormatHTML
 	}
 	return v
 }
@@ -232,10 +247,10 @@ func validateNotifyDestinationName(raw string) (string, string) {
 func normalizeNotifyDestinationKind(raw string) (string, string) {
 	kind := strings.ToLower(strings.TrimSpace(raw))
 	switch kind {
-	case notifications.KindNtfy, notifications.KindWebhook:
+	case notifications.KindNtfy, notifications.KindWebhook, notifications.KindTelegram:
 		return kind, ""
 	}
-	return "", "kind must be ntfy or webhook"
+	return "", "kind must be ntfy, telegram or webhook"
 }
 
 func normalizeNotifyPrivacyMax(raw string) (string, string) {
@@ -283,6 +298,9 @@ type notifySecretPick struct {
 	clear     bool
 }
 
+// notifyPickSecretParts normalizes the write-only secret payload for one
+// destination kind. ntfy and Telegram use token, webhook keeps preferring
+// secret; header is only accepted for webhook destinations.
 func notifyPickSecretParts(token, secret, header *string, clear *bool, kind, clearField string) (notifySecretPick, []domain.FieldError) {
 	var fields []domain.FieldError
 	add := func(field, msg string) {
@@ -295,7 +313,7 @@ func notifyPickSecretParts(token, secret, header *string, clear *bool, kind, cle
 	}
 	var value, field string
 	switch kind {
-	case notifications.KindNtfy:
+	case notifications.KindNtfy, notifications.KindTelegram:
 		if tokenRaw != "" {
 			value, field = tokenRaw, "token"
 		} else if secretRaw != "" {
@@ -308,6 +326,10 @@ func notifyPickSecretParts(token, secret, header *string, clear *bool, kind, cle
 			value, field = tokenRaw, "token"
 		}
 	}
+	if kind == notifications.KindTelegram && value != "" && tokenRaw == "" && secretRaw != "" {
+		add("token", "use token for a Telegram bot token")
+		value, field = "", ""
+	}
 	if field != "" {
 		switch {
 		case len(value) > notifySecretMaxBytes:
@@ -316,12 +338,15 @@ func notifyPickSecretParts(token, secret, header *string, clear *bool, kind, cle
 		case notifyHasControl(value) || !utf8.ValidString(value):
 			add(field, "secret value must not contain control characters")
 			value = ""
+		case kind == notifications.KindTelegram && !notifications.ValidTelegramToken(value):
+			add("token", "token must be a Telegram bot token")
+			value = ""
 		}
 	}
 	headerRaw := notifyStringValue(header)
 	headerValue := ""
 	if headerRaw != "" {
-		if kind == notifications.KindNtfy {
+		if kind != notifications.KindWebhook {
 			add("header", "header is only supported for webhook destinations")
 		} else if !notifyValidHeaderName(headerRaw) {
 			add("header", "header must be a valid non-reserved HTTP header name")
@@ -375,6 +400,12 @@ func notifyDestinationUpdateNeedsFresh(in *notifyDestinationInput, existing *dom
 		return true
 	}
 	if in.Topic != nil && strings.TrimSpace(*in.Topic) != strings.TrimSpace(existing.Topic) {
+		return true
+	}
+	if in.ChatID != nil && strings.TrimSpace(*in.ChatID) != strings.TrimSpace(existing.ChatID) {
+		return true
+	}
+	if in.MessageThreadID != nil && *in.MessageThreadID != existing.MessageThreadID {
 		return true
 	}
 	return false
@@ -528,6 +559,32 @@ func (s *Server) handleNotifyDestinationCreate(ctx context.Context, in *notifyDe
 	if in.Body.ClickLink != nil {
 		dest.ClickLink = *in.Body.ClickLink
 	}
+	if in.Body.ChatID != nil {
+		dest.ChatID = strings.TrimSpace(*in.Body.ChatID)
+	}
+	if in.Body.MessageThreadID != nil {
+		dest.MessageThreadID = *in.Body.MessageThreadID
+	}
+	if in.Body.Format != nil {
+		dest.Format = strings.ToLower(strings.TrimSpace(*in.Body.Format))
+	}
+	if in.Body.Silent != nil {
+		dest.Silent = *in.Body.Silent
+	}
+	if dest.Kind == notifications.KindTelegram {
+		dest.Endpoint = ""
+		dest.Topic = ""
+		dest.Priority = 0
+		if dest.Format == "" {
+			dest.Format = notifications.FormatHTML
+		}
+		if in.Body.Silent == nil {
+			dest.Silent = true
+		}
+		if in.Body.ClickLink == nil {
+			dest.ClickLink = true
+		}
+	}
 
 	if dest.Kind != "" {
 		if err := core.Notify.ValidateDestination(ctx, dest); err != nil {
@@ -543,6 +600,14 @@ func (s *Server) handleNotifyDestinationCreate(ctx context.Context, in *notifyDe
 	fields = append(fields, secFields...)
 	if len(secFields) == 0 && sec.hasHeader && !sec.present && !sec.clear {
 		add("header", "header requires a token or secret")
+	}
+	if dest.Kind == notifications.KindTelegram && len(secFields) == 0 {
+		switch {
+		case sec.clear:
+			add("token", "bot token cannot be cleared for a Telegram destination")
+		case !sec.present:
+			add("token", "bot token is required")
+		}
 	}
 	if len(fields) > 0 {
 		return nil, ValidationError(notifyDedupeFields(fields))
@@ -628,6 +693,34 @@ func (s *Server) handleNotifyDestinationUpdate(ctx context.Context, in *notifyDe
 	if in.Body.ClickLink != nil {
 		dest.ClickLink = *in.Body.ClickLink
 	}
+	if in.Body.ChatID != nil {
+		dest.ChatID = strings.TrimSpace(*in.Body.ChatID)
+	}
+	if in.Body.MessageThreadID != nil {
+		dest.MessageThreadID = *in.Body.MessageThreadID
+	}
+	if in.Body.Format != nil {
+		dest.Format = strings.ToLower(strings.TrimSpace(*in.Body.Format))
+	}
+	if in.Body.Silent != nil {
+		dest.Silent = *in.Body.Silent
+	}
+	if dest.Kind == notifications.KindTelegram {
+		dest.Endpoint = ""
+		dest.Topic = ""
+		dest.Priority = 0
+		if dest.Format == "" {
+			dest.Format = notifications.FormatHTML
+		}
+		if existing.Kind != notifications.KindTelegram {
+			if in.Body.Silent == nil {
+				dest.Silent = true
+			}
+			if in.Body.ClickLink == nil {
+				dest.ClickLink = true
+			}
+		}
+	}
 
 	if dest.Kind != "" {
 		if err := core.Notify.ValidateDestination(ctx, &dest); err != nil {
@@ -641,6 +734,14 @@ func (s *Server) handleNotifyDestinationUpdate(ctx context.Context, in *notifyDe
 	}
 	sec, secFields := notifyPickDestinationSecret(&in.Body, dest.Kind)
 	fields = append(fields, secFields...)
+	if dest.Kind == notifications.KindTelegram && len(secFields) == 0 {
+		switch {
+		case sec.clear:
+			add("token", "bot token cannot be cleared for a Telegram destination")
+		case !sec.present && (dest.SecretCiphertext == "" || existing.Kind != notifications.KindTelegram):
+			add("token", "bot token is required")
+		}
+	}
 	if len(fields) > 0 {
 		return nil, ValidationError(notifyDedupeFields(fields))
 	}
@@ -697,6 +798,9 @@ func (s *Server) handleNotifyDestinationSecret(ctx context.Context, in *notifyDe
 	if len(fields) > 0 {
 		return nil, ValidationError(notifyDedupeFields(fields))
 	}
+	if dest.Kind == notifications.KindTelegram && sec.clear {
+		return nil, ValidationError([]domain.FieldError{{Field: "token", Message: "bot token cannot be cleared for a Telegram destination"}})
+	}
 	switch {
 	case sec.clear:
 		dest.SecretCiphertext = ""
@@ -718,7 +822,7 @@ func (s *Server) handleNotifyDestinationSecret(ctx context.Context, in *notifyDe
 		}
 	default:
 		field := "secret"
-		if dest.Kind == notifications.KindNtfy {
+		if dest.Kind == notifications.KindNtfy || dest.Kind == notifications.KindTelegram {
 			field = "token"
 		}
 		return nil, ValidationError([]domain.FieldError{{Field: field, Message: "a token or secret is required unless clearing"}})

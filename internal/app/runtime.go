@@ -337,6 +337,10 @@ func (r *Runtime) assembleCore(profile *bootstrap.Profile, st domain.Store, ciph
 			_ = mailboxID
 			return readerSvc.Excerpt(ctx, messageID)
 		},
+		BodyExcerptHTML: func(ctx context.Context, mailboxID, messageID string) (string, error) {
+			_ = mailboxID
+			return readerSvc.ExcerptHTML(ctx, messageID)
+		},
 		Paused: r.Paused,
 	})
 	if err != nil {

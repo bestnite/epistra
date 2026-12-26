@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -110,6 +111,13 @@ func Fingerprint(d *domain.Destination) string {
 	}
 	canonical := strings.ToLower(strings.TrimSpace(d.Kind)) + "\x00" +
 		strings.TrimSpace(d.Endpoint) + "\x00" + strings.TrimSpace(d.Topic)
+	if strings.TrimSpace(d.Kind) == KindTelegram {
+		// Telegram routing identity is the chat and optional forum topic, not
+		// an owner-supplied endpoint. Changing either cancels queued jobs
+		// instead of redirecting already-frozen mail.
+		canonical += "\x00" + strings.TrimSpace(d.ChatID) + "\x00" +
+			strconv.FormatInt(d.MessageThreadID, 10)
+	}
 	sum := sha256.Sum256([]byte(canonical))
 	return hex.EncodeToString(sum[:])
 }
@@ -322,8 +330,30 @@ func validateDestinationConfig(d *domain.Destination, allowHTTP bool) error {
 				}
 			}
 		}
+	case KindTelegram:
+		if !validTelegramChatID(d.ChatID) {
+			add("chatId", "chat id must be a numeric Telegram chat id")
+		}
+		if d.MessageThreadID < 0 {
+			add("messageThreadId", "message thread id must not be negative")
+		}
+		if !validTelegramFormat(d.Format) {
+			add("format", "format must be html or plain")
+		}
+		if d.TitleFormat != "" {
+			if err := ValidateTitleFormat(d.TitleFormat); err != nil {
+				var ve *domain.ValidationError
+				if errors.As(err, &ve) {
+					for _, f := range ve.Fields {
+						add("titleFormat", f.Message)
+					}
+				} else {
+					add("titleFormat", "invalid title format")
+				}
+			}
+		}
 	default:
-		add("kind", "kind must be ntfy, webhook or webpush")
+		add("kind", "kind must be ntfy, webhook, webpush or telegram")
 	}
 	if d.PrivacyMax != "" && privacyRank(d.PrivacyMax) < 0 {
 		add("privacyMax", "privacyMax must be generic, mailbox, sender, subject or full")

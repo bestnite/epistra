@@ -334,15 +334,34 @@ func TestSQLiteSearchIndexBackfillsOnMigrationAndFirstSearch(t *testing.T) {
 	st, err := OpenSQLite(ctx, path, 1)
 	noErr(t, err)
 	s := st.(*Store)
-	noErr(t, s.Migrate(ctx))
+	// Build a schema v14 database by applying the historical migrations
+	// directly, then record only those versions as applied. Later migrations
+	// (optional FTS index at v15, destination columns at v16) must run on
+	// reopen.
+	for _, m := range migrations {
+		if m.Version > 14 {
+			break
+		}
+		for _, stmt := range m.Statements {
+			_, err = s.exec(ctx, stmt)
+			noErr(t, err)
+		}
+	}
+	_, err = s.exec(ctx, `CREATE TABLE schema_migrations (version BIGINT PRIMARY KEY, applied_at BIGINT NOT NULL)`)
+	noErr(t, err)
+	for v := int64(1); v <= 14; v++ {
+		_, err = s.exec(ctx, `INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`, v, ms(time.Now()))
+		noErr(t, err)
+	}
+	_, err = s.exec(ctx, `INSERT INTO meta ("key", value) VALUES ('schema_version', '14')`)
+	noErr(t, err)
 	m := &domain.MessageMeta{
 		ID: "legacy_m1", MailboxID: "mb", ProviderID: "p1",
 		Subject: "LegacyNeedle subject", Snippet: "legacy snippet",
 		ReceivedAt: at(100), CachedAt: at(100),
 	}
-	// Insert through the store first so all non-search schema columns and
-	// triggers exist, then remove the v15 search index state to model a DB
-	// upgraded from schema v14.
+	// UpsertMessage lazily creates the FTS index even on a legacy schema, so
+	// remove it again to model a v14 database without the v15 index state.
 	noErr(t, s.Messages().UpsertMessage(ctx, m))
 	_, err = s.exec(ctx, `DROP TRIGGER `+messageSearchFTSInsert)
 	noErr(t, err)
@@ -351,10 +370,6 @@ func TestSQLiteSearchIndexBackfillsOnMigrationAndFirstSearch(t *testing.T) {
 	_, err = s.exec(ctx, `DROP TRIGGER `+messageSearchFTSUpdate)
 	noErr(t, err)
 	_, err = s.exec(ctx, `DROP TABLE `+messageSearchFTSTable)
-	noErr(t, err)
-	_, err = s.exec(ctx, `DELETE FROM schema_migrations WHERE version = ?`, SchemaVersion)
-	noErr(t, err)
-	_, err = s.exec(ctx, `UPDATE meta SET value = ? WHERE "key" = 'schema_version'`, fmt.Sprintf("%d", SchemaVersion-1))
 	noErr(t, err)
 	noErr(t, s.Close())
 

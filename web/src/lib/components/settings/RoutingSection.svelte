@@ -142,6 +142,7 @@
     if (kind === 'ntfy') return t('settings.notifications.kindNtfy');
     if (kind === 'webhook') return t('settings.notifications.kindWebhook');
     if (kind === 'webpush') return t('settings.notifications.kindWebPush');
+    if (kind === 'telegram') return t('settings.notifications.kindTelegram');
     return kind;
   }
 
@@ -695,7 +696,7 @@
                         <span class="label-text">{t('settings.notifications.privacyMax')}</span>
                         <Select value={target.privacyMax} options={targetPrivacyOptions(form.action === 'adjust')} ariaLabel={`${dest.name} ${t('settings.notifications.privacyMax')}`} onValueChange={(v) => { target.privacyMax = v; }} />
                       </label>
-                      {#if dest.kind === 'ntfy' || dest.kind === 'webpush'}
+                      {#if dest.kind === 'ntfy' || dest.kind === 'webpush' || dest.kind === 'telegram'}
                         <div class="flex flex-col gap-1">
                           <label class="flex items-center gap-2 self-start py-1 text-xs">
                             <Checkbox checked={target.titleOverride} ariaLabel={`${dest.name} ${t('settings.routing.overrideTitleFormat')}`} onCheckedChange={(v) => { target.titleOverride = v; }} />

@@ -593,7 +593,7 @@ export interface PrivacyExceptionsResponse {
 export interface Destination {
   id: string;
   name: string;
-  kind: 'ntfy' | 'webhook' | string;
+  kind: 'ntfy' | 'webhook' | 'telegram' | 'webpush' | string;
   enabled: boolean;
   privacyMax: 'generic' | 'mailbox' | 'sender' | 'subject' | 'full' | string;
   topic?: string;
@@ -601,6 +601,10 @@ export interface Destination {
   priority?: number;
   titleFormat?: string;
   clickLink?: boolean;
+  chatId?: string;
+  messageThreadId?: number;
+  format?: 'html' | 'plain' | string;
+  silent?: boolean;
   hasToken?: boolean;
   hasSecret?: boolean;
   endpointHost?: string;
@@ -610,7 +614,7 @@ export interface Destination {
 
 export interface DestinationInput {
   name: string;
-  kind: 'ntfy' | 'webhook' | string;
+  kind: 'ntfy' | 'webhook' | 'telegram' | string;
   enabled: boolean;
   privacyMax: string;
   endpoint?: string;
@@ -619,8 +623,26 @@ export interface DestinationInput {
   priority?: number;
   titleFormat?: string;
   clickLink?: boolean;
+  chatId?: string;
+  messageThreadId?: number;
+  format?: 'html' | 'plain' | string;
+  silent?: boolean;
   secret?: string;
   header?: string;
+}
+
+export interface TelegramChat {
+  id: string;
+  type: string;
+  title?: string;
+  username?: string;
+  messageThreadId?: number;
+}
+
+export interface TelegramChatsResult {
+  botUsername?: string;
+  chats: TelegramChat[];
+  error?: string;
 }
 
 export interface WebPushSubscribeInput {

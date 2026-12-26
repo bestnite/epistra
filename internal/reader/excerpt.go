@@ -25,3 +25,24 @@ func (s *Service) Excerpt(ctx context.Context, messageID string) (string, error)
 	}
 	return strings.TrimSpace(text), nil
 }
+
+// ExcerptHTML returns the message's original display HTML source for rich
+// notification summaries. It reuses the same reader body cache as Excerpt.
+// Callers must rebuild a safe subset before sending; text-only messages return
+// an empty string so callers can fall back to the plain excerpt.
+func (s *Service) ExcerptHTML(ctx context.Context, messageID string) (string, error) {
+	if s == nil || s.cfg.Store == nil || s.cfg.Providers == nil {
+		return "", unavailable("reader dependencies unavailable")
+	}
+	lm, err := s.loadMessage(ctx, messageID)
+	if err != nil {
+		return "", err
+	}
+	if lm == nil {
+		return "", unavailable("message unavailable")
+	}
+	if lm.parsed != nil {
+		return lm.parsed.HTML, nil
+	}
+	return "", nil
+}

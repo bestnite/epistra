@@ -499,7 +499,8 @@ func notifyValidateRuleDestinations(ctx context.Context, core *app.Core, r *doma
 		if t.Priority != nil && dest.Kind != notifications.KindNtfy {
 			return []domain.FieldError{{Field: "targets", Message: "priority is only allowed for ntfy targets"}}, nil
 		}
-		if t.TitleFormat != nil && dest.Kind != notifications.KindNtfy && dest.Kind != notifications.KindWebPush {
+		if t.TitleFormat != nil && dest.Kind != notifications.KindNtfy &&
+			dest.Kind != notifications.KindWebPush && dest.Kind != notifications.KindTelegram {
 			return []domain.FieldError{{Field: "targets", Message: "titleFormat is not supported for this target kind"}}, nil
 		}
 	}
@@ -1032,6 +1033,12 @@ func notifyPreviewDestination(target notifications.RoutingTarget, fields notifyP
 			}
 		}
 		pp = &notifyPayloadPreview{Fields: allowed, Payload: payload}
+	case notifications.KindTelegram:
+		title := notifyRenderTitle(level, target.TitleFormat, effective)
+		body := notifyBuildNtfyBody(level, effective)
+		sel.Title = title
+		sel.Body = body
+		pp = &notifyPayloadPreview{Title: title, Body: body, Fields: allowed}
 	}
 	return sel, pp
 }
