@@ -181,6 +181,43 @@ func TestValidateWebPushKeys(t *testing.T) {
 	}
 }
 
+func TestBuildWebPushPayloadFitsProtocolLimitWithoutFixedCap(t *testing.T) {
+	dest := &domain.Destination{Kind: KindWebPush, PrivacyMax: PrivacyFull, TitleFormat: "{subject}"}
+	body := "Hello world " + strings.Repeat("x", 240)
+	raw, err := buildWebPushPayload(testDeliveryOptions(dest), map[string]string{
+		"subject": "Report", "from": "Alice <alice@example.test>", "to": "owner@example.test", "body_excerpt": body,
+	}, "https://mail.example.test/open/token", "evt_short", false)
+	if err != nil {
+		t.Fatalf("buildWebPushPayload short: %v", err)
+	}
+	var payload webPushPayload
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		t.Fatalf("short payload JSON: %v", err)
+	}
+	if !strings.HasSuffix(payload.Body, body) || strings.Contains(payload.Body, "…") {
+		t.Fatalf("short body was truncated: %q", payload.Body)
+	}
+
+	huge := "Intro " + strings.Repeat("long body text ", 1000) + "END"
+	raw, err = buildWebPushPayload(testDeliveryOptions(dest), map[string]string{
+		"subject": "Report", "from": "Alice <alice@example.test>", "to": "owner@example.test", "body_excerpt": huge,
+	}, "https://mail.example.test/open/token", "evt_huge", false)
+	if err != nil {
+		t.Fatalf("buildWebPushPayload huge: %v", err)
+	}
+	if len(raw) > webPushMaxPayloadBytes {
+		t.Fatalf("payload bytes = %d, want <= %d", len(raw), webPushMaxPayloadBytes)
+	}
+	payload = webPushPayload{}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		t.Fatalf("huge payload JSON: %v", err)
+	}
+	if !strings.HasPrefix(payload.Body, "From: Alice <alice@example.test>\nTo: owner@example.test\n\nIntro long body text ") ||
+		!strings.HasSuffix(payload.Body, "…") || strings.Contains(payload.Body, "END") {
+		t.Fatalf("huge payload body = %q", payload.Body)
+	}
+}
+
 func TestBuildWebPushPayloadFiltersMissingFields(t *testing.T) {
 	dest := &domain.Destination{Kind: KindWebPush, TitleFormat: "{subject} · {from}"}
 	raw, err := buildWebPushPayload(testDeliveryOptions(dest), map[string]string{"from": "Alice <alice@example.test>"}, "https://mail.example.test/open/token", "evt_1", false)

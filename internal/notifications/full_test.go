@@ -6,7 +6,6 @@ import (
 	"errors"
 	"strings"
 	"testing"
-	"unicode/utf8"
 
 	"mail/internal/domain"
 )
@@ -50,8 +49,9 @@ func TestFullDisclosureDeliversRecipientAndExcerpt(t *testing.T) {
 	if !strings.HasPrefix(excerpt, "Hello world") || strings.ContainsAny(excerpt, "\x00\t\n") {
 		t.Fatalf("excerpt = %q", excerpt)
 	}
-	if utf8.RuneCountInString(excerpt) != maxBodyExcerptRunes {
-		t.Fatalf("excerpt runes = %d, want %d", utf8.RuneCountInString(excerpt), maxBodyExcerptRunes)
+	wantExcerpt := "Hello world " + strings.Repeat("x", 240)
+	if excerpt != wantExcerpt {
+		t.Fatalf("excerpt = %q, want the complete sanitized body without an arbitrary length cap", excerpt)
 	}
 	_ = dest
 }

@@ -344,10 +344,14 @@ func (e *Engine) preflight(ctx context.Context, job *domain.NotificationJob) (*p
 	if permittedFields(level)["body_excerpt"] &&
 		hasListValue(job.AllowedFields, "body_excerpt") &&
 		!textsafe.LooksLikeVerificationSubject(frozen.Subject) {
+		limit := bodyExcerptLimit(dest)
 		if e.bodyExcerpt != nil {
 			excerpt, err := e.bodyExcerpt(ctx, job.MailboxID, job.MessageID)
 			if err == nil {
-				excerpt = truncateRunes(sanitizeText(excerpt), maxBodyExcerptRunes)
+				excerpt = sanitizeText(excerpt)
+				if limit > 0 {
+					excerpt = truncateRunes(excerpt, limit)
+				}
 				if excerpt != "" {
 					fields["body_excerpt"] = excerpt
 				}
@@ -356,7 +360,7 @@ func (e *Engine) preflight(ctx context.Context, job *domain.NotificationJob) (*p
 		if strings.TrimSpace(dest.Kind) == KindTelegram &&
 			normaliseTelegramFormat(dest.Format) == FormatHTML && e.bodyExcerptHTML != nil {
 			if raw, err := e.bodyExcerptHTML(ctx, job.MailboxID, job.MessageID); err == nil {
-				if rich := sanitizeTelegramHTML(raw, maxBodyExcerptRunes); rich != "" {
+				if rich := sanitizeTelegramHTML(raw, limit); rich != "" {
 					fields["body_excerpt_html"] = rich
 				}
 			}

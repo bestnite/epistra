@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"mail/internal/domain"
 	"mail/internal/settings"
@@ -75,11 +76,29 @@ line2 &lt;tag&gt;</pre>
 
 func TestSanitizeTelegramHTMLNestedMarkupAndTruncation(t *testing.T) {
 	got := sanitizeTelegramHTML(`<p><b>`+strings.Repeat("a", 50)+`</b></p>`, 10)
-	if visible := strings.Count(got, "a"); visible != 10 {
+	if visible := strings.Count(got, "a"); visible != 9 {
 		t.Fatalf("visible runes = %d, got %q", visible, got)
 	}
-	if got != "<b>aaaaaaaaaa</b>" {
+	if got != "<b>aaaaaaaaa…</b>" {
 		t.Fatalf("truncated markup = %q", got)
+	}
+	if total := utf8.RuneCountInString(strings.NewReplacer("<b>", "", "</b>", "").Replace(got)); total != 10 {
+		t.Fatalf("truncated text runes = %d, want 10", total)
+	}
+
+	// The Telegram excerpt budget keeps the complete body of a short release
+	// notification instead of applying an arbitrary short-channel cap.
+	long := `v0.4.0-rc.1` + strings.Repeat(" release details", 30) + ` Visit the release page to download them.`
+	bounded := sanitizeTelegramHTML(long, maxTelegramBodyExcerptRunes)
+	if bounded != long {
+		t.Fatalf("short telegram excerpt was altered or cut: %q", bounded)
+	}
+	over := sanitizeTelegramHTML(strings.Repeat("x", maxTelegramBodyExcerptRunes+300), maxTelegramBodyExcerptRunes)
+	if over != strings.Repeat("x", maxTelegramBodyExcerptRunes-1)+"…" {
+		t.Fatalf("over-limit excerpt length/ending = %d %q", utf8.RuneCountInString(over), over[len(over)-4:])
+	}
+	if utf8.RuneCountInString(over) != maxTelegramBodyExcerptRunes {
+		t.Fatalf("over-limit excerpt runes = %d, want %d", utf8.RuneCountInString(over), maxTelegramBodyExcerptRunes)
 	}
 
 	// Anchor parsing by the HTML5 parser splits nested links into siblings;
@@ -358,6 +377,57 @@ func TestTelegramDeliveryHTMLAndRetryAfter(t *testing.T) {
 	job, _ = env.store.Jobs().GetJob(context.Background(), jobs[0].ID)
 	if job.Status != "sent" || job.Attempts != 2 || job.LastHTTPStatus != 200 {
 		t.Fatalf("job after retry = %+v", job)
+	}
+}
+
+func TestTelegramDeliveryKeepsLongerHTMLExcerpt(t *testing.T) {
+	var body map[string]any
+	client := telegramTestClient(func(r *http.Request) (int, string) {
+		raw, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(raw, &body)
+		return 200, `{"ok":true,"result":{"message_id":1}}`
+	})
+	env := newTestEnv(t, func(string, time.Duration) *http.Client { return client })
+	env.settings.setGlobal(settings.KeyNotifyEnabled, true)
+	env.settings.setGlobal(settings.KeyNotifyUnreadOnly, true)
+	env.settings.setGlobal(settings.KeyNotifyCatchUp, 24)
+	mb := env.addMailbox("mb")
+	dest := env.addDestination(&domain.Destination{
+		ID: "tg", Kind: KindTelegram, Enabled: true, PrivacyMax: PrivacyFull,
+		ChatID: "-1009876543210", Format: FormatHTML, Silent: true,
+	})
+	env.addSecret(dest, domain.DestinationSecret{Token: "123456:ABCdefGHIJKLmnopqrstuvwxyz_012345"})
+	env.settings.setGlobal(settings.KeyNotifyFallback, []string{dest.ID})
+
+	longHTML := `<h1><a href="https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.4.0-rc.1">v0.4.0-rc.1</a></h1>` +
+		`<p style="font-size:small">Repository: <a href="https://github.com/deepseek-ai/deepseek-harness">deepseek-ai/deepseek-harness</a> · Tag: <a href="https://github.com/deepseek-ai/deepseek-harness/tree/dsh-v0.4.0-rc.1">dsh-v0.4.0-rc.1</a> · Commit: <a href="https://github.com/deepseek-ai/deepseek-harness/commit/a27af8b">a27af8b</a> · Released by: <a href="https://github.com/imccyu">imccyu</a></p>` +
+		`<p>This release has 2 assets:</p><ul><li>Source code (zip)</li><li>Source code (tar.gz)</li></ul>` +
+		`<p>Visit the <a href="https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.4.0-rc.1">release page</a> to download them.</p>` +
+		`<p>View it on GitHub or unsubscribe.</p>`
+	longPlain := "v0.4.0-rc.1 Repository: deepseek-ai/deepseek-harness · Tag: dsh-v0.4.0-rc.1 · Commit: a27af8b · Released by: imccyu This release has 2 assets: Source code (zip) Source code (tar.gz) Visit the release page to download them. View it on GitHub or unsubscribe."
+	env.engine.bodyExcerpt = func(context.Context, string, string) (string, error) { return longPlain, nil }
+	env.engine.bodyExcerptHTML = func(context.Context, string, string) (string, error) { return longHTML, nil }
+
+	now := env.clock.Now()
+	msg := env.message("release", "notifications@github.com", "[deepseek-ai/deepseek-harness] Pre-release dsh-v0.4.0-rc.1 - v0.4.0-rc.1", now)
+	msg.FromName = "imccyu"
+	env.process(mb, msg, ArrivalOptions{Now: now})
+	if _, err := env.engine.DeliverDue(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	text, _ := body["text"].(string)
+	for _, want := range []string{
+		`Released by: <a href="https://github.com/imccyu">imccyu</a>`, "This release has 2 assets:",
+		"• Source code (zip)", "• Source code (tar.gz)",
+		`Visit the <a href="https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.4.0-rc.1">release page</a> to download them.`,
+		"View it on GitHub or unsubscribe.",
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("delivered telegram text is missing %q:\n%s", want, text)
+		}
+	}
+	if strings.Contains(text, "…") {
+		t.Fatalf("short release notification was truncated:\n%s", text)
 	}
 }
 

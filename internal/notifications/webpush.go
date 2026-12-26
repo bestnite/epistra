@@ -22,6 +22,11 @@ const (
 	vapidMetaKey = "webpush_vapid_key"
 	// vapidAAD binds the sealed VAPID private key to its purpose.
 	vapidAAD = "webpush:vapid"
+	// webPushMaxPayloadBytes is the largest plaintext JSON payload that
+	// fits webpush-go's 4096-byte encrypted record: 4096 - 16 GCM tag -
+	// 86-byte encryption header (salt, record size, key length and public
+	// key) - 1 delimiter byte.
+	webPushMaxPayloadBytes = 3993
 	// webPushTTL keeps queued push messages deliverable for one day, matching
 	// the default notification catch-up window.
 	webPushTTL = 24 * time.Hour
@@ -183,7 +188,52 @@ func buildWebPushPayload(opt deliveryOptions, fields map[string]string, deepURL,
 		title = renderTitle(opt.level, opt.titleFormat, fields)
 		body = buildWebPushBody(opt.level, fields)
 	}
-	return json.Marshal(webPushPayload{Title: title, Body: body, URL: deepURL, Tag: eventID})
+	return marshalWebPushPayload(webPushPayload{Title: title, Body: body, URL: deepURL, Tag: eventID})
+}
+
+// marshalWebPushPayload encodes the payload and, when an unrestricted body
+// excerpt exceeds the protocol's encrypted record budget, shortens only the
+// body (with an ellipsis) until the JSON fits. There is no fixed character cap.
+func marshalWebPushPayload(payload webPushPayload) ([]byte, error) {
+	raw, err := json.Marshal(payload)
+	if err != nil || len(raw) <= webPushMaxPayloadBytes {
+		return raw, err
+	}
+	runes := []rune(payload.Body)
+	if len(runes) == 0 {
+		return raw, nil
+	}
+	fit := func(count int) ([]byte, error) {
+		candidate := payload
+		text := string(runes[:count])
+		if count < len(runes) {
+			text = strings.TrimRight(text, " \t\r\n") + "…"
+		}
+		candidate.Body = text
+		return json.Marshal(candidate)
+	}
+	lo, hi := 0, len(runes)
+	best := -1
+	var bestRaw []byte
+	for lo <= hi {
+		mid := lo + (hi-lo)/2
+		candidate, cerr := fit(mid)
+		if cerr != nil {
+			return nil, cerr
+		}
+		if len(candidate) <= webPushMaxPayloadBytes {
+			best, bestRaw = mid, candidate
+			lo = mid + 1
+		} else {
+			hi = mid - 1
+		}
+	}
+	if best < 0 {
+		empty := payload
+		empty.Body = ""
+		return json.Marshal(empty)
+	}
+	return bestRaw, nil
 }
 
 func buildWebPushBody(level string, fields map[string]string) string {

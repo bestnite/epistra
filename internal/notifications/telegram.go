@@ -121,7 +121,7 @@ func telegramText(dest *domain.Destination, opt deliveryOptions, fields map[stri
 	excerpt := fields["body_excerpt_html"]
 	if excerpt == "" {
 		if plain := strings.TrimSpace(sanitizeText(fields["body_excerpt"])); plain != "" {
-			excerpt = escapeTelegramText(truncateRunes(plain, maxBodyExcerptRunes))
+			excerpt = escapeTelegramText(truncateRunes(plain, maxTelegramBodyExcerptRunes))
 		}
 	}
 	if excerpt != "" {

@@ -947,7 +947,10 @@ opaque notification token and redirect to a validated local SPA route
   subscription keys and sign requests with the installation VAPID key; `p256dh`
   and `auth` are sealed in the destination secret; the push endpoint is the
   destination endpoint and is validated as public HTTPS (outbound policy service
-  `webpush`). Push service 404/410 is a permanent failure; 429/5xx follow the
+  `webpush`). The payload is fitted to the 4096-byte encrypted record protocol
+  limit by shortening only the body with an ellipsis when necessary; other
+  channels send the complete excerpt without a fixed character cap. Push
+  service 404/410 is a permanent failure; 429/5xx follow the
   shared retry/Retry-After path; opaque deep links and test sends work like other
   channels. Telegram destinations use the fixed `https://api.telegram.org`
   `sendMessage` endpoint (outbound policy service `telegram`), bot token sealed
@@ -957,7 +960,8 @@ opaque notification token and redirect to a validated local SPA route
   `disable_notification`, and HTML mode's body excerpt is rebuilt server-side from
   a whitelist (`b`, `i`, `u`, `s`, `code`, `pre`, `blockquote`, absolute http/https
   `a[href]`) with escaped text/attributes, dropped active/layout markup, block
-  line breaks and bounded truncation closing open tags. The reader's
+  line breaks and a 2500-rune excerpt cap (matching Telegram's 4096-character
+  message limit) truncated with an ellipsis and closed open tags. The reader's
   `ExcerptHTML` supplies display HTML through the body cache only when the
   destination is Telegram + HTML + allowed full excerpt and no verification-like
   subject matched; a missing/failed fetch falls back to escaped plain excerpt.

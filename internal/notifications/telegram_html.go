@@ -57,9 +57,18 @@ type telegramHTMLWriter struct {
 	stack            []string // closing tags for currently open Telegram markup
 }
 
-func (w *telegramHTMLWriter) emitRune(r rune) bool {
-	if w.runes >= w.limit {
+// reserveRoom keeps one rune free for the ellipsis appended when output is
+// truncated, so the returned fragment never exceeds the configured bound.
+func (w *telegramHTMLWriter) reserveRoom(n int) bool {
+	if w.limit <= 0 || w.runes+n > w.limit-1 {
 		w.truncated = true
+		return false
+	}
+	return true
+}
+
+func (w *telegramHTMLWriter) emitRune(r rune) bool {
+	if !w.reserveRoom(1) {
 		return false
 	}
 	switch r {
@@ -79,8 +88,7 @@ func (w *telegramHTMLWriter) emitRune(r rune) bool {
 }
 
 func (w *telegramHTMLWriter) emitNewline() bool {
-	if w.runes >= w.limit {
-		w.truncated = true
+	if !w.reserveRoom(1) {
 		return false
 	}
 	w.b.WriteByte('\n')
@@ -158,12 +166,13 @@ func (w *telegramHTMLWriter) bullet() {
 		return
 	}
 	w.pendingSpace = false
-	if w.runes+2 > w.limit {
-		w.truncated = true
-		return
-	}
 	if w.hasText && w.trailingNewlines == 0 {
-		w.emitNewline()
+		if !w.emitNewline() {
+			return
+		}
+	}
+	if !w.reserveRoom(2) {
+		return
 	}
 	w.b.WriteString("• ")
 	w.runes += 2
@@ -211,6 +220,9 @@ func (w *telegramHTMLWriter) closeTag(tag string) {
 
 func (w *telegramHTMLWriter) finish() string {
 	out := strings.TrimRight(w.b.String(), "\n ")
+	if w.truncated {
+		out += "…"
+	}
 	// Close any markup left open by truncation or malformed input.
 	for i := len(w.stack) - 1; i >= 0; i-- {
 		out += w.stack[i]
@@ -381,7 +393,7 @@ func sanitizeTelegramHTML(raw string, maxRunes int) string {
 		return ""
 	}
 	if maxRunes <= 0 {
-		maxRunes = maxBodyExcerptRunes
+		maxRunes = maxTelegramBodyExcerptRunes
 	}
 	doc, err := xhtml.Parse(strings.NewReader(raw))
 	if err != nil {

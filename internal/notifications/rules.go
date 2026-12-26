@@ -50,7 +50,20 @@ var fieldOrder = []string{
 	string(domain.FieldBodyExcerpt),
 }
 
-const maxBodyExcerptRunes = 200
+// maxTelegramBodyExcerptRunes allows Telegram notifications a longer body
+// preview: a single message has 4096 characters available, and the title plus
+// sender lines use at most about 1230 characters, leaving room for 2500
+// excerpt characters plus separators and a truncation ellipsis. Other channels
+// have no arbitrary excerpt length cap; Web Push fits its JSON payload to the
+// protocol's encrypted record limit at delivery time.
+const maxTelegramBodyExcerptRunes = 2500
+
+func bodyExcerptLimit(dest *domain.Destination) int {
+	if dest != nil && strings.TrimSpace(dest.Kind) == KindTelegram {
+		return maxTelegramBodyExcerptRunes
+	}
+	return 0
+}
 
 var titlePlaceholderRe = regexp.MustCompile(`\{[^{}]*\}`)
 
