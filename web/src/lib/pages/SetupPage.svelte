@@ -6,6 +6,7 @@
   import { cn, copyText, isEmail } from '$lib/utils';
   import Button from '$lib/components/ui/Button.svelte';
   import Input from '$lib/components/ui/Input.svelte';
+  import NumberInput from '$lib/components/ui/NumberInput.svelte';
   import Checkbox from '$lib/components/ui/Checkbox.svelte';
   import Badge from '$lib/components/ui/Badge.svelte';
   import Link from '$lib/components/ui/Link.svelte';
@@ -443,7 +444,7 @@
               <Input id="setup-host" bind:value={host} invalid={!host.trim()} />
             </FormField>
             <FormField label={t('setup.listenerPort')} id="setup-port" required error={fieldErrors['listener.port'] || fieldErrors.port || ''}>
-              <Input id="setup-port" type="number" bind:value={port} min={1} max={65535} invalid={!(port >= 1 && port <= 65535)} />
+              <NumberInput id="setup-port" bind:value={port} min={1} max={65535} invalid={!(port >= 1 && port <= 65535)} />
             </FormField>
             <FormField label={t('setup.publicBaseUrl')} id="setup-url" required hint={t('setup.publicBaseUrlHint')} className="sm:col-span-2" error={fieldErrors.publicBaseUrl || (!isValidBaseUrl(publicBaseUrl) ? t('setup.publicBaseUrlHint') : '')}>
               <Input id="setup-url" bind:value={publicBaseUrl} placeholder="https://mail.example.com" invalid={!isValidBaseUrl(publicBaseUrl)} />

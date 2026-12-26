@@ -35,6 +35,13 @@
     lg: '[--dialog-width:46rem]',
     xl: '[--dialog-width:62rem]'
   };
+
+  function keepContextMenuOpen(event: PointerEvent): void {
+    const target = event.target;
+    if (target instanceof Element && target.closest('[data-mail-context-menu]')) {
+      event.preventDefault();
+    }
+  }
 </script>
 
 <Dialog.Root bind:open onOpenChange={(next) => onOpenChange?.(next)}>
@@ -43,6 +50,7 @@
     <Dialog.Content
       class={cn('dialog-content', widths[size], className)}
       interactOutsideBehavior={closeOnOutsideClick ? 'close' : 'ignore'}
+      onInteractOutside={keepContextMenuOpen}
     >
       <div class="dialog-header">
         <div class="min-w-0">

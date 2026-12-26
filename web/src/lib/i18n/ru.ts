@@ -67,6 +67,8 @@ export const ru: Record<MessageKey, string> = {
   'common.loadMore': 'Загрузить ещё',
   'common.showAdvanced': 'Показать дополнительные параметры',
   'common.hideAdvanced': 'Скрыть дополнительные параметры',
+  'common.increase': 'Увеличить',
+  'common.decrease': 'Уменьшить',
   'error.generic': 'Не удалось выполнить запрос. Повторите попытку позже.',
   'error.network': 'Нет связи с сервером. Проверьте сеть или состояние службы.',
   'error.unauthorized': 'Сеанс завершён. Войдите снова.',

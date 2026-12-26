@@ -72,6 +72,8 @@ export const en: Record<MessageKey, string> = {
   'common.loadMore': 'Load more',
   'common.showAdvanced': 'Show advanced options',
   'common.hideAdvanced': 'Hide advanced options',
+  'common.increase': 'Increase',
+  'common.decrease': 'Decrease',
 
   // Errors
   'error.generic': 'The request could not be completed. Try again shortly.',

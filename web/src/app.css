@@ -325,6 +325,57 @@
   .input[aria-invalid="true"] { border-color: var(--destructive); }
   .input:disabled { opacity: 0.55; cursor: not-allowed; background: var(--muted); }
   .input[readonly] { color: var(--muted-foreground); background: var(--card); }
+  .input[type="number"] {
+    -moz-appearance: textfield;
+    appearance: textfield;
+  }
+  .input[type="number"]::-webkit-outer-spin-button,
+  .input[type="number"]::-webkit-inner-spin-button {
+    -webkit-appearance: none;
+    margin: 0;
+  }
+
+  .number-input { position: relative; display: flex; align-items: center; width: 100%; }
+  .number-input-field { padding-right: 2.25rem; font-variant-numeric: tabular-nums; }
+  .number-input.has-suffix .number-input-field { padding-right: 3.5rem; }
+  .number-input-suffix {
+    position: absolute;
+    right: 2rem;
+    top: 50%;
+    transform: translateY(-50%);
+    font-size: 0.75rem;
+    color: var(--muted-foreground);
+    pointer-events: none;
+  }
+  .number-input-stepper {
+    position: absolute;
+    top: 1px;
+    right: 1px;
+    bottom: 1px;
+    display: flex;
+    flex-direction: column;
+    width: 1.5rem;
+    overflow: hidden;
+    border-radius: 0 calc(var(--radius-sm) - 1px) calc(var(--radius-sm) - 1px) 0;
+  }
+  .number-input-step {
+    display: flex;
+    flex: 1 1 0;
+    align-items: center;
+    justify-content: center;
+    min-height: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--muted-foreground);
+    cursor: pointer;
+    transition: background-color var(--dur) var(--ease), color var(--dur) var(--ease);
+  }
+  .number-input-step:hover:not(:disabled) { background: var(--muted); color: var(--foreground); }
+  .number-input-step:active:not(:disabled) { background: var(--accent); }
+  .number-input-step:disabled { opacity: 0.35; cursor: not-allowed; }
+  .number-input-field:disabled ~ .number-input-stepper { opacity: 0.55; }
+  .number-input-field:disabled ~ .number-input-stepper .number-input-step { cursor: not-allowed; }
 
   .textarea {
     display: block;
@@ -414,7 +465,8 @@
   }
 
   .menu-content {
-    z-index: 85;
+    z-index: 115;
+    pointer-events: auto;
     min-width: 11rem;
     max-width: min(22rem, 90vw);
     padding: 0.25rem;
@@ -1472,7 +1524,8 @@
   }
   .settings-actions .unsaved-note { margin-right: auto; font-size: 0.75rem; color: var(--muted-foreground); }
   .unit-row { display: flex; align-items: center; gap: 0.5rem; width: 100%; }
-  .unit-row .input { text-align: right; font-variant-numeric: tabular-nums; }
+  .unit-row .number-input { flex: 1 1 auto; min-width: 0; }
+  .unit-row .input, .unit-row .number-input-field { text-align: right; font-variant-numeric: tabular-nums; }
   .unit { flex: 0 0 auto; font-size: 0.75rem; color: var(--muted-foreground); }
   .settings-card .setting-row:last-child { border-bottom: 0; }
 

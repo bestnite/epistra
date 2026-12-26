@@ -67,6 +67,8 @@ export const ja: Record<MessageKey, string> = {
   'common.loadMore': 'さらに読み込む',
   'common.showAdvanced': '詳細オプションを表示',
   'common.hideAdvanced': '詳細オプションを非表示',
+  'common.increase': '増やす',
+  'common.decrease': '減らす',
   'error.generic': 'リクエストを完了できませんでした。しばらくしてからもう一度お試しください。',
   'error.network': 'サーバーに接続できません。ネットワークまたはサービスの状態を確認してください。',
   'error.unauthorized': 'セッションが終了しました。もう一度サインインしてください。',

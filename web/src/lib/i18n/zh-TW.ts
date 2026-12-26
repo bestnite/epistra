@@ -67,6 +67,8 @@ export const zhTW: Record<MessageKey, string> = {
   'common.loadMore': '載入更多',
   'common.showAdvanced': '顯示進階選項',
   'common.hideAdvanced': '收合進階選項',
+  'common.increase': '增加',
+  'common.decrease': '減少',
   'error.generic': '要求未能完成，請稍後重試。',
   'error.network': '無法連線到伺服器，請檢查網路或服務狀態。',
   'error.unauthorized': '工作階段已失效，請重新登入。',

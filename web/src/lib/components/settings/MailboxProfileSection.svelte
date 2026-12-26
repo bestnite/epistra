@@ -7,6 +7,7 @@
   import { router } from '$lib/router.svelte';
   import Button from '$lib/components/ui/Button.svelte';
   import Input from '$lib/components/ui/Input.svelte';
+  import NumberInput from '$lib/components/ui/NumberInput.svelte';
   import Select from '$lib/components/ui/Select.svelte';
   import Badge from '$lib/components/ui/Badge.svelte';
   import Skeleton from '$lib/components/ui/Skeleton.svelte';
@@ -273,7 +274,7 @@
           <label class="label-text" for="identity-sort-order">{t('settings.identity.sortOrder')}</label>
           <HintTip text={t('settings.identity.sortHint')} ariaLabel={t('common.helpLabel', { label: t('settings.identity.sortOrder') })} />
         </div>
-        <Input id="identity-sort-order" type="number" step={1} bind:value={sortOrder} invalid={Boolean(fieldErrors.sortOrder)} aria-label={t('settings.identity.sortOrder')} />
+        <NumberInput id="identity-sort-order" step={1} bind:value={sortOrder} invalid={Boolean(fieldErrors.sortOrder)} ariaLabel={t('settings.identity.sortOrder')} />
         {#if fieldErrors.sortOrder}<p class="field-error">{fieldErrors.sortOrder}</p>{/if}
       </div>
     </div>

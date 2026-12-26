@@ -16,6 +16,7 @@
   import Button from '$lib/components/ui/Button.svelte';
   import IconButton from '$lib/components/ui/IconButton.svelte';
   import Input from '$lib/components/ui/Input.svelte';
+  import NumberInput from '$lib/components/ui/NumberInput.svelte';
   import Select from '$lib/components/ui/Select.svelte';
   import Checkbox from '$lib/components/ui/Checkbox.svelte';
   import SyncProgress from '$lib/components/SyncProgress.svelte';
@@ -1160,7 +1161,7 @@
         </label>
         <label class="flex flex-col gap-1">
           <span class="label-text">{t('settings.connections.port')}</span>
-          <Input type="number" min={1} max={65535} bind:value={form.imapPort} invalid={Boolean(createFieldErrors.imapPort)} aria-label={t('settings.connections.port')} oninput={() => { serverTouched.imapPort = true; }} />
+          <NumberInput min={1} max={65535} bind:value={form.imapPort} invalid={Boolean(createFieldErrors.imapPort)} ariaLabel={t('settings.connections.port')} oninput={() => { serverTouched.imapPort = true; }} />
           {#if createFieldErrors.imapPort}<p class="field-error">{createFieldErrors.imapPort}</p>{/if}
         </label>
         <label class="flex flex-col gap-1">
@@ -1199,7 +1200,7 @@
         </label>
         <label class="flex flex-col gap-1">
           <span class="label-text">{t('settings.connections.port')}</span>
-          <Input type="number" min={1} max={65535} bind:value={form.smtpPort} invalid={Boolean(createFieldErrors.smtpPort)} aria-label={t('settings.connections.port')} oninput={() => { serverTouched.smtpPort = true; }} />
+          <NumberInput min={1} max={65535} bind:value={form.smtpPort} invalid={Boolean(createFieldErrors.smtpPort)} ariaLabel={t('settings.connections.port')} oninput={() => { serverTouched.smtpPort = true; }} />
           {#if createFieldErrors.smtpPort}<p class="field-error">{createFieldErrors.smtpPort}</p>{/if}
         </label>
         <label class="flex flex-col gap-1">

@@ -67,6 +67,8 @@ export const es: Record<MessageKey, string> = {
   'common.loadMore': 'Cargar más',
   'common.showAdvanced': 'Mostrar opciones avanzadas',
   'common.hideAdvanced': 'Ocultar opciones avanzadas',
+  'common.increase': 'Aumentar',
+  'common.decrease': 'Disminuir',
   'error.generic': 'No se pudo completar la solicitud. Inténtalo de nuevo en breve.',
   'error.network': 'No se puede conectar con el servidor. Comprueba la red o el estado del servicio.',
   'error.unauthorized': 'Tu sesión ha terminado. Inicia sesión de nuevo.',

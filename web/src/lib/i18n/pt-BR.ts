@@ -67,6 +67,8 @@ export const ptBR: Record<MessageKey, string> = {
   'common.loadMore': 'Carregar mais',
   'common.showAdvanced': 'Mostrar opções avançadas',
   'common.hideAdvanced': 'Ocultar opções avançadas',
+  'common.increase': 'Aumentar',
+  'common.decrease': 'Diminuir',
   'error.generic': 'Não foi possível concluir a solicitação. Tente novamente em breve.',
   'error.network': 'Não foi possível acessar o servidor. Verifique a rede ou o status do serviço.',
   'error.unauthorized': 'Sua sessão foi encerrada. Entre novamente.',

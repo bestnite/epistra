@@ -3,7 +3,7 @@
   import { cn } from '$lib/utils';
   import Button from '$lib/components/ui/Button.svelte';
   import Checkbox from '$lib/components/ui/Checkbox.svelte';
-  import Input from '$lib/components/ui/Input.svelte';
+  import NumberInput from '$lib/components/ui/NumberInput.svelte';
 
   const GRID_SIZE = 8;
   const MAX_SIZE = 20;
@@ -67,11 +67,11 @@
   <div class="grid grid-cols-2 gap-2">
     <label class="flex flex-col gap-1">
       <span class="label-text">{t('compose.toolbar.tableRows')}</span>
-      <Input type="number" min="1" max={MAX_SIZE} bind:value={rows} aria-label={t('compose.toolbar.tableRows')} />
+      <NumberInput min={1} max={MAX_SIZE} bind:value={rows} ariaLabel={t('compose.toolbar.tableRows')} />
     </label>
     <label class="flex flex-col gap-1">
       <span class="label-text">{t('compose.toolbar.tableCols')}</span>
-      <Input type="number" min="1" max={MAX_SIZE} bind:value={cols} aria-label={t('compose.toolbar.tableCols')} />
+      <NumberInput min={1} max={MAX_SIZE} bind:value={cols} ariaLabel={t('compose.toolbar.tableCols')} />
     </label>
   </div>
 

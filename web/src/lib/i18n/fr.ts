@@ -67,6 +67,8 @@ export const fr: Record<MessageKey, string> = {
   'common.loadMore': 'Charger plus',
   'common.showAdvanced': 'Afficher les options avancées',
   'common.hideAdvanced': 'Masquer les options avancées',
+  'common.increase': 'Augmenter',
+  'common.decrease': 'Diminuer',
   'error.generic': 'La requête n\'a pas pu être exécutée. Réessayez dans un instant.',
   'error.network': 'Impossible de joindre le serveur. Vérifiez le réseau ou l\'état du service.',
   'error.unauthorized': 'Votre session a expiré. Reconnectez-vous.',

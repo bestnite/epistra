@@ -5,6 +5,7 @@
   import Button from '$lib/components/ui/Button.svelte';
   import IconButton from '$lib/components/ui/IconButton.svelte';
   import Input from '$lib/components/ui/Input.svelte';
+  import NumberInput from '$lib/components/ui/NumberInput.svelte';
   import Select from '$lib/components/ui/Select.svelte';
   import Checkbox from '$lib/components/ui/Checkbox.svelte';
   import Switch from '$lib/components/ui/Switch.svelte';
@@ -278,20 +279,16 @@
                 aria-label={`${fieldLabel(d.field)} ${opLabel(d.op)}`}
               />
             {:else if spec.input === 'size'}
-              <div class="relative">
-                <Input
-                  type="number"
-                  min="0.01"
-                  step="0.1"
-                  className="pr-10"
-                  value={d.value}
-                  invalid={invalidIds.has(d.id)}
-                  oninput={(e) => { d.value = e.currentTarget.value; clearError(); }}
-                  placeholder="1.5"
-                  aria-label={`${fieldLabel(d.field)} ${opLabel(d.op)}`}
-                />
-                <span class="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-xs text-muted-foreground">MB</span>
-              </div>
+              <NumberInput
+                min={0.01}
+                step={0.1}
+                suffix="MB"
+                value={d.value}
+                invalid={invalidIds.has(d.id)}
+                oninput={(e) => { d.value = e.currentTarget.value; clearError(); }}
+                placeholder="1.5"
+                ariaLabel={`${fieldLabel(d.field)} ${opLabel(d.op)}`}
+              />
             {:else}
               <span class="hidden text-xs text-muted-foreground sm:block">{t('search.advanced.noValue')}</span>
             {/if}

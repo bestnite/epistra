@@ -71,6 +71,8 @@ export const zhCN = {
   'common.loadMore': '加载更多',
   'common.showAdvanced': '显示高级选项',
   'common.hideAdvanced': '收起高级选项',
+  'common.increase': '增加',
+  'common.decrease': '减少',
 
   // Errors / categories
   'error.generic': '请求未能完成，请稍后重试。',

@@ -29,12 +29,19 @@
     onCancel?: () => void;
     children?: Snippet;
   } = $props();
+
+  function keepContextMenuOpen(event: PointerEvent): void {
+    const target = event.target;
+    if (target instanceof Element && target.closest('[data-mail-context-menu]')) {
+      event.preventDefault();
+    }
+  }
 </script>
 
 <AlertDialog.Root bind:open>
   <AlertDialog.Portal>
     <AlertDialog.Overlay class="dialog-overlay" />
-    <AlertDialog.Content class="dialog-content max-w-[30rem]">
+    <AlertDialog.Content class="dialog-content max-w-[30rem]" onInteractOutside={keepContextMenuOpen}>
       <div class="px-4 pt-4 pb-2">
         <AlertDialog.Title class="text-base font-semibold leading-5 tracking-tight">{title}</AlertDialog.Title>
         <AlertDialog.Description class={cn('mt-1.5 text-sm leading-relaxed text-muted-foreground', !description && 'sr-only')}>

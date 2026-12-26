@@ -43,21 +43,34 @@
   let activeIndex = $state(-1);
   let returnFocusEl: HTMLElement | null = null;
 
+  const enabledIds = $derived(items.filter((item) => !item.disabled).map((item) => item.id));
+  const activeId = $derived(enabledIds[activeIndex] ?? '');
+
   function enabledItems(): HTMLButtonElement[] {
     if (!menuEl) return [];
     return Array.from(menuEl.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)'));
   }
 
-  function focusItem(index: number) {
+  function setActive(index: number) {
     const list = enabledItems();
     if (!list.length) {
       activeIndex = -1;
-      menuEl?.focus({ preventScroll: true });
       return;
     }
     const next = ((index % list.length) + list.length) % list.length;
     activeIndex = next;
+    list[next]?.scrollIntoView({ block: 'nearest' });
     list[next]?.focus({ preventScroll: true });
+  }
+
+  function moveActive(delta: 1 | -1) {
+    const count = enabledIds.length;
+    if (!count) return;
+    if (activeIndex < 0) {
+      setActive(delta > 0 ? 0 : count - 1);
+      return;
+    }
+    setActive(activeIndex + delta);
   }
 
   function close(restoreFocus = false) {
@@ -75,27 +88,9 @@
     item.onSelect();
   }
 
-  function onMenuKeydown(event: KeyboardEvent) {
-    if (event.key === 'Escape') {
-      event.preventDefault();
-      event.stopPropagation();
-      close(true);
-    } else if (event.key === 'ArrowDown') {
-      event.preventDefault();
-      focusItem(activeIndex + 1);
-    } else if (event.key === 'ArrowUp') {
-      event.preventDefault();
-      focusItem(activeIndex < 0 ? -1 : activeIndex - 1);
-    } else if (event.key === 'Home') {
-      event.preventDefault();
-      focusItem(0);
-    } else if (event.key === 'End') {
-      event.preventDefault();
-      focusItem(enabledItems().length - 1);
-    } else if (event.key === 'Tab') {
-      event.preventDefault();
-      close(true);
-    }
+  function chooseActive() {
+    const item = items.find((entry) => entry.id === activeId);
+    if (item) choose(item);
   }
 
   $effect(() => {
@@ -122,7 +117,32 @@
     };
     const onResize = () => close(false);
     const onWindowKeydown = (event: KeyboardEvent) => {
+      if (event.isComposing) return;
       if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        close(true);
+      } else if (event.key === 'ArrowDown') {
+        event.preventDefault();
+        event.stopPropagation();
+        moveActive(1);
+      } else if (event.key === 'ArrowUp') {
+        event.preventDefault();
+        event.stopPropagation();
+        moveActive(-1);
+      } else if (event.key === 'Home') {
+        event.preventDefault();
+        event.stopPropagation();
+        setActive(0);
+      } else if (event.key === 'End') {
+        event.preventDefault();
+        event.stopPropagation();
+        setActive(enabledIds.length - 1);
+      } else if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
+        event.stopPropagation();
+        chooseActive();
+      } else if (event.key === 'Tab') {
         event.preventDefault();
         event.stopPropagation();
         close(true);
@@ -132,7 +152,7 @@
     window.addEventListener('pointerdown', onPointerDown, true);
     window.addEventListener('scroll', onScroll, true);
     window.addEventListener('resize', onResize);
-    window.addEventListener('keydown', onWindowKeydown);
+    window.addEventListener('keydown', onWindowKeydown, true);
 
     let cancelled = false;
     void (async () => {
@@ -147,7 +167,7 @@
       positioned = true;
       await tick();
       if (cancelled || !open) return;
-      focusItem(0);
+      setActive(0);
     })();
 
     return () => {
@@ -155,7 +175,7 @@
       window.removeEventListener('pointerdown', onPointerDown, true);
       window.removeEventListener('scroll', onScroll, true);
       window.removeEventListener('resize', onResize);
-      window.removeEventListener('keydown', onWindowKeydown);
+      window.removeEventListener('keydown', onWindowKeydown, true);
     };
   });
 </script>
@@ -167,12 +187,12 @@
     aria-label={label}
     aria-orientation="vertical"
     tabindex="-1"
+    data-mail-context-menu="true"
     class="menu-content fixed max-h-[min(70dvh,28rem)] overflow-y-auto"
     class:menu-enter={positioned}
     style:left={`${posX}px`}
     style:top={`${posY}px`}
     style:visibility={positioned ? undefined : 'hidden'}
-    onkeydown={onMenuKeydown}
     oncontextmenu={(event) => event.preventDefault()}
   >
     {#each items as item (item.id)}
@@ -183,8 +203,17 @@
         type="button"
         role="menuitem"
         tabindex="-1"
-        class={cn('menu-item hover:bg-[var(--muted)] focus:bg-[var(--muted)]', item.destructive && 'text-destructive')}
+        data-menu-item-id={item.id}
+        class={cn(
+          'menu-item hover:bg-[var(--muted)] focus:bg-[var(--muted)]',
+          activeId === item.id && 'bg-[var(--muted)]',
+          item.destructive && 'text-destructive'
+        )}
         disabled={item.disabled}
+        onmouseenter={() => {
+          const index = enabledIds.indexOf(item.id);
+          if (index >= 0) activeIndex = index;
+        }}
         onclick={() => choose(item)}
       >
         {#if item.icon}

@@ -67,6 +67,8 @@ export const de: Record<MessageKey, string> = {
   'common.loadMore': 'Mehr laden',
   'common.showAdvanced': 'Erweiterte Optionen anzeigen',
   'common.hideAdvanced': 'Erweiterte Optionen ausblenden',
+  'common.increase': 'Erhöhen',
+  'common.decrease': 'Verringern',
   'error.generic': 'Die Anfrage konnte nicht abgeschlossen werden. Versuchen Sie es in Kürze erneut.',
   'error.network': 'Der Server ist nicht erreichbar. Prüfen Sie die Netzwerkverbindung oder den Dienststatus.',
   'error.unauthorized': 'Ihre Sitzung ist beendet. Bitte melden Sie sich erneut an.',

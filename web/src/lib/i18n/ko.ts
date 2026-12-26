@@ -67,6 +67,8 @@ export const ko: Record<MessageKey, string> = {
   'common.loadMore': '더 불러오기',
   'common.showAdvanced': '고급 옵션 표시',
   'common.hideAdvanced': '고급 옵션 숨기기',
+  'common.increase': '늘리기',
+  'common.decrease': '줄이기',
   'error.generic': '요청을 완료하지 못했습니다. 잠시 후 다시 시도하세요.',
   'error.network': '서버에 연결할 수 없습니다. 네트워크 또는 서비스 상태를 확인하세요.',
   'error.unauthorized': '세션이 종료되었습니다. 다시 로그인하세요.',

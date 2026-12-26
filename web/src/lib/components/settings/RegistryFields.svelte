@@ -9,6 +9,7 @@
   import { cn, formatMailboxLabel, jsonEqual } from '$lib/utils';
   import Button from '$lib/components/ui/Button.svelte';
   import Input from '$lib/components/ui/Input.svelte';
+  import NumberInput from '$lib/components/ui/NumberInput.svelte';
   import Select from '$lib/components/ui/Select.svelte';
   import SearchSelect from '$lib/components/ui/SearchSelect.svelte';
   import Switch from '$lib/components/ui/Switch.svelte';
@@ -343,17 +344,17 @@
             />
           {:else if def.kind === 'int'}
             <div class="unit-row">
-              <Input
+              <NumberInput
                 id={`field-${def.key}`}
                 name={def.key}
-                type="number"
-                className="w-full text-right tabular-nums"
+                className="w-full"
+                fieldClassName="text-right"
                 value={value === undefined || value === null ? '' : String(value)}
                 min={def.min}
                 max={def.max}
                 step={1}
                 invalid={Boolean(error)}
-                aria-label={settingLabel(def.key, def.labelKey)}
+                ariaLabel={settingLabel(def.key, def.labelKey)}
                 oninput={(e) => {
                   const raw = e.currentTarget.value;
                   setEdit(def.key, raw === '' ? '' : Number(raw));

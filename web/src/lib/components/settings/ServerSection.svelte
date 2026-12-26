@@ -9,6 +9,7 @@
   import Button from '$lib/components/ui/Button.svelte';
   import IconButton from '$lib/components/ui/IconButton.svelte';
   import Input from '$lib/components/ui/Input.svelte';
+  import NumberInput from '$lib/components/ui/NumberInput.svelte';
   import Select from '$lib/components/ui/Select.svelte';
   import Badge from '$lib/components/ui/Badge.svelte';
   import AlertDialog from '$lib/components/ui/AlertDialog.svelte';
@@ -425,7 +426,7 @@
         </label>
         <label class="flex flex-col gap-1">
           <span class="label-text">{t('settings.server.port')}</span>
-          <Input type="number" min={1} max={65535} bind:value={listenerPort} aria-label={t('settings.server.port')} />
+          <NumberInput min={1} max={65535} bind:value={listenerPort} ariaLabel={t('settings.server.port')} />
         </label>
       </div>
       {#if listenerError}<Banner variant="destructive" className="mt-2">{listenerError}</Banner>{/if}
@@ -477,7 +478,7 @@
         </label>
         <label class="flex flex-col gap-1">
           <span class="label-text">{t('settings.server.allowlistPort')}</span>
-          <Input type="number" min={1} max={65535} bind:value={newAllow.port} aria-label={t('settings.server.allowlistPort')} />
+          <NumberInput min={1} max={65535} bind:value={newAllow.port} ariaLabel={t('settings.server.allowlistPort')} />
         </label>
         <Button variant="outline" size="sm" type="submit" className="self-end"><Plus class="size-3.5" aria-hidden="true" /> {t('settings.server.allowlistAdd')}</Button>
       </form>
