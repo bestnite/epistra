@@ -447,11 +447,17 @@ function uploadsForDraft(draftId) {
 function checkDraftBody(d, input) { Object.assign(d, input); }
 function escapeHtml(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
 function stripHtml(html) {
-  return String(html || '')
+  let text = String(html || '')
     .replace(/<br\s*\/?>/gi, '\n')
-    .replace(/<\/(p|div|li|h[1-6])>/gi, '\n')
-    .replace(/<[^>]+>/g, '')
-    .replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+    .replace(/<\/(p|div|li|h[1-6])>/gi, '\n');
+  let previous;
+  do {
+    previous = text;
+    text = text.replace(/<[^>]+>/g, '');
+  } while (text !== previous);
+  return text
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
     .replace(/\n{3,}/g, '\n\n').trim();
 }
 
@@ -1853,7 +1859,7 @@ const server = http.createServer(async (req, res) => {
     return serveStatic(req, res, url);
   } catch (err) {
     console.error('[mock] error', err);
-    if (!res.headersSent) sendError(res, 500, 'mock_error', String(err?.message || err));
+    if (!res.headersSent) sendError(res, 500, 'mock_error', 'Internal server error');
     else res.end();
   }
 });

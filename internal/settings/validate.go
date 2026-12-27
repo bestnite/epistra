@@ -453,7 +453,7 @@ func isUnsafeSignatureLink(raw string) bool {
 		b.WriteRune(r)
 	}
 	v := b.String()
-	return strings.HasPrefix(v, "javascript:") || strings.HasPrefix(v, "vbscript:") || strings.HasPrefix(v, "data:text/html")
+	return strings.HasPrefix(v, "javascript:") || strings.HasPrefix(v, "vbscript:") || strings.HasPrefix(v, "data:")
 }
 
 func validateExceptionsShape(raw json.RawMessage) error {

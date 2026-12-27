@@ -543,6 +543,7 @@ func TestSetValidationIsAtomic(t *testing.T) {
 		map[string]any{"html": "<img src=x onerror=alert(1)>", "text": "", "inlineUploadIds": []string{}},
 		map[string]any{"html": "<img src=\"https://tracker.example/x.png\">", "text": "", "inlineUploadIds": []string{}},
 		map[string]any{"html": "<img srcset=\"https://tracker.example/x.png 1x\">", "text": "", "inlineUploadIds": []string{}},
+		map[string]any{"html": "<a href=\"data:image/svg+xml,<svg onload=alert(1)>\">x</a>", "text": "", "inlineUploadIds": []string{}},
 		map[string]any{"html": "<div>ok</div>", "text": strings.Repeat("x", maxSignatureTextBytes+1), "inlineUploadIds": []string{}},
 		map[string]any{"html": strings.Repeat("x", maxSignatureHTMLBytes+1), "text": "", "inlineUploadIds": []string{}},
 		map[string]any{"html": "", "text": "", "inlineUploadIds": []any{1}},
