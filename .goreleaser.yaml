@@ -25,14 +25,54 @@ builds:
       - darwin
       - windows
       - freebsd
+      - openbsd
+      - netbsd
     goarch:
+      - "386"
       - amd64
+      - arm
       - arm64
+      - riscv64
+      - ppc64le
+      - s390x
+      - loong64
+    goarm:
+      - "6"
+      - "7"
     ignore:
-      - goos: windows
-        goarch: arm64
-      - goos: freebsd
-        goarch: arm64
+      # darwin supports amd64 and arm64 only
+      - {goos: darwin, goarch: "386"}
+      - {goos: darwin, goarch: arm}
+      - {goos: darwin, goarch: riscv64}
+      - {goos: darwin, goarch: ppc64le}
+      - {goos: darwin, goarch: s390x}
+      - {goos: darwin, goarch: loong64}
+      # windows supports 386, amd64 and arm64
+      - {goos: windows, goarch: arm}
+      - {goos: windows, goarch: riscv64}
+      - {goos: windows, goarch: ppc64le}
+      - {goos: windows, goarch: s390x}
+      - {goos: windows, goarch: loong64}
+      # freebsd keeps 386, amd64, arm and arm64 (riscv64 fails in modernc.org/sqlite)
+      - {goos: freebsd, goarch: riscv64}
+      - {goos: freebsd, goarch: ppc64le}
+      - {goos: freebsd, goarch: s390x}
+      - {goos: freebsd, goarch: loong64}
+      # openbsd keeps amd64 and arm64 (386 fails in modernc.org/sqlite)
+      - {goos: openbsd, goarch: "386"}
+      - {goos: openbsd, goarch: arm}
+      - {goos: openbsd, goarch: riscv64}
+      - {goos: openbsd, goarch: ppc64le}
+      - {goos: openbsd, goarch: s390x}
+      - {goos: openbsd, goarch: loong64}
+      # netbsd keeps amd64 only (arm64 fails in modernc.org/sqlite)
+      - {goos: netbsd, goarch: "386"}
+      - {goos: netbsd, goarch: arm}
+      - {goos: netbsd, goarch: arm64}
+      - {goos: netbsd, goarch: riscv64}
+      - {goos: netbsd, goarch: ppc64le}
+      - {goos: netbsd, goarch: s390x}
+      - {goos: netbsd, goarch: loong64}
 
 archives:
   - id: default
