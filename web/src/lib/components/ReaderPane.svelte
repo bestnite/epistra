@@ -548,7 +548,8 @@
 
   function hasPendingDetailMutation(): boolean {
     return actionBusy === 'read' || actionBusy === 'unread' || actionBusy === 'flag'
-      || actionBusy === 'unflag' || Boolean(receiptBusy);
+      || actionBusy === 'unflag' || Boolean(receiptBusy)
+      || (activeId !== null && autoReadInFlight.has(activeId));
   }
 
   function resetMessageUi(): void {
@@ -587,8 +588,8 @@
       noteTemporaryGrantFromDetail(d);
       await tick();
       if (token !== seq) return;
-      if (cached.fresh) scheduleMarkRead();
-      else void refreshActiveDetail(false);
+      scheduleMarkRead();
+      if (!cached.fresh) void refreshActiveDetail(false);
       rearmDeferredDetailWork();
       return;
     }
@@ -890,8 +891,7 @@
     }
     const id = detail.message.id;
     const delayMs = retryDelayMs ?? Math.max(0, Math.min(120, eff.markReadDelay)) * 1000;
-    markTimer = setTimeout(() => {
-      markTimer = null;
+    const trigger = () => {
       if (destroyed || activeId !== id || !detail || detail.message.id !== id || !detail.message.unread) return;
       // A manual mutation locks the reader briefly. Defer instead of dropping
       // the pending read, otherwise the message stays unread until reload.
@@ -900,6 +900,16 @@
         return;
       }
       autoMarkRead(id, detail.message.mailboxId);
+    };
+    if (delayMs <= 0) {
+      // No timer when the delay is zero: once the content was displayed the
+      // mark-read must not be lost to a route change or unmount.
+      trigger();
+      return;
+    }
+    markTimer = setTimeout(() => {
+      markTimer = null;
+      trigger();
     }, delayMs);
   }
 
@@ -934,6 +944,7 @@
     autoReadInFlight.set(id, task);
     const cleanup = () => {
       if (autoReadInFlight.get(id) === task) autoReadInFlight.delete(id);
+      rearmDeferredDetailWork();
     };
     void task.then(cleanup, cleanup);
   }
