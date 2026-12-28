@@ -25,6 +25,7 @@ import (
 	"mail/internal/mail/graph"
 	"mail/internal/mail/imap"
 	"mail/internal/mail/oauth"
+	"mail/internal/mailauth"
 	"mail/internal/outbound"
 )
 
@@ -80,6 +81,8 @@ type Factory struct {
 
 	quotaMu     sync.Mutex
 	gmailQuotas map[string]*gmail.QuotaLimiter
+
+	authFailures mailauth.Marker
 }
 
 // accessTokenCacheMaxAge bounds how long a cached access token can outlive an
@@ -818,9 +821,27 @@ func (f *Factory) ensureFreshTokenState(
 	return updated.AccessToken, nil
 }
 
+// SetAuthFailures installs the shared authorization-failure marker. It is
+// configured once during service assembly before any provider calls run.
+func (f *Factory) SetAuthFailures(m mailauth.Marker) {
+	f.locksMu.Lock()
+	f.authFailures = m
+	f.locksMu.Unlock()
+}
+
+func (f *Factory) authFailureMarker() mailauth.Marker {
+	f.locksMu.Lock()
+	defer f.locksMu.Unlock()
+	return f.authFailures
+}
+
 func (f *Factory) markNeedsReauth(ctx context.Context, mailboxID string) {
 	uctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
+	if marker := f.authFailureMarker(); marker != nil {
+		_, _ = marker.MarkNeedsReauth(uctx, mailboxID, f.now())
+		return
+	}
 	mb, err := f.deps.Store.Mailboxes().GetMailbox(uctx, mailboxID)
 	if err != nil || mb == nil {
 		return

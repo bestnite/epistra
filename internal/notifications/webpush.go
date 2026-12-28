@@ -185,8 +185,8 @@ func buildWebPushPayload(opt deliveryOptions, fields map[string]string, deepURL,
 	title := "Test notification"
 	body := "This is a test notification."
 	if !isTest {
-		title = renderTitle(opt.level, opt.titleFormat, fields)
-		body = buildWebPushBody(opt.level, fields)
+		title = renderEventTitle(opt.eventType, opt.level, opt.titleFormat, fields)
+		body = buildEventWebPushBody(opt.eventType, opt.level, fields)
 	}
 	return marshalWebPushPayload(webPushPayload{Title: title, Body: body, URL: deepURL, Tag: eventID})
 }

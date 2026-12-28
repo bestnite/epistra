@@ -1300,6 +1300,8 @@ export const zhTW: Record<MessageKey, string> = {
   'settings.notifications.fallbackDestinationIds.description': '未符合路由規則時通知這些目標。',
   'settings.notifications.catchUpHours.label': '補發通知的郵件最長時效',
   'settings.notifications.catchUpHours.description': '僅補發此時間內的新郵件。',
+  'settings.notifications.mailboxAuthAlerts.label': '郵箱授權失效提醒',
+  'settings.notifications.mailboxAuthAlerts.description': '郵箱授權失效時向所有已啟用通知目標發送提醒。',
   'settings.limits.maxConcurrentRequests.label': '全域並行上游要求上限',
   'settings.limits.maxConcurrentRequests.description': '同時送往所有服務供應商的要求上限。',
   'settings.limits.maxPerHost.label': '單一主機並行要求上限',

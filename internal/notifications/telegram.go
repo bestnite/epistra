@@ -77,9 +77,12 @@ func telegramText(dest *domain.Destination, opt deliveryOptions, fields map[stri
 		}
 		return "<b>Test notification</b>\n\nThis is a test notification.", "HTML"
 	}
-	title := renderTitle(opt.level, opt.titleFormat, fields)
+	title := renderEventTitle(opt.eventType, opt.level, opt.titleFormat, fields)
 	details := make([]string, 0, 2)
-	if canonicalPrivacy(opt.level) == PrivacyFull {
+	if opt.eventType == EventTypeMailboxAuthFailed {
+		// The event title already names a permitted mailbox label; the body
+		// carries the actionable text without any mail fields.
+	} else if canonicalPrivacy(opt.level) == PrivacyFull {
 		if v := fields["from"]; v != "" {
 			details = append(details, truncateRunes("From: "+sanitizeText(v), 512))
 		}
@@ -93,6 +96,13 @@ func telegramText(dest *domain.Destination, opt deliveryOptions, fields map[stri
 		if v := fields["subject"]; v != "" {
 			details = append(details, truncateRunes("Subject: "+sanitizeText(v), 512))
 		}
+	}
+	if opt.eventType == EventTypeMailboxAuthFailed {
+		if format == FormatPlain {
+			return truncateRunes(title+"\n\n"+authFailureBody(fields), 4000), ""
+		}
+		return "<b>" + escapeTelegramText(truncateRunes(title, 200)) + "</b>\n\n" +
+			escapeTelegramText(authFailureBody(fields)), "HTML"
 	}
 	if format == FormatPlain {
 		parts := []string{title}

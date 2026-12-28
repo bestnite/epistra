@@ -1300,6 +1300,8 @@ export const fr: Record<MessageKey, string> = {
   'settings.notifications.fallbackDestinationIds.description': 'Destinations utilisées lorsqu\'aucune règle de routage ne correspond.',
   'settings.notifications.catchUpHours.label': 'Limite d\'ancienneté de rattrapage',
   'settings.notifications.catchUpHours.description': 'Notifier uniquement les messages plus récents que cette limite après une interruption.',
+  'settings.notifications.mailboxAuthAlerts.label': 'Alertes d’autorisation de boîte',
+  'settings.notifications.mailboxAuthAlerts.description': 'Envoie une alerte à toutes les destinations de notification activées lorsqu’une autorisation de boîte expire.',
   'settings.limits.maxConcurrentRequests.label': 'Plafond global de concurrence amont',
   'settings.limits.maxConcurrentRequests.description': 'Nombre maximal de requêtes simultanées pour tous les fournisseurs.',
   'settings.limits.maxPerHost.label': 'Plafond de concurrence par hôte',

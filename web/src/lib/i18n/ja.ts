@@ -1300,6 +1300,8 @@ export const ja: Record<MessageKey, string> = {
   'settings.notifications.fallbackDestinationIds.description': 'どのルーティングルールにも一致しない場合に使用する通知先。',
   'settings.notifications.catchUpHours.label': 'キャッチアップの対象期間',
   'settings.notifications.catchUpHours.description': '停止後は、この時間より新しいメールのみ通知します。',
+  'settings.notifications.mailboxAuthAlerts.label': 'メールボックス認証エラー通知',
+  'settings.notifications.mailboxAuthAlerts.description': 'メールボックスの認証が切れたとき、有効なすべての通知先に通知します。',
   'settings.limits.maxConcurrentRequests.label': 'グローバル上流同時実行上限',
   'settings.limits.maxConcurrentRequests.description': 'すべてのプロバイダーにわたる同時リクエスト数の上限。',
   'settings.limits.maxPerHost.label': 'ホスト別同時実行上限',

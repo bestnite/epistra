@@ -1300,6 +1300,8 @@ export const ko: Record<MessageKey, string> = {
   'settings.notifications.fallbackDestinationIds.description': '일치하는 라우팅 규칙이 없을 때 사용할 대상입니다.',
   'settings.notifications.catchUpHours.label': '따라잡기 기간 제한',
   'settings.notifications.catchUpHours.description': '오프라인 이후 이 시간보다 최근 메일만 알립니다.',
+  'settings.notifications.mailboxAuthAlerts.label': '메일함 인증 만료 알림',
+  'settings.notifications.mailboxAuthAlerts.description': '메일함 인증이 만료되면 활성화된 모든 알림 대상으로 알림을 보냅니다.',
   'settings.limits.maxConcurrentRequests.label': '전역 업스트림 동시 요청 상한',
   'settings.limits.maxConcurrentRequests.description': '모든 공급자를 합친 동시 요청 수 상한입니다.',
   'settings.limits.maxPerHost.label': '호스트당 동시 요청 상한',

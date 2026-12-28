@@ -25,6 +25,12 @@ const (
 	KindTelegram = "telegram"
 )
 
+// Notification event types stored in frozen job payloads.
+const (
+	EventTypeNewMail           = "new_mail"
+	EventTypeMailboxAuthFailed = "mailbox_auth_failed"
+)
+
 // NoticeNtfyTopicNotAccessControl is the metadata notice key for ntfy
 // destinations: a topic name is shared knowledge, not access control.
 const NoticeNtfyTopicNotAccessControl = "ntfy_topic_not_access_control"
@@ -492,6 +498,95 @@ func (e *Engine) ProcessArrival(ctx context.Context, st Store, mailbox *domain.M
 		rec.NotificationJobIDs = jobIDs
 	}
 	return rec, nil
+}
+
+// MailboxAuthFailureOptions controls system notification enqueueing for one
+// mailbox authorization failure. Enabled and RetryBudget are resolved by the
+// caller before opening the transaction so no settings query runs inside it.
+type MailboxAuthFailureOptions struct {
+	Enabled     bool
+	RetryBudget int
+	Now         time.Time
+}
+
+// ProcessMailboxAuthFailure freezes one system notification for every enabled
+// destination when a mailbox enters needs_reauth. It must be called with the
+// transaction-scoped store used to update the mailbox so the state change and
+// alert jobs commit together. No arrival ledger row or message link is created.
+func (e *Engine) ProcessMailboxAuthFailure(ctx context.Context, st Store, mailbox *domain.Mailbox, opts MailboxAuthFailureOptions) (int, error) {
+	if st == nil || mailbox == nil || strings.TrimSpace(mailbox.ID) == "" {
+		return 0, domain.ErrInvalid
+	}
+	if !opts.Enabled {
+		return 0, nil
+	}
+	now := e.now(opts.Now)
+	destinations, err := st.Destinations().ListDestinations(ctx)
+	if err != nil {
+		return 0, err
+	}
+	budget := opts.RetryBudget
+	if budget < 0 {
+		budget = 0
+	}
+	if budget > 10 {
+		budget = 10
+	}
+	maxAttempts := budget + 1
+	eventID := AuthFailureEventID(mailbox.ID, now)
+	fields, _ := buildAvailableFields(mailbox, &domain.MessageMeta{})
+	if fields["mailbox_label"] == "" {
+		if email := sanitizeText(mailbox.Email); email != "" {
+			fields["mailbox_label"] = truncateRunes(email, 256)
+		}
+	}
+	created := 0
+	for i := range destinations {
+		dest := destinations[i]
+		if !dest.Enabled {
+			continue
+		}
+		target := RoutingTarget{
+			Destination: &dest,
+			PrivacyMax:  canonicalPrivacy(dest.PrivacyMax),
+			Priority:    dest.Priority,
+			TitleFormat: dest.TitleFormat,
+			ClickLink:   defaultClickLink(&dest),
+		}
+		allowed, level, raw, err := freezeAuthFailurePayload(eventID, mailbox, target, fields, now)
+		if err != nil {
+			return 0, err
+		}
+		job := &domain.NotificationJob{
+			ID:            domain.NewID("job"),
+			EventID:       eventID,
+			DestinationID: dest.ID,
+			MailboxID:     mailbox.ID,
+			Status:        "pending",
+			Attempts:      0,
+			MaxAttempts:   maxAttempts,
+			NextAttemptAt: now,
+			AllowedFields: allowed,
+			PrivacyLevel:  level,
+			Delivery: &domain.DeliveryParams{
+				Priority:    target.Priority,
+				TitleFormat: target.TitleFormat,
+				ClickLink:   target.ClickLink,
+			},
+			Payload:      raw,
+			EndpointHash: Fingerprint(&dest),
+			CreatedAt:    now,
+			UpdatedAt:    now,
+		}
+		inserted, err := st.Jobs().CreateJob(ctx, job)
+		if err != nil {
+			return 0, err
+		}
+		if inserted {
+			created++
+		}
+	}
+	return created, nil
 }
 
 func (e *Engine) claimSilent(ctx context.Context, st Store, mailbox *domain.Mailbox, msg *domain.MessageMeta, kind, decision string, now time.Time) (*domain.ArrivalRecord, error) {

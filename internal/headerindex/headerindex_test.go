@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -467,5 +468,48 @@ func TestHeaderIndexIncrementalFlagVersionSkipsUnchangedSnapshot(t *testing.T) {
 	state, _ = svc.loadState(ctx, "mb_t")
 	if state.Folders[0].FlagVersion != "v2" {
 		t.Fatalf("stored version after unchanged snapshot = %q, want v2", state.Folders[0].FlagVersion)
+	}
+}
+
+type headerAuthMarker struct {
+	mu    sync.Mutex
+	calls []string
+}
+
+func (m *headerAuthMarker) MarkNeedsReauth(ctx context.Context, mailboxID string, now time.Time) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.calls = append(m.calls, mailboxID)
+	return true, nil
+}
+
+func (m *headerAuthMarker) count() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.calls)
+}
+
+func TestHeaderIndexUnauthorizedMarksMailboxReauth(t *testing.T) {
+	st := openHeaderStore(t)
+	ctx := context.Background()
+	now := time.Date(2026, 12, 21, 9, 0, 0, 0, time.UTC)
+	mb := &domain.Mailbox{ID: "mb_h", Name: "H", Provider: domain.ProviderIMAP, Email: "h@example.test", State: domain.MailboxActive}
+	seedMailbox(t, st, mb,
+		domain.Folder{ID: "f_inbox", MailboxID: "mb_h", ProviderID: "INBOX", Name: "Inbox", Role: domain.FolderInbox},
+	)
+	prov := &testProvider{captureErr: domain.Errorf(domain.ErrUnauthorized, "expired")}
+	marker := &headerAuthMarker{}
+	svc := New(Options{
+		Store: st, Providers: testProviders{p: prov}, Settings: testSettings{minutes: 30},
+		AuthFailures: marker, Now: func() time.Time { return now },
+	})
+	if !svc.stepMailbox(ctx, mb) {
+		t.Fatal("initial step did no work")
+	}
+	if !svc.stepMailbox(ctx, mb) {
+		t.Fatal("baseline step did no work")
+	}
+	if marker.count() != 1 || marker.calls[0] != "mb_h" {
+		t.Fatalf("auth marker calls = %+v, want [mb_h]", marker.calls)
 	}
 }

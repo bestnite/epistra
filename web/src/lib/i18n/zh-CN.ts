@@ -1348,6 +1348,8 @@ export const zhCN = {
   'settings.notifications.fallbackDestinationIds.description': '未匹配路由规则时通知这些目标。',
   'settings.notifications.catchUpHours.label': '补发通知的最大邮件年龄',
   'settings.notifications.catchUpHours.description': '只补发此时间内的新邮件。',
+  'settings.notifications.mailboxAuthAlerts.label': '邮箱授权失效提醒',
+  'settings.notifications.mailboxAuthAlerts.description': '邮箱授权失效时向所有已启用通知目标发送提醒。',
   'settings.limits.maxConcurrentRequests.label': '全局并发上游请求上限',
   'settings.limits.maxConcurrentRequests.description': '同时发往所有服务商的请求上限。',
   'settings.limits.maxPerHost.label': '单主机并发请求上限',

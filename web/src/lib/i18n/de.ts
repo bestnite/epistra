@@ -1300,6 +1300,8 @@ export const de: Record<MessageKey, string> = {
   'settings.notifications.fallbackDestinationIds.description': 'Ziele, die verwendet werden, wenn keine Routing-Regel passt.',
   'settings.notifications.catchUpHours.label': 'Altersgrenze für das Nachholen',
   'settings.notifications.catchUpHours.description': 'Nach Ausfallzeiten nur für E-Mails benachrichtigen, die neuer als dieser Wert sind.',
+  'settings.notifications.mailboxAuthAlerts.label': 'Postfach-Autorisierungswarnungen',
+  'settings.notifications.mailboxAuthAlerts.description': 'Sendet eine Warnung an alle aktivierten Benachrichtigungsziele, wenn eine Postfach-Autorisierung abläuft.',
   'settings.limits.maxConcurrentRequests.label': 'Globales Parallelitätslimit für Upstream-Anfragen',
   'settings.limits.maxConcurrentRequests.description': 'Gleichzeitige Anfragen über alle Anbieter hinweg.',
   'settings.limits.maxPerHost.label': 'Parallelitätslimit pro Host',

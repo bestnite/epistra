@@ -101,6 +101,14 @@ func EventID(mailboxID, providerID string) string {
 	return "evt_" + hex.EncodeToString(sum[:16])
 }
 
+// AuthFailureEventID returns the deterministic event identifier for one
+// mailbox authorization failure episode. Callers only enqueue on the transition
+// into needs_reauth, so each episode produces a fresh identifier after recovery.
+func AuthFailureEventID(mailboxID string, at time.Time) string {
+	sum := sha256.Sum256([]byte(mailboxID + "\x00mailbox_auth_failed\x00" + at.UTC().Format(time.RFC3339Nano)))
+	return "evt_" + hex.EncodeToString(sum[:16])
+}
+
 // HashLinkToken returns the hex SHA-256 hash stored in notify_links for a raw
 // opaque deep-link token.
 func HashLinkToken(raw string) string {
@@ -774,6 +782,35 @@ func (e *Engine) evaluateRouting(ctx context.Context, st Store, mailbox *domain.
 // disclosure level, drops suppressed subjects and returns what is stored with
 // the job. The body excerpt is marked allowed for full targets and loaded
 // lazily at delivery time so the sync transaction never fetches message bodies.
+// freezeAuthFailurePayload freezes a system alert payload. Only the mailbox
+// label is eligible, and only when the destination disclosure level permits it.
+func freezeAuthFailurePayload(eventID string, mailbox *domain.Mailbox, target RoutingTarget, fields map[string]string, now time.Time) ([]string, string, []byte, error) {
+	level := canonicalPrivacy(target.PrivacyMax)
+	permitted := permittedFields(level)
+	allowed := make([]string, 0, 1)
+	payload := frozenPayload{
+		EventID:     eventID,
+		Type:        EventTypeMailboxAuthFailed,
+		MailboxID:   mailbox.ID,
+		ReceivedAt:  now,
+		TitleFormat: target.TitleFormat,
+	}
+	if permitted["mailbox_label"] {
+		if label := fields["mailbox_label"]; label != "" {
+			label = truncateRunes(sanitizeText(label), 256)
+			if label != "" {
+				allowed = append(allowed, "mailbox_label")
+				payload.MailboxLabel = label
+			}
+		}
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return nil, "", nil, err
+	}
+	return allowed, level, raw, nil
+}
+
 func freezeJobPayload(eventID, typ string, mailbox *domain.Mailbox, msg *domain.MessageMeta, target RoutingTarget, fields map[string]string, now time.Time) ([]string, string, []byte, error) {
 	suppressed := textsafe.LooksLikeVerificationSubject(msg.Subject)
 	level := canonicalPrivacy(target.PrivacyMax)
@@ -912,6 +949,54 @@ func renderTitle(level, format string, fields map[string]string) string {
 		return "New mail"
 	}
 	return truncateRunes(out, 200)
+}
+
+func renderAuthFailureTitle(format string, fields map[string]string) string {
+	if strings.TrimSpace(format) != "" {
+		out := titlePlaceholderRe.ReplaceAllStringFunc(format, func(m string) string {
+			name := m[1 : len(m)-1]
+			if v, ok := fields[name]; ok {
+				return v
+			}
+			return ""
+		})
+		out = sanitizeText(out)
+		if out != "" {
+			return truncateRunes(out, 200)
+		}
+	}
+	if label := fields["mailbox_label"]; label != "" {
+		return truncateRunes("Reauthorization required: "+sanitizeText(label), 200)
+	}
+	return "Mailbox reauthorization required"
+}
+
+func authFailureBody(fields map[string]string) string {
+	if label := strings.TrimSpace(fields["mailbox_label"]); label != "" {
+		return "Mailbox: " + sanitizeText(label) + "\nAuthorization expired. Reauthorize in Settings."
+	}
+	return "Authorization expired. Reauthorize in Settings."
+}
+
+func renderEventTitle(typ, level, format string, fields map[string]string) string {
+	if typ == EventTypeMailboxAuthFailed {
+		return renderAuthFailureTitle(format, fields)
+	}
+	return renderTitle(level, format, fields)
+}
+
+func buildEventNtfyBody(typ, level string, fields map[string]string) string {
+	if typ == EventTypeMailboxAuthFailed {
+		return authFailureBody(fields)
+	}
+	return buildNtfyBody(level, fields)
+}
+
+func buildEventWebPushBody(typ, level string, fields map[string]string) string {
+	if typ == EventTypeMailboxAuthFailed {
+		return authFailureBody(fields)
+	}
+	return buildWebPushBody(level, fields)
 }
 
 func buildFullBody(fields map[string]string) string {

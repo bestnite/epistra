@@ -340,3 +340,58 @@ func newTestRealtimeStore(t *testing.T) *store.Store {
 	t.Cleanup(func() { _ = st.Close() })
 	return st.(*store.Store)
 }
+
+type realtimeAuthMarker struct {
+	mu    sync.Mutex
+	calls []string
+}
+
+func (m *realtimeAuthMarker) MarkNeedsReauth(ctx context.Context, mailboxID string, now time.Time) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.calls = append(m.calls, mailboxID)
+	return true, nil
+}
+
+func (m *realtimeAuthMarker) count() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.calls)
+}
+
+func TestWatcherUnauthorizedMarksMailboxReauth(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.OpenSQLite(ctx, filepath.Join(t.TempDir(), "mail.db"), 1)
+	if err != nil {
+		t.Fatalf("OpenSQLite: %v", err)
+	}
+	defer st.Close()
+	if err := store.Migrate(ctx, st); err != nil {
+		t.Fatalf("Migrate: %v", err)
+	}
+	now := time.Now().UTC()
+	mb := &domain.Mailbox{
+		ID: "mbw", Name: "Realtime", Email: "owner@example.com", Provider: domain.ProviderGraph,
+		State: domain.MailboxActive, CreatedAt: now, UpdatedAt: now,
+	}
+	if err := st.Mailboxes().CreateMailbox(ctx, mb); err != nil {
+		t.Fatalf("CreateMailbox: %v", err)
+	}
+	prov := &pushProvider{watchErr: domain.Errorf(domain.ErrUnauthorized, "expired")}
+	marker := &realtimeAuthMarker{}
+	svc := New(Options{
+		Store: st, Providers: pushProviders{p: prov}, AuthFailures: marker,
+		Now: func() time.Time { return now },
+	})
+	svc.entries["mbw"] = &watchEntry{running: true}
+	ctxWatch, cancel := context.WithCancel(ctx)
+	svc.wg.Add(1)
+	svc.runWatcher(ctxWatch, mb)
+	cancel()
+	if state, _ := svc.Status("mbw"); state != "reauth_required" {
+		t.Fatalf("watcher state = %q, want reauth_required", state)
+	}
+	if marker.count() != 1 || marker.calls[0] != "mbw" {
+		t.Fatalf("auth marker calls = %+v, want [mbw]", marker.calls)
+	}
+}

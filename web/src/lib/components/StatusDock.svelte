@@ -2,7 +2,7 @@
   import { onMount } from 'svelte';
   import { api, type ArchiveProgress, type StatusMailbox } from '$lib/api';
   import { statusStore } from '$lib/status.svelte';
-  import { t, mailboxStateLabel } from '$lib/i18n/index.svelte';
+  import { t, mailboxStateLabel, errorCategory } from '$lib/i18n/index.svelte';
   import { formatBytes, cn } from '$lib/utils';
   import { announceSyncStarted } from '$lib/sync-bus';
   import SyncProgress from '$lib/components/SyncProgress.svelte';
@@ -88,14 +88,25 @@
   });
 
   const workersPaused = $derived(Boolean(summary?.workersPaused ?? status?.workersPaused));
-  const problemMailboxes = $derived(mailboxes.filter((m) => m.state !== 'active'));
+  const needsReauth = $derived(
+    mailboxes.filter((m) => m.state === 'needs_reauth' || m.realtime?.state === 'reauth_required')
+  );
+  const errorMailboxes = $derived(
+    mailboxes.filter((m) => m.state === 'error' || (m.state === 'active' && Boolean(m.lastError)))
+  );
+  const problemMailboxes = $derived(
+    mailboxes.filter(
+      (m) => m.state !== 'active' || Boolean(m.lastError) || m.realtime?.state === 'reauth_required'
+    )
+  );
   const gapMailboxes = $derived(mailboxes.filter((m) => m.possibleGap));
   const pendingInitial = $derived(
     mailboxes.filter((m) => m.state === 'active' && !m.lastError && (m.initialSync || !m.lastSuccessAt))
   );
+  const showProblemLink = $derived(loaded && (needsReauth.length > 0 || errorMailboxes.length > 0));
   const syncBusy = $derived(loaded && mailboxes.some((m) => Boolean(m.running) || Boolean(m.progress)));
   const syncDot = $derived(
-    problemMailboxes.some((m) => m.state === 'error')
+    needsReauth.length > 0 || errorMailboxes.length > 0
       ? 'error'
       : problemMailboxes.length > 0 || gapMailboxes.length > 0 || workersPaused
         ? 'warn'
@@ -103,14 +114,29 @@
   );
   const syncLabel = $derived.by(() => {
     if (!loaded) return loadFailed ? t('common.error') : t('common.loading');
-    if (refreshing || syncBusy) return t('sidebar.refreshing');
     if (workersPaused) return t('sidebar.workersPaused');
+    if (needsReauth.length > 0) {
+      if (needsReauth.length === 1) {
+        const only = needsReauth[0];
+        return `${only.name || only.email}: ${t('sidebar.mailboxNeedsReauth')}`;
+      }
+      return `${t('sidebar.mailboxNeedsReauth')} · ${needsReauth.length}`;
+    }
+    if (errorMailboxes.length > 0) return t('sidebar.mailboxError');
+    if (refreshing || syncBusy) return t('sidebar.refreshing');
     if (problemMailboxes.length > 0 || gapMailboxes.length > 0) return t('sidebar.syncStatus');
     return mailboxStateLabel('active');
   });
   const syncTitle = $derived.by(() => {
     const lines = [
-      ...problemMailboxes.map((m) => `${m.name || m.email}: ${mailboxStateLabel(m.state)}`),
+      ...needsReauth.map((m) => `${m.name || m.email}: ${mailboxStateLabel('needs_reauth')}`),
+      ...problemMailboxes
+        .filter((m) => !needsReauth.some((r) => r.id === m.id))
+        .map((m) => {
+          const state = m.state !== 'active' ? mailboxStateLabel(m.state) : t('sidebar.mailboxError');
+          const detail = m.lastError ? ` · ${errorCategory(m.lastError)}` : '';
+          return `${m.name || m.email}: ${state}${detail}`;
+        }),
       ...gapMailboxes.map((m) => `${m.name || m.email}: ${t('sidebar.possibleGap', { note: m.gapNote || '' })}`)
     ];
     return lines.join('\n') || undefined;
@@ -379,8 +405,21 @@
   aria-label={t('statusDock.region')}
 >
   <div class="flex min-w-0 shrink-0 items-center gap-1.5 sm:gap-2">
-    <span class={cn('status-dot', syncDot)} role="img" aria-label={syncLabel} title={syncTitle}></span>
-    <span class="max-w-[9rem] truncate text-foreground/90 sm:max-w-none" title={syncTitle}>{syncLabel}</span>
+    {#if showProblemLink}
+      <button
+        type="button"
+        class="-mx-1 inline-flex min-w-0 items-center gap-1.5 rounded px-1 py-0.5 text-left transition-colors hover:bg-muted"
+        aria-label={syncLabel}
+        title={syncTitle}
+        onclick={() => router.navigate('/settings/connections')}
+      >
+        <span class={cn('status-dot', syncDot)} aria-hidden="true"></span>
+        <span class="max-w-[9rem] truncate text-foreground/90 sm:max-w-none">{syncLabel}</span>
+      </button>
+    {:else}
+      <span class={cn('status-dot', syncDot)} role="img" aria-label={syncLabel} title={syncTitle}></span>
+      <span class="max-w-[9rem] truncate text-foreground/90 sm:max-w-none" title={syncTitle}>{syncLabel}</span>
+    {/if}
     <button
       type="button"
       class="inline-flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:cursor-default disabled:opacity-50 disabled:hover:bg-transparent disabled:hover:text-muted-foreground"

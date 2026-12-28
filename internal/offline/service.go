@@ -13,6 +13,7 @@ import (
 
 	"mail/internal/domain"
 	"mail/internal/events"
+	"mail/internal/mailauth"
 )
 
 // Enqueuer is implemented by Service and consumed by the sync scheduler.
@@ -41,6 +42,7 @@ type Options struct {
 	Prefetcher      Prefetcher
 	Limiter         Limiter
 	Events          *events.Broker
+	AuthFailures    mailauth.Marker
 	Paused          func() bool
 	Now             func() time.Time
 	Tick            time.Duration
@@ -115,6 +117,15 @@ func (s *Service) emit(mailboxID, reason string) {
 		return
 	}
 	s.opts.Events.Publish("mailbox-changed", map[string]any{"mailboxId": mailboxID, "reason": reason})
+}
+
+func (s *Service) markAuthFailure(mailboxID string) {
+	if s.opts.AuthFailures == nil || strings.TrimSpace(mailboxID) == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, _ = s.opts.AuthFailures.MarkNeedsReauth(ctx, mailboxID, s.now())
 }
 
 func (s *Service) paused() bool {
@@ -238,10 +249,14 @@ func (s *Service) driveArchive(ctx context.Context, mb *domain.Mailbox, st *doma
 				return
 			}
 			if err != nil {
-				cur.LastError = category(err)
+				cat := category(err)
+				cur.LastError = cat
 				cur.Status = domain.ArchiveFailed
 				cur.NextAttemptAt = time.Time{}
 				_ = s.saveState(context.Background(), mb.ID, cur)
+				if cat == "unauthorized" {
+					s.markAuthFailure(mb.ID)
+				}
 				s.emit(mb.ID, "archive-failed")
 				s.wakeUp()
 				return
@@ -270,6 +285,9 @@ func (s *Service) enumerate(ctx context.Context, mb *domain.Mailbox, since time.
 	}
 	prov, err := s.opts.Providers.ForMailbox(ctx, mb)
 	if err != nil || prov == nil {
+		if errors.Is(err, domain.ErrUnauthorized) {
+			s.markAuthFailure(mb.ID)
+		}
 		return domain.Errorf(domain.ErrUnavailable, "mail provider unavailable")
 	}
 	defer prov.Close()
@@ -531,6 +549,9 @@ func (s *Service) processJob(ctx context.Context, mb *domain.Mailbox, job *domai
 		return
 	}
 	cat := category(perr)
+	if cat == "unauthorized" {
+		s.markAuthFailure(mb.ID)
+	}
 	permanent := errors.Is(perr, domain.ErrTooLarge) || errors.Is(perr, domain.ErrInvalid) ||
 		errors.Is(perr, domain.ErrUnsupported) || errors.Is(perr, domain.ErrUnauthorized) || attempts >= 3
 	if permanent {

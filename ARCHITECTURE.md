@@ -478,6 +478,7 @@ range, wrong scope reject the whole save.
 | notifications.unreadOnly | bool `true` | G+M | |
 | notifications.fallbackDestinationIds | string_list `[]` | G+M | existing destination IDs validated by notification API |
 | notifications.catchUpHours | int `24` | G+M | 1–168 |
+| notifications.mailboxAuthAlerts | bool `true` | G only | mailbox authorization failure alerts to enabled destinations |
 | limits.maxConcurrentRequests | int `4` | G only | 1–64 |
 | limits.maxPerHost | int `2` | G only | 1–16 |
 | limits.requestTimeoutSeconds | int `20` | G only | 1–120 |
@@ -870,7 +871,15 @@ opaque notification token and redirect to a validated local SPA route
   acceptance, Sent policy server or APPEND to mapped Sent folder, append failure is
   warning; no plaintext auth). Gmail/Graph OAuth with PKCE S256, state single-use
   bound to session+provider+mailbox, token refresh serialized per mailbox and
-  persisted, revoked grant → needs_reauth state. Every adapter's Capabilities
+  persisted, revoked grant → needs_reauth state. Provider or IMAP unauthorized
+  failures from sync, realtime watchers, history archive and header index share
+  one `mailauth` transition: only a mailbox leaving a non-`needs_reauth` state
+  enters `needs_reauth`, publishes `mailbox-changed` with reason `auth-failed`,
+  and freezes one `mailbox_auth_failed` system notification job per enabled
+  destination (mailbox label only when the destination disclosure allows it, no
+  message link, click target `/settings/connections`) when
+  `notifications.mailboxAuthAlerts` is enabled; repeated failures are idempotent.
+  Every adapter's Capabilities
   reflects real support; unsupported actions are not faked.
 - **realtime and content workers**: IMAP uses a dedicated read-only IDLE connection per active mailbox Inbox (15s version probe fallback on the same connection; Gmail additionally requires the `https://mail.google.com/` OAuth scope on reauthorization and keeps its IMAP IDLE for new mail). On IMAP, the watcher wakes on message-count changes and unilateral FETCH flag updates (draining each FETCH item and coalescing bursts); on each probe interval it leaves IDLE and compares CONDSTORE `HIGHESTMODSEQ`/UIDVALIDITY/UIDNEXT/message-count on the same connection (or STATUS UNSEEN/UIDNEXT/UIDVALIDITY without CONDSTORE), notifying only on a change. It returns to its reconnect/backoff path when the connection ends. Active visible folder views add hot-folder watchers (at most four non-Inbox folders per mailbox, cancelled when the view expires), and new/changed views trigger an immediate flags refresh. `internal/flagsrefresh` owns per-folder version persistence, single-flight coalescing, `flagsync` application and the single `mailbox-changed reason=messages-changed` publish when flags or counts actually changed; the Inbox scheduler and header-index flag refreshes publish the same reason when their snapshots change. Microsoft Graph subscriptions use resource `me/messages` with `changeType=created,updated`, a lifecycle notification URL and a random per-mailbox `clientState` whose SHA-256 is the only persisted value; subscription records carry a version so older Inbox-only subscriptions are rebuilt once (create the new subscription, then delete the old one). `updated` notifications parse the message id from the resource and refresh that message's `isRead`/flag/parentFolderId directly via the provider, applying local flags and refreshing folder counts immediately; `created` notifications trigger Inbox sync and an Inbox header-index hint. Lifecycle `subscriptionRemoved`/`missed`/`reauthorizationRequired` events update state and trigger reconciliation without blocking the webhook response. `BodyFetcher.FetchBody` returns complete raw MIME when inline-image or IMAP fidelity requires it, and otherwise a reduced or body-only MIME with attachment metadata plus a private ref; exact raw MIME is fetched on demand for DKIM verification actions; `FetchAttachment` retrieves one attachment on demand. The factory caches one HTTP client per logical service so provider requests reuse keep-alive connections across messages and mailboxes; transport idle pools cover the configured per-host concurrency. Offline workers persist history-download and content-job state, exclude Junk/Trash, honor the optional received-time lower bound, merge folder memberships, never overwrite existing metadata, process due jobs in concurrent batches of up to 16 under the same app-wide global/per-host throttle as sync runs, recheck archive state after acquiring a slot, retry transient content failures with backoff, reset interrupted `running` jobs to pending due now and run an immediate startup pass instead of waiting for the first poll tick, and honor global pause. The worker loop wakes immediately when enumeration stores a page, an archive operation changes state, or a full batch leaves more work, instead of waiting for the next poll tick. Body prefetch runs only after the arrival ledger records a genuine arrival. Remote images are prefetched only when the persistent privacy policy allows them and DKIM evidence is available for sender-based allow; one-time grants are ignored by background fetch.
 - **sync**: scheduler polls every mailbox at its effective interval (default 5m),
@@ -937,8 +946,10 @@ opaque notification token and redirect to a validated local SPA route
   attempt recorded (attempts, next retry, sanitized error/status); retries on
   timeout/429/5xx/transient with exponential backoff+jitter bounded by maxAttempts;
   permanent errors stop; cancel before every attempt (including first) if
-  notifications disabled for mailbox/global, destination disabled/removed, endpoint
-  or topic changed, etc.; final priority, disclosure, title format and click link
+  notifications disabled for mailbox/global (or, for `mailbox_auth_failed` system
+  alerts, `notifications.mailboxAuthAlerts` disabled), destination disabled/removed, endpoint
+  or topic changed, etc.; system alert jobs are independent of new-mail routing
+  rules and per-mailbox `notifications.enabled`; final priority, disclosure, title format and click link
   are frozen per job and legacy jobs without snapshot fields keep old reads;
   intersect saved allowed fields with current permissions (a
   more permissive edit never reveals more on retry); failure on one channel never

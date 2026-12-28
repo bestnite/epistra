@@ -637,3 +637,47 @@ func TestBackoffRetryHintsAndManualRefresh(t *testing.T) {
 		}
 	})
 }
+
+type fakeAuthMarker struct {
+	mu    sync.Mutex
+	calls []string
+}
+
+func (m *fakeAuthMarker) MarkNeedsReauth(ctx context.Context, mailboxID string, now time.Time) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.calls = append(m.calls, mailboxID)
+	return true, nil
+}
+
+func (m *fakeAuthMarker) count() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.calls)
+}
+
+func TestUnauthorizedFailureInvokesAuthMarkerAndOtherErrorsDoNot(t *testing.T) {
+	env := newSyncEnv(t)
+	env.addMailbox("mb", string(domain.ProviderGmail), "")
+	marker := &fakeAuthMarker{}
+	env.sched.opts.AuthFailures = marker
+	fp := env.providers.get("mb")
+	fp.captureErr = domain.Errorf(domain.ErrUnauthorized, "expired")
+	rep := env.runDue()
+	if rep.Failed != 1 {
+		t.Fatalf("unauthorized run report = %+v", rep)
+	}
+	if marker.count() != 1 || marker.calls[0] != "mb" {
+		t.Fatalf("auth marker calls = %+v, want [mb]", marker.calls)
+	}
+	st := env.inboxState("mb")
+	if st == nil || st.LastError != "unauthorized" {
+		t.Fatalf("sync state after unauthorized = %+v", st)
+	}
+
+	fp.captureErr = errors.New("temporary network failure")
+	_, _ = env.sched.TriggerInbox(context.Background(), "mb")
+	if marker.count() != 1 {
+		t.Fatalf("non-auth failure invoked auth marker: %+v", marker.calls)
+	}
+}
