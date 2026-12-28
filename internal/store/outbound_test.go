@@ -2,6 +2,7 @@ package store
 
 import (
 	"encoding/json"
+	"errors"
 	"reflect"
 	"testing"
 
@@ -517,4 +518,33 @@ func testDestinationsRulesJobsLinks(t *testing.T, s *Store) {
 	_, err = s.Links().GetLink(ctx, "h3")
 	noErr(t, err)
 	noErr(t, s.Links().DeleteLinksByMailbox(ctx, "missing"))
+}
+
+func TestUpdateDestinationIfUnchangedCAS(t *testing.T) {
+	ctx := testCtx(t)
+	s := openTestSQLite(t)
+	d := &domain.Destination{
+		ID: "dest-cas", Name: "Name", Kind: "webhook", Enabled: true,
+		PrivacyMax: "mailbox", Endpoint: "https://hooks.example/cas",
+		CreatedAt: at(1), UpdatedAt: at(1),
+	}
+	noErr(t, s.Destinations().CreateDestination(ctx, d))
+	stale, err := s.Destinations().GetDestination(ctx, d.ID)
+	noErr(t, err)
+	fresh := *stale
+	fresh.Name = "Winner"
+	fresh.UpdatedAt = at(2)
+	noErr(t, s.Destinations().UpdateDestinationIfUnchanged(ctx, &fresh, stale))
+	// The stale snapshot must no longer match.
+	loser := *stale
+	loser.Name = "Loser"
+	loser.UpdatedAt = at(3)
+	if err := s.Destinations().UpdateDestinationIfUnchanged(ctx, &loser, stale); !errors.Is(err, domain.ErrConflict) {
+		t.Fatalf("stale CAS err = %v, want ErrConflict", err)
+	}
+	got, err := s.Destinations().GetDestination(ctx, d.ID)
+	noErr(t, err)
+	if got.Name != "Winner" {
+		t.Fatalf("name = %q, want Winner", got.Name)
+	}
 }

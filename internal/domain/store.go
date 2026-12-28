@@ -208,6 +208,9 @@ type AttemptRepo interface {
 type DestinationRepo interface {
 	CreateDestination(ctx context.Context, d *Destination) error
 	UpdateDestination(ctx context.Context, d *Destination) error
+	// UpdateDestinationIfUnchanged writes d only when the stored row still
+	// matches expected, returning ErrConflict when another update won.
+	UpdateDestinationIfUnchanged(ctx context.Context, d *Destination, expected *Destination) error
 	GetDestination(ctx context.Context, id string) (*Destination, error)
 	ListDestinations(ctx context.Context) ([]Destination, error)
 	DeleteDestination(ctx context.Context, id string) error

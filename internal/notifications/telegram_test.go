@@ -604,3 +604,21 @@ func TestInspectTelegramChats(t *testing.T) {
 		t.Fatalf("webhook conflict = res %+v err %v", webhookRes, webhookErr)
 	}
 }
+
+func TestSanitizeTelegramHTMLBoundsHostileInput(t *testing.T) {
+	deep := strings.Repeat("<div>", 2000) + "needle" + strings.Repeat("</div>", 2000)
+	out := sanitizeTelegramHTML(deep, 200)
+	if len(out) > maxTelegramHTMLInputBytes {
+		t.Fatalf("deep HTML output bytes = %d", len(out))
+	}
+	dense := strings.Repeat("<b>x</b>", maxTelegramHTMLTokens)
+	got := sanitizeTelegramHTML(dense, 200)
+	if len(got) > maxTelegramHTMLInputBytes {
+		t.Fatalf("dense HTML output bytes = %d", len(got))
+	}
+	huge := strings.Repeat("<p>spam</p>", maxTelegramHTMLInputBytes/9+100)
+	got = sanitizeTelegramHTML(huge, 200)
+	if len(got) > maxTelegramHTMLInputBytes {
+		t.Fatalf("huge HTML output bytes = %d", len(got))
+	}
+}

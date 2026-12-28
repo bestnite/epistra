@@ -17,7 +17,8 @@ import (
 )
 
 const (
-	totpSecretAAD    = "profile:totp-secret"
+	TOTPSecretAAD    = "profile:totp-secret"
+	totpSecretAAD    = TOTPSecretAAD
 	totpIssuer       = "Mail"
 	totpAccountName  = "owner"
 	totpPeriod       = 30

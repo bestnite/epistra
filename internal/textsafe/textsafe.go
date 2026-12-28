@@ -10,6 +10,11 @@ import (
 	"unicode/utf8"
 )
 
+const (
+	maxCodeScanBytes = 64 << 10
+	maxCueSpans      = 64
+)
+
 var verificationCues = []string{
 	"verification code", "verify your", "verify code", "verification",
 	"security code", "one-time code", "one time code", "onetime code",
@@ -90,7 +95,7 @@ func cueWindows(s string) []string {
 	var spans [][2]int
 	for _, cue := range verificationCues {
 		start := 0
-		for {
+		for len(spans) < maxCueSpans {
 			i := strings.Index(ls[start:], cue)
 			if i < 0 {
 				break
@@ -98,6 +103,9 @@ func cueWindows(s string) []string {
 			i += start
 			spans = append(spans, [2]int{i, i + len(cue)})
 			start = i + len(cue)
+		}
+		if len(spans) >= maxCueSpans {
+			break
 		}
 	}
 	if len(spans) == 0 {
@@ -144,10 +152,27 @@ func findCodeCandidatesInWindows(windows []string) []string {
 		for _, re := range codeRegexes {
 			for _, m := range re.FindAllString(window, -1) {
 				add(m)
+				if len(out) > 1 {
+					return out
+				}
 			}
 		}
 	}
 	return out
+}
+
+func truncateBytes(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	cut := 0
+	for i := range s {
+		if i > maxBytes {
+			break
+		}
+		cut = i
+	}
+	return s[:cut]
 }
 
 func findCodeCandidates(s string) []string {
@@ -159,7 +184,16 @@ func findCodeCandidates(s string) []string {
 // conservative.
 func StripQuotedLines(text string) string {
 	var b strings.Builder
-	for _, line := range strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n") {
+	remaining := text
+	for len(remaining) > 0 && b.Len() < maxCodeScanBytes {
+		line := remaining
+		if i := strings.IndexByte(remaining, '\n'); i >= 0 {
+			line = remaining[:i]
+			remaining = remaining[i+1:]
+		} else {
+			remaining = ""
+		}
+		line = strings.TrimSuffix(line, "\r")
 		trimmed := strings.TrimSpace(line)
 		if strings.HasPrefix(trimmed, ">") {
 			continue
@@ -170,8 +204,15 @@ func StripQuotedLines(text string) string {
 				continue
 			}
 		}
+		room := maxCodeScanBytes - b.Len()
+		if len(line) > room {
+			b.WriteString(truncateBytes(line, room))
+			break
+		}
 		b.WriteString(line)
-		b.WriteByte('\n')
+		if b.Len() < maxCodeScanBytes {
+			b.WriteByte('\n')
+		}
 	}
 	return b.String()
 }
@@ -180,7 +221,7 @@ func StripQuotedLines(text string) string {
 // subject or visible unquoted text. Quoted lines are ignored. When several
 // different candidates exist the result is suppressed (ok=false).
 func ExtractLikelyCode(subject, visibleText string) (code, source string, ok bool) {
-	subj := strings.TrimSpace(subject)
+	subj := truncateBytes(strings.TrimSpace(subject), maxCodeScanBytes)
 	body := StripQuotedLines(visibleText)
 
 	subjHasCue := lowerContainsCue(subj)

@@ -39,17 +39,14 @@ func (s *Service) LoginWithTOTP(ctx context.Context, password, code, ip, ua stri
 		return nil, "", fmt.Errorf("%w: invalid credentials", domain.ErrUnauthorized)
 	}
 	ipKey := normalizeIPKey(ip)
-	if retry, ok := s.loginIP.allow(ipKey); !ok {
-		return nil, "", &RateLimitError{RetryAfter: retry}
+	reservation, err := reserveAttempts(s.loginIP, s.loginGlobal, ipKey)
+	if err != nil {
+		return nil, "", err
 	}
-	if retry, ok := s.loginGlobal.allow(globalLimiterKey); !ok {
-		return nil, "", &RateLimitError{RetryAfter: retry}
-	}
-	fail := func() {
-		s.loginIP.recordFailure(ipKey)
-		s.loginGlobal.recordFailure(globalLimiterKey)
-	}
-	if !crypto.VerifyPassword(profile.PasswordHash, password) {
+	outcome := attemptNeutral
+	defer func() { reservation.finish(outcome) }()
+	fail := func() { outcome = attemptFailure }
+	if !s.verifyPassword(profile.PasswordHash, password) {
 		fail()
 		return nil, "", fmt.Errorf("%w: invalid credentials", domain.ErrUnauthorized)
 	}
@@ -90,8 +87,7 @@ func (s *Service) LoginWithTOTP(ctx context.Context, password, code, ip, ua stri
 			return nil, "", fmt.Errorf("auth: save profile: %w", err)
 		}
 	}
-	s.loginIP.reset(ipKey)
-	s.loginGlobal.reset(globalLimiterKey)
+	outcome = attemptSuccess
 
 	lifetime, err := s.effectiveSessionLifetime(ctx)
 	if err != nil {
@@ -247,7 +243,7 @@ func (s *Service) ChangePassword(ctx context.Context, session *domain.Session, c
 	if err != nil {
 		return err
 	}
-	if initial.PasswordHash == "" || !crypto.VerifyPassword(initial.PasswordHash, current) {
+	if initial.PasswordHash == "" || !s.verifyPassword(initial.PasswordHash, current) {
 		return fmt.Errorf("%w: invalid current password", domain.ErrUnauthorized)
 	}
 	newHash, err := crypto.HashPassword(next)
@@ -262,7 +258,7 @@ func (s *Service) ChangePassword(ctx context.Context, session *domain.Session, c
 		if profile.PasswordHash != initial.PasswordHash {
 			// The password changed while the new hash was being computed.
 			// Proceed only if the supplied current password still matches.
-			if profile.PasswordHash == "" || !crypto.VerifyPassword(profile.PasswordHash, current) {
+			if profile.PasswordHash == "" || !s.verifyPassword(profile.PasswordHash, current) {
 				return fmt.Errorf("%w: invalid current password", domain.ErrUnauthorized)
 			}
 		}
@@ -293,7 +289,7 @@ func (s *Service) Reauth(ctx context.Context, session *domain.Session, password 
 	if err != nil {
 		return err
 	}
-	if profile.PasswordHash == "" || !crypto.VerifyPassword(profile.PasswordHash, password) {
+	if profile.PasswordHash == "" || !s.verifyPassword(profile.PasswordHash, password) {
 		return fmt.Errorf("%w: invalid credentials", domain.ErrUnauthorized)
 	}
 	now := s.currentTime()

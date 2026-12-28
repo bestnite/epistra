@@ -433,16 +433,13 @@ func (s *Service) FinishPasskeyLogin(ctx context.Context, challengeID, credentia
 		return nil, "", err
 	}
 	ipKey := normalizeIPKey(ip)
-	if retry, ok := s.loginIP.allow(ipKey); !ok {
-		return nil, "", &RateLimitError{RetryAfter: retry}
+	reservation, err := reserveAttempts(s.loginIP, s.loginGlobal, ipKey)
+	if err != nil {
+		return nil, "", err
 	}
-	if retry, ok := s.loginGlobal.allow(globalLimiterKey); !ok {
-		return nil, "", &RateLimitError{RetryAfter: retry}
-	}
-	fail := func() {
-		s.loginIP.recordFailure(ipKey)
-		s.loginGlobal.recordFailure(globalLimiterKey)
-	}
+	outcome := attemptNeutral
+	defer func() { reservation.finish(outcome) }()
+	fail := func() { outcome = attemptFailure }
 	state, ok := s.consumeChallenge(challengeID, passkeyChallengeKindLogin)
 	if !ok || state.ceremony == nil {
 		fail()
@@ -522,7 +519,6 @@ func (s *Service) FinishPasskeyLogin(ctx context.Context, challengeID, credentia
 	if err := s.createSession(ctx, sess); err != nil {
 		return nil, "", err
 	}
-	s.loginIP.reset(ipKey)
-	s.loginGlobal.reset(globalLimiterKey)
+	outcome = attemptSuccess
 	return sess, rawToken, nil
 }

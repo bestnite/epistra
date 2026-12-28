@@ -39,8 +39,11 @@ func (s *Server) archiveProgress(ctx context.Context, core *app.Core, mailboxID 
 }
 
 func (s *Server) handleArchiveStart(ctx context.Context, in *archiveStartInput) (*archiveActionOutput, error) {
-	_, core, err := s.authWeb(ctx, in.Session, in.CSRF, true)
+	sess, core, err := s.authWeb(ctx, in.Session, in.CSRF, true)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.requireFresh(ctx, core, sess); err != nil {
 		return nil, err
 	}
 	if _, err := loadMailbox(ctx, core, in.ID); err != nil {
@@ -78,8 +81,11 @@ func (s *Server) handleArchiveStart(ctx context.Context, in *archiveStartInput) 
 }
 
 func (s *Server) handleArchivePause(ctx context.Context, in *mailboxIDInput) (*archiveActionOutput, error) {
-	_, core, err := s.authWeb(ctx, in.Session, in.CSRF, true)
+	sess, core, err := s.authWeb(ctx, in.Session, in.CSRF, true)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.requireFresh(ctx, core, sess); err != nil {
 		return nil, err
 	}
 	if _, err := loadMailbox(ctx, core, in.ID); err != nil {
@@ -100,8 +106,11 @@ func (s *Server) handleArchivePause(ctx context.Context, in *mailboxIDInput) (*a
 }
 
 func (s *Server) handleArchiveResume(ctx context.Context, in *mailboxIDInput) (*archiveActionOutput, error) {
-	_, core, err := s.authWeb(ctx, in.Session, in.CSRF, true)
+	sess, core, err := s.authWeb(ctx, in.Session, in.CSRF, true)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.requireFresh(ctx, core, sess); err != nil {
 		return nil, err
 	}
 	if _, err := loadMailbox(ctx, core, in.ID); err != nil {
@@ -122,8 +131,11 @@ func (s *Server) handleArchiveResume(ctx context.Context, in *mailboxIDInput) (*
 }
 
 func (s *Server) handleArchiveDismiss(ctx context.Context, in *mailboxIDInput) (*archiveActionOutput, error) {
-	_, core, err := s.authWeb(ctx, in.Session, in.CSRF, true)
+	sess, core, err := s.authWeb(ctx, in.Session, in.CSRF, true)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.requireFresh(ctx, core, sess); err != nil {
 		return nil, err
 	}
 	if _, err := loadMailbox(ctx, core, in.ID); err != nil {

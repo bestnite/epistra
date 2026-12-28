@@ -25,6 +25,8 @@ const sessionCloseTimeout = 2 * time.Second
 const (
 	uidSearchWindowMin = 64
 	uidSearchWindowMax = 1000
+
+	maxSearchUIDs = 1_000_000
 )
 
 type imapSession struct {
@@ -651,8 +653,23 @@ func searchUIDs(sess *imapSession, criteria *imap.SearchCriteria) ([]imap.UID, e
 	if !ok {
 		return []imap.UID{}, nil
 	}
-	out := make([]imap.UID, 0)
-	seen := make(map[imap.UID]bool)
+	return expandSearchUIDs(uidSet)
+}
+
+func expandSearchUIDs(uidSet imap.UIDSet) ([]imap.UID, error) {
+	var total int64
+	for _, r := range uidSet {
+		if r.Stop < r.Start || r.Start == 0 {
+			continue
+		}
+		n := int64(r.Stop) - int64(r.Start) + 1
+		if total+n > maxSearchUIDs {
+			return nil, domain.Errorf(domain.ErrTooLarge, "imap search returned too many uids")
+		}
+		total += n
+	}
+	out := make([]imap.UID, 0, int(total))
+	seen := make(map[imap.UID]bool, int(total))
 	for _, r := range uidSet {
 		if r.Stop < r.Start || r.Start == 0 {
 			continue

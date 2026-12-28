@@ -39,10 +39,15 @@ func normalizeRFCID(raw string) string {
 // parseRFCIDs extracts message identifiers in order. References and
 // In-Reply-To contain angle-bracketed identifiers; bare values are accepted as
 // a fallback for non-conforming mail.
+const maxMessageRefIDs = 100
+
 func parseRFCIDs(raw string) []string {
 	var out []string
 	seen := map[string]bool{}
 	add := func(v string) {
+		if len(out) >= maxMessageRefIDs {
+			return
+		}
 		v = strings.Map(func(r rune) rune {
 			if r < 0x20 || r == 0x7f || r == ' ' || r == '\t' || r == '\r' || r == '\n' {
 				return -1
@@ -61,7 +66,7 @@ func parseRFCIDs(raw string) []string {
 	}
 	rest := raw
 	found := false
-	for {
+	for len(out) < maxMessageRefIDs {
 		start := strings.IndexByte(rest, '<')
 		if start < 0 {
 			break
@@ -87,6 +92,9 @@ func mergeRFCIDs(groups ...[]string) []string {
 		for _, id := range group {
 			if id == "" || seen[id] {
 				continue
+			}
+			if len(out) >= maxMessageRefIDs {
+				return out
 			}
 			seen[id] = true
 			out = append(out, id)

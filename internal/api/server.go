@@ -60,6 +60,8 @@ type Server struct {
 	// uploadTickets holds one-shot MCP upload tickets in memory. It is process
 	// local by design: tickets are short-lived, single-use capabilities.
 	uploadTickets uploadTicketStore
+
+	graphWebhookLimiter *webhookRateLimiter
 }
 
 // NewServer builds an API server around rt without embedded web assets.
@@ -72,10 +74,11 @@ func NewServer(rt *app.Runtime) *Server {
 // nil when serving only the API, such as while exporting OpenAPI.
 func NewServerWithAssets(rt *app.Runtime, assets fs.FS) *Server {
 	s := &Server{
-		RT:        rt,
-		Version:   DefaultVersion,
-		StartedAt: time.Now().UTC(),
-		assets:    assets,
+		RT:                  rt,
+		Version:             DefaultVersion,
+		StartedAt:           time.Now().UTC(),
+		assets:              assets,
+		graphWebhookLimiter: newWebhookRateLimiter(120, time.Minute),
 	}
 	if rt != nil {
 		if v := strings.TrimSpace(rt.Version()); v != "" {

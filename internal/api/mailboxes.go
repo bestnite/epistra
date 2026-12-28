@@ -82,8 +82,11 @@ type mailboxTestOutput struct {
 }
 
 func (s *Server) handleMailboxTest(ctx context.Context, in *mailboxTestInput) (*mailboxTestOutput, error) {
-	_, _, err := s.authWeb(ctx, in.Session, in.CSRF, true)
+	sess, core, err := s.authWeb(ctx, in.Session, in.CSRF, true)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.requireFresh(ctx, core, sess); err != nil {
 		return nil, err
 	}
 	form, fields := normalizeMailboxInput(&in.Body, false)
@@ -131,8 +134,11 @@ func probeFoldersToDomain(mailboxID string, folders []probeFolder, now time.Time
 }
 
 func (s *Server) handleMailboxCreate(ctx context.Context, in *mailboxCreateInput) (*mailboxCreateOutput, error) {
-	_, core, err := s.authWeb(ctx, in.Session, in.CSRF, true)
+	sess, core, err := s.authWeb(ctx, in.Session, in.CSRF, true)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.requireFresh(ctx, core, sess); err != nil {
 		return nil, err
 	}
 	form, fields := normalizeMailboxInput(&in.Body, true)

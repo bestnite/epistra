@@ -1,6 +1,9 @@
 package textsafe
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestLooksLikeVerificationSubject(t *testing.T) {
 	cases := map[string]bool{
@@ -35,5 +38,24 @@ func TestExtractLikelyCode(t *testing.T) {
 	}
 	if code, source, ok := ExtractLikelyCode("Security code 778899", "Hello"); !ok || code != "778899" || source != "subject" {
 		t.Fatalf("subject code: %q %q %v", code, source, ok)
+	}
+}
+
+func TestExtractLikelyCodeBoundsLargeInputs(t *testing.T) {
+	// Many candidate tokens in a huge body with only a subject cue must stay
+	// bounded and remain ambiguous.
+	body := strings.Repeat("123456 ", 20000)
+	if _, _, ok := ExtractLikelyCode("Your code", body); ok {
+		t.Fatal("ambiguous large candidate body must be suppressed")
+	}
+	// A long run of cue occurrences does not produce unbounded windows.
+	cueSpam := strings.Repeat("verification code ", 5000) + "482913"
+	if _, _, ok := ExtractLikelyCode("Hello", cueSpam); ok {
+		t.Fatal("cue spam beyond the scan budget should not produce a code")
+	}
+	// A normal code near the start of a large body still parses.
+	normal := strings.Repeat("filler ", 100) + "verification code 482913 " + strings.Repeat("x", 100000)
+	if code, source, ok := ExtractLikelyCode("Hello", normal); !ok || code != "482913" || source != "body" {
+		t.Fatalf("large body code = %q %q %v", code, source, ok)
 	}
 }

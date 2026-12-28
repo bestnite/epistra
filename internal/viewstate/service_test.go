@@ -2,6 +2,7 @@ package viewstate
 
 import (
 	"errors"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -216,4 +217,54 @@ func TestConcurrentAccess(t *testing.T) {
 		}(i)
 	}
 	wg.Wait()
+}
+
+func TestPutForSessionEnforcesCapsAndSessionBinding(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+	s := New(time.Hour, clock)
+
+	// Each new view advances expiry so eviction order is deterministic.
+	for i := 0; i < MaxViewsPerSession+1; i++ {
+		now = now.Add(time.Second)
+		id := "tab-" + strconv.Itoa(i)
+		if err := s.PutForSession(id, "sess-a", ScopeUnifiedInbox, "", ""); err != nil {
+			t.Fatalf("PutForSession(%s): %v", id, err)
+		}
+	}
+	count := 0
+	for _, v := range s.Active() {
+		if v.SessionID == "sess-a" {
+			count++
+		}
+	}
+	if count != MaxViewsPerSession {
+		t.Fatalf("session views = %d, want %d", count, MaxViewsPerSession)
+	}
+	// Another session cannot overwrite or delete a bound view.
+	if err := s.PutForSession("tab-1", "sess-b", ScopeUnifiedInbox, "", ""); !errors.Is(err, ErrInvalidID) {
+		t.Fatalf("cross-session overwrite err = %v, want ErrInvalidID", err)
+	}
+	s.DeleteForSession("tab-2", "sess-b")
+	found := false
+	for _, v := range s.Active() {
+		if v.ID == "tab-2" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("cross-session delete removed another session's view")
+	}
+
+	// The global cap also evicts the oldest registration across sessions.
+	for i := 0; i < MaxViews+1; i++ {
+		now = now.Add(time.Second)
+		id := "global-" + strconv.Itoa(i)
+		if err := s.PutForSession(id, "sess-"+strconv.Itoa(i%8), ScopeUnifiedInbox, "", ""); err != nil {
+			t.Fatalf("PutForSession(%s): %v", id, err)
+		}
+	}
+	if got := len(s.Active()); got > MaxViews {
+		t.Fatalf("global views = %d, want <= %d", got, MaxViews)
+	}
 }

@@ -121,6 +121,18 @@ func newMailTestEnv(t *testing.T) *mailTestEnv {
 	}
 }
 
+func (e *mailTestEnv) expireFresh(t *testing.T) {
+	t.Helper()
+	sess, err := e.core.Auth.Authenticate(e.ctx, e.token)
+	if err != nil {
+		t.Fatalf("authenticate: %v", err)
+	}
+	sess.FreshUntil = time.Now().Add(-time.Minute)
+	if err := e.core.Store.Sessions().UpdateSession(e.ctx, sess); err != nil {
+		t.Fatalf("expire fresh auth: %v", err)
+	}
+}
+
 func (e *mailTestEnv) do(method, target string, body any, withCookie, withCSRF bool) (int, http.Header, []byte) {
 	e.t.Helper()
 	var reader io.Reader

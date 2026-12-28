@@ -31,6 +31,7 @@ func testWebPushKeysPayload(t *testing.T) map[string]string {
 
 func TestNotifyWebPushSubscribeAndUpdateAPI(t *testing.T) {
 	f := newNotifyTestFixture(t)
+	f.makeFresh(t)
 	target := notifyTestTLSServer(t)
 	f.allowEndpoint(notifications.KindWebPush, target.URL)
 
@@ -169,6 +170,7 @@ func TestNotifyWebPushSubscribeAndUpdateAPI(t *testing.T) {
 
 func TestNotifyWebPushSubscribeDefaultsToFullDisclosure(t *testing.T) {
 	f := newNotifyTestFixture(t)
+	f.makeFresh(t)
 	target := notifyTestTLSServer(t)
 	f.allowEndpoint(notifications.KindWebPush, target.URL)
 	status, _, body := f.mutate(http.MethodPost, "/api/notifications/webpush/subscribe", map[string]any{
@@ -186,6 +188,7 @@ func TestNotifyWebPushSubscribeDefaultsToFullDisclosure(t *testing.T) {
 
 func TestNotifyWebPushRejectsPrivateEndpoint(t *testing.T) {
 	f := newNotifyTestFixture(t)
+	f.makeFresh(t)
 	keys := testWebPushKeysPayload(t)
 	status, _, body := f.mutate(http.MethodPost, "/api/notifications/webpush/subscribe", map[string]any{
 		"clientId": "browser-test-private",

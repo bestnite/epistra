@@ -206,8 +206,11 @@ type privacyPutInput struct {
 }
 
 func (s *Server) handlePrivacyPut(ctx context.Context, in *privacyPutInput) (*privacyOutput, error) {
-	_, core, err := s.authWeb(ctx, in.Session, in.CSRF, true)
+	sess, core, err := s.authWeb(ctx, in.Session, in.CSRF, true)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.requireFresh(ctx, core, sess); err != nil {
 		return nil, err
 	}
 	scope, owner, err := privacyScopeOwner(in.Body.Scope, in.Body.MailboxID)
@@ -246,8 +249,11 @@ type privacyDeleteInput struct {
 }
 
 func (s *Server) handlePrivacyDelete(ctx context.Context, in *privacyDeleteInput) (*privacyOutput, error) {
-	_, core, err := s.authWeb(ctx, in.Session, in.CSRF, true)
+	sess, core, err := s.authWeb(ctx, in.Session, in.CSRF, true)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.requireFresh(ctx, core, sess); err != nil {
 		return nil, err
 	}
 	scope, owner, err := privacyScopeOwner(in.Scope, in.MailboxID)
@@ -282,8 +288,11 @@ type privacyClearInput struct {
 }
 
 func (s *Server) handlePrivacyClear(ctx context.Context, in *privacyClearInput) (*privacyOutput, error) {
-	_, core, err := s.authWeb(ctx, in.Session, in.CSRF, true)
+	sess, core, err := s.authWeb(ctx, in.Session, in.CSRF, true)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.requireFresh(ctx, core, sess); err != nil {
 		return nil, err
 	}
 	scope, owner, err := privacyScopeOwner(in.Body.Scope, in.Body.MailboxID)

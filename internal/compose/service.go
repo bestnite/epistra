@@ -90,6 +90,8 @@ const (
 	defaultUploadBudgetMB = 25
 	defaultComposeMode    = ModeRich
 	defaultQuoteReplies   = true
+
+	maxConcurrentUploads = 4
 )
 
 // Service implements composition, upload and send operations.
@@ -100,6 +102,7 @@ type Service struct {
 	files     *files.Store
 	now       func() time.Time
 	content   MessageContentCache
+	uploadSem chan struct{}
 }
 
 // NewService wires compose to its collaborators. settings and providers may be
@@ -112,6 +115,7 @@ func NewService(st Store, stg Settings, providers Providers, fs *files.Store) *S
 		providers: providers,
 		files:     fs,
 		now:       time.Now,
+		uploadSem: make(chan struct{}, maxConcurrentUploads),
 	}
 }
 

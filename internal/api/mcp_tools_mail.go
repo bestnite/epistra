@@ -330,10 +330,13 @@ type mcpThreadItem struct {
 	Error   string         `json:"error,omitempty"`
 }
 
+const mcpGetThreadMaxMembers = 100
+
 type mcpGetThreadOutput struct {
 	MailboxID    string          `json:"mailboxId"`
 	ThreadKey    string          `json:"threadKey"`
 	MessageCount int             `json:"messageCount"`
+	Truncated    bool            `json:"truncated,omitempty"`
 	Items        []mcpThreadItem `json:"items"`
 }
 
@@ -401,13 +404,20 @@ func (s *Server) handleMCPGetThread(ctx context.Context, _ *mcp.CallToolRequest,
 		return nil, mcpGetThreadOutput{}, mcpToolError(APIError(http.StatusNotFound, "not_found", "conversation not found in the local cache"))
 	}
 	thread := threads[0]
+	members := thread.Messages
+	truncated := false
+	if len(members) > mcpGetThreadMaxMembers {
+		members = members[:mcpGetThreadMaxMembers]
+		truncated = true
+	}
 	out := mcpGetThreadOutput{
 		MailboxID:    mailboxID,
 		ThreadKey:    threadKey,
 		MessageCount: len(thread.Messages),
-		Items:        make([]mcpThreadItem, 0, len(thread.Messages)),
+		Truncated:    truncated,
+		Items:        make([]mcpThreadItem, 0, len(members)),
 	}
-	for _, meta := range thread.Messages {
+	for _, meta := range members {
 		item := mcpThreadItem{Message: makeMessageRow(meta, mb.Name, mb.Email)}
 		if includeBodies {
 			detail, derr := s.messageDetail(ctx, core, sessionID, meta.ID, mode)

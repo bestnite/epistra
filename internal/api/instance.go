@@ -366,7 +366,11 @@ type instanceNetworkInput struct {
 }
 
 func (s *Server) handleInstanceNetworkPut(ctx context.Context, in *instanceNetworkInput) (*instanceGetOutput, error) {
-	if _, _, err := s.authWeb(ctx, in.Session, in.CSRF, true); err != nil {
+	sess, core, err := s.authWeb(ctx, in.Session, in.CSRF, true)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.requireFresh(ctx, core, sess); err != nil {
 		return nil, err
 	}
 	var newPublic string

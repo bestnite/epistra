@@ -535,8 +535,11 @@ func (s *Server) handleNotifyRulesList(ctx context.Context, in *notifyRuleListIn
 }
 
 func (s *Server) handleNotifyRuleCreate(ctx context.Context, in *notifyRuleCreateInput) (*notifyRuleOutput, error) {
-	_, core, err := s.authWeb(ctx, in.Session, in.CSRF, true)
+	sess, core, err := s.authWeb(ctx, in.Session, in.CSRF, true)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.requireFresh(ctx, core, sess); err != nil {
 		return nil, err
 	}
 	if core.Store == nil {
@@ -573,8 +576,11 @@ func (s *Server) handleNotifyRuleCreate(ctx context.Context, in *notifyRuleCreat
 }
 
 func (s *Server) handleNotifyRuleUpdate(ctx context.Context, in *notifyRuleUpdateInput) (*notifyRuleOutput, error) {
-	_, core, err := s.authWeb(ctx, in.Session, in.CSRF, true)
+	sess, core, err := s.authWeb(ctx, in.Session, in.CSRF, true)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.requireFresh(ctx, core, sess); err != nil {
 		return nil, err
 	}
 	if core.Store == nil {
@@ -611,8 +617,11 @@ func (s *Server) handleNotifyRuleUpdate(ctx context.Context, in *notifyRuleUpdat
 }
 
 func (s *Server) handleNotifyRuleDelete(ctx context.Context, in *notifyRuleIDInput) (*notifyOKOutput, error) {
-	_, core, err := s.authWeb(ctx, in.Session, in.CSRF, true)
+	sess, core, err := s.authWeb(ctx, in.Session, in.CSRF, true)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.requireFresh(ctx, core, sess); err != nil {
 		return nil, err
 	}
 	if core.Store == nil {
@@ -630,8 +639,11 @@ func (s *Server) handleNotifyRuleDelete(ctx context.Context, in *notifyRuleIDInp
 }
 
 func (s *Server) handleNotifyRuleOrder(ctx context.Context, in *notifyRuleOrderInput) (*notifyRuleOrderOutput, error) {
-	_, core, err := s.authWeb(ctx, in.Session, in.CSRF, true)
+	sess, core, err := s.authWeb(ctx, in.Session, in.CSRF, true)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.requireFresh(ctx, core, sess); err != nil {
 		return nil, err
 	}
 	if core.Store == nil {

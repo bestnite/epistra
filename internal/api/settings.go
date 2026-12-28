@@ -132,21 +132,12 @@ type settingsPutInput struct {
 	}
 }
 
-func settingsKeysTouchSecurity(keys []string) bool {
-	for _, key := range keys {
-		if strings.HasPrefix(strings.TrimSpace(key), "security.") {
-			return true
-		}
-	}
-	return false
-}
-
-func settingsMapTouchesSecurity(values map[string]json.RawMessage) bool {
+func settingsMapTouchesFreshAuth(values map[string]json.RawMessage) bool {
 	keys := make([]string, 0, len(values))
 	for key := range values {
 		keys = append(keys, key)
 	}
-	return settingsKeysTouchSecurity(keys)
+	return settings.KeysRequireFreshAuth(keys)
 }
 
 func (s *Server) handleSettingsPut(ctx context.Context, in *settingsPutInput) (*settingsGetOutput, error) {
@@ -157,7 +148,7 @@ func (s *Server) handleSettingsPut(ctx context.Context, in *settingsPutInput) (*
 	if in.Body.Values == nil {
 		in.Body.Values = map[string]json.RawMessage{}
 	}
-	if settingsMapTouchesSecurity(in.Body.Values) {
+	if settingsMapTouchesFreshAuth(in.Body.Values) {
 		if err := s.requireFreshStrict(core, sess); err != nil {
 			return nil, err
 		}
@@ -208,7 +199,7 @@ func (s *Server) handleSettingsDelete(ctx context.Context, in *settingsDeleteInp
 	if err != nil {
 		return nil, err
 	}
-	if settingsKeysTouchSecurity([]string{in.Key}) {
+	if settings.KeysRequireFreshAuth([]string{in.Key}) {
 		if err := s.requireFreshStrict(core, sess); err != nil {
 			return nil, err
 		}
@@ -247,7 +238,7 @@ func (s *Server) handleSettingsReset(ctx context.Context, in *settingsResetInput
 	if err != nil {
 		return nil, err
 	}
-	if len(in.Body.Keys) == 0 || settingsKeysTouchSecurity(in.Body.Keys) {
+	if len(in.Body.Keys) == 0 || settings.KeysRequireFreshAuth(in.Body.Keys) {
 		if err := s.requireFreshStrict(core, sess); err != nil {
 			return nil, err
 		}

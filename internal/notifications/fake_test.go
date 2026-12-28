@@ -138,6 +138,20 @@ func (r fakeDestRepo) UpdateDestination(ctx context.Context, d *domain.Destinati
 	return nil
 }
 
+func (r fakeDestRepo) UpdateDestinationIfUnchanged(ctx context.Context, d *domain.Destination, expected *domain.Destination) error {
+	r.s.mu.Lock()
+	defer r.s.mu.Unlock()
+	cur, ok := r.s.destinations[d.ID]
+	if !ok {
+		return domain.ErrNotFound
+	}
+	if expected == nil || cur.UpdatedAt != expected.UpdatedAt || cur.Fingerprint != expected.Fingerprint || cur.SecretCiphertext != expected.SecretCiphertext {
+		return domain.ErrConflict
+	}
+	r.s.destinations[d.ID] = cloneDest(d)
+	return nil
+}
+
 func (r fakeDestRepo) DeleteDestination(ctx context.Context, id string) error {
 	r.s.mu.Lock()
 	defer r.s.mu.Unlock()

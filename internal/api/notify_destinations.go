@@ -770,7 +770,7 @@ func (s *Server) handleNotifyDestinationUpdate(ctx context.Context, in *notifyDe
 	now := time.Now().UTC()
 	dest.UpdatedAt = now
 	dest.Fingerprint = notifications.Fingerprint(&dest)
-	if err := core.Store.Destinations().UpdateDestination(ctx, &dest); err != nil {
+	if err := core.Store.Destinations().UpdateDestinationIfUnchanged(ctx, &dest, existing); err != nil {
 		return nil, MapError(err)
 	}
 	return &notifyDestinationOutput{Body: notifyDestinationViewFrom(&dest)}, nil
@@ -791,6 +791,7 @@ func (s *Server) handleNotifyDestinationSecret(ctx context.Context, in *notifyDe
 	if err != nil {
 		return nil, MapError(err)
 	}
+	snapshot := *dest
 	if strings.TrimSpace(dest.Kind) == notifications.KindWebPush {
 		return nil, ValidationError([]domain.FieldError{{Field: "secret", Message: "web push subscriptions are managed by the browser"}})
 	}
@@ -829,7 +830,7 @@ func (s *Server) handleNotifyDestinationSecret(ctx context.Context, in *notifyDe
 	}
 	dest.UpdatedAt = time.Now().UTC()
 	dest.Fingerprint = notifications.Fingerprint(dest)
-	if err := core.Store.Destinations().UpdateDestination(ctx, dest); err != nil {
+	if err := core.Store.Destinations().UpdateDestinationIfUnchanged(ctx, dest, &snapshot); err != nil {
 		return nil, MapError(err)
 	}
 	return &notifyDestinationOutput{Body: notifyDestinationViewFrom(dest)}, nil

@@ -113,7 +113,7 @@ func (s *Server) handleMCPGetSendAttempt(ctx context.Context, _ *mcp.CallToolReq
 func (s *Server) registerMCPComposeTools(srv *mcp.Server) {
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "create_draft",
-		Description: "Create an editable draft. action=new (default) uses the supplied compose fields; action=reply, reply_all or forward requires sourceMessageId and pre-fills the quote, recipients and server-side signature. Always returns the saved draft with its version.",
+		Description: "Create an editable draft. action=new (default) uses the supplied compose fields; action=reply, reply_all or forward additionally requires the read scope, needs sourceMessageId and pre-fills the quote, recipients and server-side signature. Always returns the saved draft with its version.",
 		Annotations: mcpWriteAnnotations("Create draft", false, false, false),
 	}, s.handleMCPCreateDraft)
 
@@ -208,6 +208,9 @@ func (s *Server) handleMCPCreateDraft(ctx context.Context, _ *mcp.CallToolReques
 		}
 		draft, err = core.Compose.CreateDraft(ctx, in.draftInput())
 	case compose.ActionReply, compose.ActionReplyAll, compose.ActionForward:
+		if !mcpHasScope(ctx, mcpScopeRead) {
+			return nil, domain.Draft{}, mcpToolError(APIError(http.StatusForbidden, "insufficient_scope", "reply, reply_all and forward require the read scope"))
+		}
 		sourceID := strings.TrimSpace(in.SourceMessageID)
 		if sourceID == "" {
 			return nil, domain.Draft{}, mcpToolError(FieldError("sourceMessageId", "sourceMessageId is required for this action"))

@@ -783,6 +783,22 @@ func (s *Service) HandleGraphEvents(ctx context.Context, events []GraphEvent) {
 	if err != nil {
 		return
 	}
+	type graphSubscription struct {
+		mailboxID string
+		state     *graphSubscriptionState
+	}
+	subs := make([]graphSubscription, 0, len(mailboxes))
+	for i := range mailboxes {
+		mb := &mailboxes[i]
+		if mb.Provider != domain.ProviderGraph {
+			continue
+		}
+		st, _ := s.loadGraphState(ctx, mb.ID)
+		if st == nil {
+			continue
+		}
+		subs = append(subs, graphSubscription{mailboxID: mb.ID, state: st})
+	}
 	for i := range events {
 		ev := events[i]
 		if strings.TrimSpace(ev.SubscriptionID) == "" || ev.ClientState == "" {
@@ -790,13 +806,10 @@ func (s *Service) HandleGraphEvents(ctx context.Context, events []GraphEvent) {
 		}
 		sum := sha256.Sum256([]byte(ev.ClientState))
 		got := hex.EncodeToString(sum[:])
-		for j := range mailboxes {
-			mb := &mailboxes[j]
-			if mb.Provider != domain.ProviderGraph {
-				continue
-			}
-			st, _ := s.loadGraphState(ctx, mb.ID)
-			if st == nil || subtle.ConstantTimeCompare([]byte(st.SubscriptionID), []byte(ev.SubscriptionID)) != 1 {
+		for j := range subs {
+			sub := &subs[j]
+			st := sub.state
+			if subtle.ConstantTimeCompare([]byte(st.SubscriptionID), []byte(ev.SubscriptionID)) != 1 {
 				continue
 			}
 			if subtle.ConstantTimeCompare([]byte(st.ClientState), []byte(got)) != 1 {
@@ -808,31 +821,31 @@ func (s *Service) HandleGraphEvents(ctx context.Context, events []GraphEvent) {
 					st.Status = "resubscribe"
 					st.Expiration = time.Time{}
 					st.LastError = ev.LifecycleEvent
-					s.saveGraphState(ctx, mb.ID, st)
-					s.setEntryState(mb.ID, st.Status, st.LastError)
-					s.triggerInbox(mb.ID)
-					s.hintInbox(mb.ID)
+					s.saveGraphState(ctx, sub.mailboxID, st)
+					s.setEntryState(sub.mailboxID, st.Status, st.LastError)
+					s.triggerInbox(sub.mailboxID)
+					s.hintInbox(sub.mailboxID)
 				case "reauthorizationRequired":
 					st.Status = "reauth_required"
 					st.LastError = ev.LifecycleEvent
-					s.saveGraphState(ctx, mb.ID, st)
-					s.setEntryState(mb.ID, st.Status, st.LastError)
+					s.saveGraphState(ctx, sub.mailboxID, st)
+					s.setEntryState(sub.mailboxID, st.Status, st.LastError)
 				}
 				break
 			}
 			switch strings.ToLower(strings.TrimSpace(ev.ChangeType)) {
 			case "updated":
 				if messageID := graphMessageIDFromResource(ev.Resource); messageID != "" {
-					s.enqueueGraphUpdate(mb.ID, messageID)
+					s.enqueueGraphUpdate(sub.mailboxID, messageID)
 				} else {
-					s.hintInbox(mb.ID)
+					s.hintInbox(sub.mailboxID)
 				}
 			default:
 				// A created notification wakes the Inbox sync for arrivals and
 				// the header-index delta for counts/full headers.
-				s.hintInbox(mb.ID)
-				s.triggerInbox(mb.ID)
-				s.emit(mb.ID, "push")
+				s.hintInbox(sub.mailboxID)
+				s.triggerInbox(sub.mailboxID)
+				s.emit(sub.mailboxID, "push")
 			}
 			break
 		}
