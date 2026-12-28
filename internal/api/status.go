@@ -307,7 +307,11 @@ type workersPausedOutput struct {
 }
 
 func (s *Server) handlePauseWorkers(ctx context.Context, in *maintenanceInput) (*workersPausedOutput, error) {
-	if _, _, err := s.authWeb(ctx, in.Session, in.CSRF, true); err != nil {
+	sess, core, err := s.authWeb(ctx, in.Session, in.CSRF, true)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.requireFresh(ctx, core, sess); err != nil {
 		return nil, err
 	}
 	s.RT.SetPaused(true)
@@ -317,7 +321,11 @@ func (s *Server) handlePauseWorkers(ctx context.Context, in *maintenanceInput) (
 }
 
 func (s *Server) handleResumeWorkers(ctx context.Context, in *maintenanceInput) (*workersPausedOutput, error) {
-	if _, _, err := s.authWeb(ctx, in.Session, in.CSRF, true); err != nil {
+	sess, core, err := s.authWeb(ctx, in.Session, in.CSRF, true)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.requireFresh(ctx, core, sess); err != nil {
 		return nil, err
 	}
 	s.RT.SetPaused(false)
@@ -333,8 +341,11 @@ type clearCacheOutput struct {
 }
 
 func (s *Server) handleClearCache(ctx context.Context, in *maintenanceInput) (*clearCacheOutput, error) {
-	_, core, err := s.authWeb(ctx, in.Session, in.CSRF, true)
+	sess, core, err := s.authWeb(ctx, in.Session, in.CSRF, true)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.requireFresh(ctx, core, sess); err != nil {
 		return nil, err
 	}
 	mailboxID := in.mailboxID()
@@ -378,8 +389,11 @@ type rebuildCacheOutput struct {
 }
 
 func (s *Server) handleRebuildCache(ctx context.Context, in *maintenanceInput) (*rebuildCacheOutput, error) {
-	_, core, err := s.authWeb(ctx, in.Session, in.CSRF, true)
+	sess, core, err := s.authWeb(ctx, in.Session, in.CSRF, true)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.requireFresh(ctx, core, sess); err != nil {
 		return nil, err
 	}
 	mailboxID := in.mailboxID()
@@ -427,8 +441,11 @@ type clearBodyCacheOutput struct {
 }
 
 func (s *Server) handleClearBodyCache(ctx context.Context, in *maintenanceInput) (*clearBodyCacheOutput, error) {
-	_, core, err := s.authWeb(ctx, in.Session, in.CSRF, true)
+	sess, core, err := s.authWeb(ctx, in.Session, in.CSRF, true)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.requireFresh(ctx, core, sess); err != nil {
 		return nil, err
 	}
 	if core.Reader == nil {

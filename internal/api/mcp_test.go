@@ -502,3 +502,26 @@ func TestMCPUploadTicketStoreExpiryAndBounds(t *testing.T) {
 		t.Fatalf("ticket store count = %d, cap = %d", count, mcpMaxUploadTickets)
 	}
 }
+
+func TestMCPComposeOnlyTokenCannotQuoteSourceMessage(t *testing.T) {
+	e := newMailTestEnv(t)
+	e.insertMailbox("mb_mcp", "gmail", domain.MailboxActive, domain.ProviderConfig{SentPolicy: "provider"})
+	token, _ := e.createMCPToken("DraftOnly", []string{"compose"})
+	mcpTestInitialize(t, e, token)
+	_, isErr, text := mcpTestCallTool(t, e, token, "create_draft", map[string]any{
+		"action":          "forward",
+		"sourceMessageId": "mb_missing:source",
+		"mailboxId":       "mb_missing",
+	})
+	if !isErr || !strings.Contains(text, "insufficient_scope") || !strings.Contains(text, "read scope") {
+		t.Fatalf("compose-only quote result isErr=%v text=%s", isErr, text)
+	}
+	// action=new remains available to compose-only tokens.
+	if draft, isErr, text := mcpTestCallTool(t, e, token, "create_draft", map[string]any{
+		"mailboxId": "mb_mcp",
+		"subject":   "Standalone",
+		"bodyText":  "hello",
+	}); isErr || draft == nil || draft["subject"] != "Standalone" {
+		t.Fatalf("compose-only new draft = %#v isErr=%v text=%s", draft, isErr, text)
+	}
+}

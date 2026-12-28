@@ -11,6 +11,7 @@ import (
 
 func TestNotifyAdjustRulesAPI(t *testing.T) {
 	f := newNotifyTestFixture(t)
+	f.makeFresh(t)
 	ntfy := f.addDestination(&domain.Destination{
 		ID: "dst_adjust_ntfy", Name: "Phone", Kind: notifications.KindNtfy, Enabled: true,
 		PrivacyMax: notifications.PrivacyFull, Endpoint: "https://ntfy.example", Topic: "alerts",

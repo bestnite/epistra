@@ -29,19 +29,17 @@ func (s *Service) UnlockRecovery(ctx context.Context, credential, ip string) (st
 		return "", fmt.Errorf("%w: recovery credential is not configured", domain.ErrForbidden)
 	}
 	ipKey := normalizeIPKey(ip)
-	if retry, ok := s.recoveryIP.allow(ipKey); !ok {
-		return "", &RateLimitError{RetryAfter: retry}
+	reservation, err := reserveAttempts(s.recoveryIP, s.recoveryGlobal, ipKey)
+	if err != nil {
+		return "", err
 	}
-	if retry, ok := s.recoveryGlobal.allow(globalLimiterKey); !ok {
-		return "", &RateLimitError{RetryAfter: retry}
-	}
-	if !crypto.VerifyPassword(profile.RecoveryHash, strings.TrimSpace(credential)) {
-		s.recoveryIP.recordFailure(ipKey)
-		s.recoveryGlobal.recordFailure(globalLimiterKey)
+	outcome := attemptNeutral
+	defer func() { reservation.finish(outcome) }()
+	if !s.verifyPassword(profile.RecoveryHash, strings.TrimSpace(credential)) {
+		outcome = attemptFailure
 		return "", fmt.Errorf("%w: invalid recovery credential", domain.ErrUnauthorized)
 	}
-	s.recoveryIP.reset(ipKey)
-	s.recoveryGlobal.reset(globalLimiterKey)
+	outcome = attemptSuccess
 
 	now := s.currentTime()
 	rawToken, sess := buildSession(sessionKindRecovery, now, now.Add(s.recoverySessionTTL), "")
@@ -87,7 +85,7 @@ func (s *Service) RenewRecoveryCredential(ctx context.Context, session *domain.S
 	if err != nil {
 		return "", err
 	}
-	if initial.PasswordHash == "" || !crypto.VerifyPassword(initial.PasswordHash, currentPassword) {
+	if initial.PasswordHash == "" || !s.verifyPassword(initial.PasswordHash, currentPassword) {
 		return "", fmt.Errorf("%w: invalid credentials", domain.ErrUnauthorized)
 	}
 	credential, err := generateRecoveryCredential()
@@ -106,7 +104,7 @@ func (s *Service) RenewRecoveryCredential(ctx context.Context, session *domain.S
 		if profile.PasswordHash != initial.PasswordHash {
 			// The password changed while the recovery hash was being computed.
 			// Re-verify against the latest hash before writing.
-			if profile.PasswordHash == "" || !crypto.VerifyPassword(profile.PasswordHash, currentPassword) {
+			if profile.PasswordHash == "" || !s.verifyPassword(profile.PasswordHash, currentPassword) {
 				return fmt.Errorf("%w: invalid credentials", domain.ErrUnauthorized)
 			}
 		}

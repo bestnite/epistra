@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"mail/internal/auth"
 	"mail/internal/bootstrap"
 	"mail/internal/crypto"
 	"mail/internal/domain"
@@ -189,6 +190,19 @@ func (r *Runtime) RotateMasterKey(ctx context.Context, mode, importedKey string)
 		newOAuth[provider] = out
 	}
 
+	var newTOTPSecretCipher string
+	if oldProfile.TOTPSecretCipher != "" {
+		plain, err := oldCipher.Open(oldProfile.TOTPSecretCipher, auth.TOTPSecretAAD)
+		if err != nil {
+			return "", fmt.Errorf("app: master key rotation failed: totp_secret_decryption_failed")
+		}
+		sealed, err := newCipher.Seal(plain, auth.TOTPSecretAAD)
+		if err != nil {
+			return "", fmt.Errorf("app: master key rotation failed: totp_secret_encryption_failed")
+		}
+		newTOTPSecretCipher = sealed
+	}
+
 	newCore, err := r.assembleCore(oldProfile, st, newCipher, core.Files)
 	if err != nil {
 		return "", fmt.Errorf("app: master key rotation failed: assemble services: %w", err)
@@ -202,6 +216,7 @@ func (r *Runtime) RotateMasterKey(ctx context.Context, mode, importedKey string)
 		profileSaved  bool
 		keySaved      bool
 		savedOldOAuth map[string]string
+		savedOldTOTP  string
 	)
 	txErr := st.InTx(ctx, func(tx domain.Store) error {
 		if err := notifications.RotateVAPIDKey(ctx, tx.Meta(),
@@ -229,10 +244,14 @@ func (r *Runtime) RotateMasterKey(ctx context.Context, mode, importedKey string)
 			if !reflect.DeepEqual(p.OAuth, oldProfile.OAuth) {
 				return fmt.Errorf("%w: profile changed during rotation", domain.ErrConflict)
 			}
+			if oldProfile.TOTPSecretCipher != "" && p.TOTPSecretCipher != oldProfile.TOTPSecretCipher {
+				return fmt.Errorf("%w: profile changed during rotation", domain.ErrConflict)
+			}
 			savedOldOAuth = make(map[string]string, len(p.OAuth))
 			for prov, cfg := range p.OAuth {
 				savedOldOAuth[prov] = cfg.ClientSecretCipher
 			}
+			savedOldTOTP = p.TOTPSecretCipher
 			if p.OAuth == nil {
 				p.OAuth = make(map[string]bootstrap.OAuthClientConfig)
 			}
@@ -240,6 +259,9 @@ func (r *Runtime) RotateMasterKey(ctx context.Context, mode, importedKey string)
 				current := p.OAuth[prov]
 				current.ClientSecretCipher = cfg.ClientSecretCipher
 				p.OAuth[prov] = current
+			}
+			if newTOTPSecretCipher != "" {
+				p.TOTPSecretCipher = newTOTPSecretCipher
 			}
 			return nil
 		}); err != nil {
@@ -253,7 +275,7 @@ func (r *Runtime) RotateMasterKey(ctx context.Context, mode, importedKey string)
 		return nil
 	})
 	if txErr != nil {
-		restoreErr := r.restoreRotation(oldKey, profileSaved, keySaved, savedOldOAuth)
+		restoreErr := r.restoreRotation(oldKey, profileSaved, keySaved, savedOldOAuth, savedOldTOTP)
 		if restoreErr != nil {
 			return "", fmt.Errorf("%w: %v (rotation error: %v)", ErrRollbackFailed, restoreErr, txErr)
 		}
@@ -269,7 +291,7 @@ func masterKeyFingerprint(key []byte) string {
 	return hex.EncodeToString(sum[:8])
 }
 
-func (r *Runtime) restoreRotation(oldKey []byte, profileSaved, keySaved bool, oldOAuth map[string]string) error {
+func (r *Runtime) restoreRotation(oldKey []byte, profileSaved, keySaved bool, oldOAuth map[string]string, oldTOTP string) error {
 	var errs []error
 	if profileSaved {
 		if _, err := r.bs.Update(func(p *bootstrap.Profile) error {
@@ -281,6 +303,7 @@ func (r *Runtime) restoreRotation(oldKey []byte, profileSaved, keySaved bool, ol
 				cfg.ClientSecretCipher = ct
 				p.OAuth[prov] = cfg
 			}
+			p.TOTPSecretCipher = oldTOTP
 			return nil
 		}); err != nil {
 			errs = append(errs, err)

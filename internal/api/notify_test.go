@@ -846,12 +846,20 @@ func TestNotifyDestinationDeletePrunesFallbackSettings(t *testing.T) {
 
 func TestNotifyRulesAPI(t *testing.T) {
 	f := newNotifyTestFixture(t)
+	status, _, body := f.mutate(http.MethodPost, "/api/notifications/rules", map[string]any{
+		"action": "mute", "matchFromAddresses": []string{"stale@example.org"},
+	})
+	notifyTestExpect(t, "create rule without fresh", status, http.StatusForbidden, body)
+	if code := notifyTestErrorCode(t, "create rule without fresh", body); code != "reauth_required" {
+		t.Fatalf("create rule without fresh code = %q", code)
+	}
+	f.makeFresh(t)
 	hook := f.addDestination(&domain.Destination{
 		ID: "dst_rules_hook", Name: "Rules Hook", Kind: notifications.KindWebhook,
 		Enabled: true, PrivacyMax: notifications.PrivacySubject, Endpoint: "https://hook.example/rules",
 	})
 
-	status, _, body := f.get("/api/notifications/rules")
+	status, _, body = f.get("/api/notifications/rules")
 	notifyTestExpect(t, "list empty rules", status, http.StatusOK, body)
 	if rules := notifyTestArray(t, "list empty rules", notifyTestDecode(t, "list empty rules", body), "rules"); len(rules) != 0 {
 		t.Fatalf("initial rules = %#v", rules)

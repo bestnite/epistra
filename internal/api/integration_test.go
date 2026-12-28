@@ -717,6 +717,14 @@ func TestIntegrationSetupAuthSettingsInstanceStatus(t *testing.T) {
 	status, _, body = c.mutate(http.MethodPut, "/api/privacy/exceptions", map[string]any{
 		"scope": "global", "type": "sender", "value": "alice@example.com", "decision": "allow",
 	})
+	intExpect(t, "privacy put sender without fresh", status, http.StatusForbidden, body)
+	if title, _, _ = intErrorTitles(t, "privacy put sender without fresh", body); title != "reauth_required" {
+		t.Fatalf("privacy put sender without fresh title = %q", title)
+	}
+	intWaitFresh(t, c, password)
+	status, _, body = c.mutate(http.MethodPut, "/api/privacy/exceptions", map[string]any{
+		"scope": "global", "type": "sender", "value": "alice@example.com", "decision": "allow",
+	})
 	intExpect(t, "privacy put sender", status, http.StatusOK, body)
 	doc = intJSON(t, "privacy put sender", body)
 	if len(intSlice(t, "privacy put sender", doc, "global")) != 1 {
@@ -910,6 +918,8 @@ func TestIntegrationSetupAuthSettingsInstanceStatus(t *testing.T) {
 	}
 
 	// --- Fresh-auth gates, data dir, pause/resume ---------------------------
+	// A fresh login clears the fresh-auth window for the gate checks below.
+	intReLogin(t, c, password)
 	// Security settings cannot be changed to disable fresh auth without it.
 	status, _, body = c.mutate(http.MethodPut, "/api/settings", map[string]any{
 		"scope": "global", "ownerId": "global", "values": map[string]any{"security.requireReauthForSensitive": false},

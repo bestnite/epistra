@@ -76,7 +76,9 @@ func (s *Server) handleNotifyWebPushSubscribe(ctx context.Context, in *notifyWeb
 	if err != nil {
 		return nil, err
 	}
-	_ = sess
+	if err := s.requireFresh(ctx, core, sess); err != nil {
+		return nil, err
+	}
 	if core.Notify == nil || core.Store == nil {
 		return nil, APIError(http.StatusServiceUnavailable, "unavailable", "notifications are unavailable")
 	}

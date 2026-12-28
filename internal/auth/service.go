@@ -50,6 +50,8 @@ const (
 	globalSettingOwner = "global"
 	globalLimiterKey   = "global"
 	maxPendingSetups   = 32
+
+	maxConcurrentPasswordVerifications = 4
 )
 
 // Store is the narrow persistence surface the auth service needs. The concrete
@@ -135,6 +137,8 @@ type Service struct {
 	recoveryGlobal *rateLimiter
 	verifyIP       *rateLimiter
 	verifyGlobal   *rateLimiter
+
+	passwordSem chan struct{}
 }
 
 type pendingSetup struct {
@@ -163,6 +167,7 @@ func New(st Store, bs *bootstrap.Store, cipher *crypto.Cipher) *Service {
 		setupSessionTTL:    defaultSetupSessionTTL,
 		recoverySessionTTL: defaultRecoverySessionTTL,
 		freshWindow:        defaultFreshWindow,
+		passwordSem:        make(chan struct{}, maxConcurrentPasswordVerifications),
 	}
 	if bs != nil {
 		s.saveProfile = bs.Save
@@ -178,6 +183,16 @@ func New(st Store, bs *bootstrap.Store, cipher *crypto.Cipher) *Service {
 	s.verifyIP = newRateLimiter(now, 5, 15*time.Minute, 15*time.Second, 15*time.Minute)
 	s.verifyGlobal = newRateLimiter(now, 50, 15*time.Minute, time.Minute, 30*time.Minute)
 	return s
+}
+
+// verifyPassword bounds concurrent Argon2id verifications so an admitted
+// burst cannot multiply the 64 MiB working-set allocation without limit.
+func (s *Service) verifyPassword(encoded, password string) bool {
+	if s != nil && s.passwordSem != nil {
+		s.passwordSem <- struct{}{}
+		defer func() { <-s.passwordSem }()
+	}
+	return crypto.VerifyPassword(encoded, password)
 }
 
 func (s *Service) currentTime() time.Time {

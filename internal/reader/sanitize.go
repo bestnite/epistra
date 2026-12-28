@@ -1139,6 +1139,22 @@ func detectBodyHints(markers string, links []Link) []int {
 		return nil
 	}
 	norm := normalizeMarkers(markers)
+	positions := make(map[string][]int)
+	for idx := 0; idx < len(norm); {
+		startRel := strings.IndexByte(norm[idx:], 0)
+		if startRel < 0 {
+			break
+		}
+		start := idx + startRel
+		endRel := strings.IndexByte(norm[start+1:], 0)
+		if endRel < 0 {
+			break
+		}
+		end := start + 1 + endRel
+		marker := norm[start : end+1]
+		positions[marker] = append(positions[marker], start)
+		idx = end + 1
+	}
 	cues := []string{"unsubscribe", "退订", "取消订阅", "opt out", "opt-out"}
 	var ids []int
 	for _, l := range links {
@@ -1146,14 +1162,8 @@ func detectBodyHints(markers string, links []Link) []int {
 			continue
 		}
 		marker := "\x00" + strconv.Itoa(l.ID) + "\x00"
-		idx := 0
 		found := false
-		for {
-			p := strings.Index(norm[idx:], marker)
-			if p < 0 {
-				break
-			}
-			p += idx
+		for _, p := range positions[marker] {
 			lo := p - 100
 			if lo < 0 {
 				lo = 0
@@ -1172,7 +1182,6 @@ func detectBodyHints(markers string, links []Link) []int {
 			if found {
 				break
 			}
-			idx = p + len(marker)
 		}
 		if found {
 			ids = append(ids, l.ID)

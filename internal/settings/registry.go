@@ -2,6 +2,7 @@ package settings
 
 import (
 	"encoding/json"
+	"strings"
 )
 
 // Scope selects where an override is stored.
@@ -49,6 +50,7 @@ type Definition struct {
 	Activation     string          `json:"activation"`
 	Multiline      bool            `json:"multiline"`
 	Advanced       bool            `json:"advanced"`
+	Sensitive      bool            `json:"-"`
 }
 
 // Resolved is the effective value of one setting together with its source and
@@ -156,7 +158,7 @@ func buildRegistry() []Definition {
 	reconcile := intDef(KeyReconcileEvery, "sync", 60, 5, 1440, "minutes", globalScopes())
 	reconcile.Advanced = true
 
-	return []Definition{
+	defs := []Definition{
 		stringDef(KeyLanguage, "appearance", "zh-CN", globalMailboxScopes(), []string{"zh-CN", "zh-TW", "en", "ja", "ko", "es", "fr", "de", "pt-BR", "ru"}),
 		stringDef(KeyTheme, "appearance", "system", globalMailboxScopes(), []string{"system", "light", "dark"}),
 		stringDef(KeyDensity, "appearance", "comfortable", globalMailboxScopes(), []string{"comfortable", "compact"}),
@@ -220,6 +222,30 @@ func buildRegistry() []Definition {
 		intDef(KeySessionLifetime, "security", 168, 1, 720, "hours", globalScopes()),
 		boolDef(KeySensitiveReauth, "security", true, globalScopes()),
 	}
+	for i := range defs {
+		switch defs[i].Key {
+		case KeyRemoteDefault, KeyWarnLinks, KeyAskExternal, KeyReceiptPolicy, KeyPrivacyExceptions,
+			KeyOneClickEnabled, KeyNotifyEnabled, KeyNotifyFallback:
+			defs[i].Sensitive = true
+		}
+	}
+	return defs
+}
+
+// KeysRequireFreshAuth reports whether changing, deleting or resetting any of
+// the keys bypasses the owner's security, privacy or notification controls and
+// therefore requires fresh authentication (strictly for security.* keys).
+func KeysRequireFreshAuth(keys []string) bool {
+	for _, key := range keys {
+		key = strings.TrimSpace(key)
+		if strings.HasPrefix(key, "security.") {
+			return true
+		}
+		if def, ok := registryByKey[key]; ok && def.Sensitive {
+			return true
+		}
+	}
+	return false
 }
 
 var registryDefs = buildRegistry()

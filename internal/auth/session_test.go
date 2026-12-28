@@ -751,3 +751,42 @@ func TestNoSecretLeakageInErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestRateLimiterReserveBoundsConcurrentAttempts(t *testing.T) {
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	getNow := func() time.Time { return now }
+	ip := newRateLimiter(getNow, 2, time.Minute, 5*time.Second, time.Minute)
+	global := newRateLimiter(getNow, 100, time.Minute, 5*time.Second, time.Minute)
+
+	first, err := reserveAttempts(ip, global, "198.51.100.1")
+	if err != nil {
+		t.Fatalf("first reserve: %v", err)
+	}
+	second, err := reserveAttempts(ip, global, "198.51.100.1")
+	if err != nil {
+		t.Fatalf("second reserve: %v", err)
+	}
+	if _, err := reserveAttempts(ip, global, "198.51.100.1"); !errors.Is(err, domain.ErrRateLimited) {
+		t.Fatalf("third concurrent reserve = %v, want rate limited", err)
+	}
+	first.finish(attemptFailure)
+	// One failure plus one pending attempt consumes the budget of two.
+	if _, err := reserveAttempts(ip, global, "198.51.100.1"); !errors.Is(err, domain.ErrRateLimited) {
+		t.Fatalf("reserve while another attempt pending = %v, want rate limited", err)
+	}
+	second.finish(attemptFailure)
+	if _, err := reserveAttempts(ip, global, "198.51.100.1"); !errors.Is(err, domain.ErrRateLimited) {
+		t.Fatalf("reserve while blocked = %v, want rate limited", err)
+	}
+	now = now.Add(6 * time.Second)
+	after, err := reserveAttempts(ip, global, "198.51.100.1")
+	if err != nil {
+		t.Fatalf("reserve after backoff: %v", err)
+	}
+	after.finish(attemptSuccess)
+	if res, err := reserveAttempts(ip, global, "198.51.100.1"); err != nil {
+		t.Fatalf("reserve after success: %v", err)
+	} else {
+		res.finish(attemptSuccess)
+	}
+}

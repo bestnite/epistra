@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"mail/internal/auth"
 	"mail/internal/bootstrap"
 	"mail/internal/compose"
 	"mail/internal/crypto"
@@ -84,11 +85,17 @@ func TestRotateMasterKeyReencryptsEverySecret(t *testing.T) {
 	if err != nil {
 		t.Fatalf("seal gmail secret: %v", err)
 	}
+	totpSealed, err := oldCipher.Seal([]byte("JBSWY3DPEHPK3PXP"), auth.TOTPSecretAAD)
+	if err != nil {
+		t.Fatalf("seal totp secret: %v", err)
+	}
 	if _, err := rt.Bootstrap().Update(func(p *bootstrap.Profile) error {
 		p.OAuth = map[string]bootstrap.OAuthClientConfig{
 			"gmail": {ClientID: "gmail-client", ClientSecretCipher: gmailSealed},
 			"graph": {ClientID: "graph-client"},
 		}
+		p.TOTPEnabled = true
+		p.TOTPSecretCipher = totpSealed
 		return nil
 	}); err != nil {
 		t.Fatalf("update profile secrets: %v", err)
@@ -178,6 +185,15 @@ func TestRotateMasterKeyReencryptsEverySecret(t *testing.T) {
 	}
 	if profile.OAuth["gmail"].ClientID != "gmail-client" || profile.OAuth["graph"].ClientID != "graph-client" || profile.OAuth["graph"].ClientSecretCipher != "" {
 		t.Fatalf("oauth metadata changed: %+v", profile.OAuth)
+	}
+	if profile.TOTPSecretCipher == totpSealed || profile.TOTPSecretCipher == "" {
+		t.Fatal("totp secret ciphertext was not rotated")
+	}
+	if plain, err := newCipher.Open(profile.TOTPSecretCipher, auth.TOTPSecretAAD); err != nil || string(plain) != "JBSWY3DPEHPK3PXP" {
+		t.Fatalf("new cipher totp secret = %q err=%v", plain, err)
+	}
+	if _, err := oldCipher.Open(profile.TOTPSecretCipher, auth.TOTPSecretAAD); err == nil {
+		t.Fatal("old cipher still decrypts totp secret")
 	}
 
 	coreNow, err := rt.Core()
@@ -270,8 +286,14 @@ func TestRotateMasterKeyRollsBackOnCommitFailure(t *testing.T) {
 	if err != nil {
 		t.Fatalf("seal gmail: %v", err)
 	}
+	totpSealed, err := core.Cipher.Seal([]byte("JBSWY3DPEHPK3PXP"), auth.TOTPSecretAAD)
+	if err != nil {
+		t.Fatalf("seal totp: %v", err)
+	}
 	if _, err := rt.Bootstrap().Update(func(p *bootstrap.Profile) error {
 		p.OAuth = map[string]bootstrap.OAuthClientConfig{"gmail": {ClientID: "gid", ClientSecretCipher: gmailSealed}}
+		p.TOTPEnabled = true
+		p.TOTPSecretCipher = totpSealed
 		return nil
 	}); err != nil {
 		t.Fatalf("profile update: %v", err)
@@ -304,6 +326,9 @@ func TestRotateMasterKeyRollsBackOnCommitFailure(t *testing.T) {
 	}
 	if profile.OAuth["gmail"].ClientSecretCipher != gmailSealed || profile.OAuth["gmail"].ClientID != "gid" {
 		t.Fatal("profile oauth secret changed after rollback")
+	}
+	if profile.TOTPSecretCipher != totpSealed {
+		t.Fatal("profile totp secret changed after rollback")
 	}
 	coreNow, err := rt.Core()
 	if err != nil {
