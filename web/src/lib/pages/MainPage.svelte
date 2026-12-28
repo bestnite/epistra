@@ -429,6 +429,12 @@
     const items: ContextMenuItem[] = [
       { id: 'open', label: t('actions.open'), icon: MailOpen, onSelect: () => openMessage(msg.id) },
       {
+        id: 'select',
+        label: t('list.selectMode'),
+        icon: CheckCheck,
+        onSelect: () => selectMessageForBatch(msg.id)
+      },
+      {
         id: 'reply',
         label: t('actions.reply'),
         icon: Reply,
@@ -1088,6 +1094,13 @@
     selectedIds = next;
   }
 
+  function selectMessageForBatch(id: string) {
+    selectMode = true;
+    const next = new Set(selectedIds);
+    next.add(id);
+    selectedIds = next;
+  }
+
   const EXPANDED_THREADS_KEY = 'mail.expandedThreads.v1';
 
   function readExpandedStore(): Record<string, string[]> {
@@ -1342,8 +1355,6 @@
         handle?.commit([...okIds]);
         handle?.rollback(failedIds);
       }
-      selectedIds = new Set();
-      selectMode = false;
       if (selectedId && okIds.has(selectedId) && (op === 'archive' || op === 'trash')) {
         closeMessage();
       }
@@ -1356,6 +1367,7 @@
       handle?.rollback();
       app.toast({ title: localizeError(err), variant: 'destructive' });
     } finally {
+      clearSelection();
       batchBusy = false;
     }
   }
