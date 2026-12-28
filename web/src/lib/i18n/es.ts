@@ -1300,6 +1300,8 @@ export const es: Record<MessageKey, string> = {
   'settings.notifications.fallbackDestinationIds.description': 'Destinos usados cuando ninguna regla de enrutamiento coincide.',
   'settings.notifications.catchUpHours.label': 'Límite de antigüedad de recuperación',
   'settings.notifications.catchUpHours.description': 'Notificar solo el correo más reciente que esto tras una interrupción.',
+  'settings.notifications.mailboxAuthAlerts.label': 'Alertas de autorización del buzón',
+  'settings.notifications.mailboxAuthAlerts.description': 'Envía una alerta a todos los destinos de notificación habilitados cuando caduque la autorización de un buzón.',
   'settings.limits.maxConcurrentRequests.label': 'Límite de concurrencia ascendente global',
   'settings.limits.maxConcurrentRequests.description': 'Límite de solicitudes simultáneas en todos los proveedores.',
   'settings.limits.maxPerHost.label': 'Límite de concurrencia por host',

@@ -17,6 +17,7 @@ import (
 	"mail/internal/domain"
 	"mail/internal/events"
 	"mail/internal/flagsync"
+	"mail/internal/mailauth"
 	"mail/internal/settings"
 )
 
@@ -44,14 +45,15 @@ type Settings interface {
 }
 
 type Options struct {
-	Store     domain.Store
-	Providers ProviderSource
-	Settings  Settings
-	Limiter   Limiter
-	Events    *events.Broker
-	Paused    func() bool
-	Now       func() time.Time
-	Tick      time.Duration
+	Store        domain.Store
+	Providers    ProviderSource
+	Settings     Settings
+	Limiter      Limiter
+	Events       *events.Broker
+	AuthFailures mailauth.Marker
+	Paused       func() bool
+	Now          func() time.Time
+	Tick         time.Duration
 }
 
 type folderState struct {
@@ -594,6 +596,9 @@ func (s *Service) providerForStep(ctx context.Context, mb *domain.Mailbox) (doma
 	prov, err := s.opts.Providers.ForMailbox(callCtx, mb)
 	cancel()
 	if err != nil || prov == nil {
+		if errors.Is(err, domain.ErrUnauthorized) {
+			s.markAuthFailure(mb.ID)
+		}
 		release()
 		return nil, func() {}, false
 	}
@@ -744,6 +749,9 @@ func (s *Service) recordBaselineFailureExpected(ctx context.Context, mailboxID s
 		}
 		s.recomputeStatus(st, now)
 	})
+	if category == "unauthorized" {
+		s.markAuthFailure(mailboxID)
+	}
 	s.emit(mailboxID, "header-index-progress")
 }
 
@@ -919,6 +927,15 @@ func (s *Service) refreshFolderCounts(ctx context.Context, mb *domain.Mailbox, p
 	return changed
 }
 
+func (s *Service) markAuthFailure(mailboxID string) {
+	if s.opts.AuthFailures == nil || strings.TrimSpace(mailboxID) == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, _ = s.opts.AuthFailures.MarkNeedsReauth(ctx, mailboxID, s.now())
+}
+
 // emitMessagesChanged tells open pages to refresh lists and mailbox counts
 // after an index transaction committed a real row, flag or membership change.
 func (s *Service) emitMessagesChanged(mailboxID string) {
@@ -939,6 +956,9 @@ func (s *Service) recordIncrementalFailure(ctx context.Context, mailboxID string
 		f.NextCheckAt = now.Add(interval)
 		f.UpdatedAt = now
 	})
+	if category == "unauthorized" {
+		s.markAuthFailure(mailboxID)
+	}
 	s.emit(mailboxID, "header-index-progress")
 }
 
@@ -1013,6 +1033,9 @@ func (s *Service) recordReconcileFailure(ctx context.Context, mailboxID string, 
 		f.ReconcileAt = now.Add(interval)
 		f.UpdatedAt = now
 	})
+	if category == "unauthorized" {
+		s.markAuthFailure(mailboxID)
+	}
 }
 
 func (s *Service) folderMessages(ctx context.Context, mailboxID, folderID string) ([]domain.MessageMeta, error) {

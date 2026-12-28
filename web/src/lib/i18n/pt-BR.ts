@@ -1300,6 +1300,8 @@ export const ptBR: Record<MessageKey, string> = {
   'settings.notifications.fallbackDestinationIds.description': 'Destinos usados quando nenhuma regra de roteamento corresponde.',
   'settings.notifications.catchUpHours.label': 'Limite de idade para recuperação',
   'settings.notifications.catchUpHours.description': 'Notificar apenas e-mails mais recentes que isso após inatividade.',
+  'settings.notifications.mailboxAuthAlerts.label': 'Alertas de autorização da caixa',
+  'settings.notifications.mailboxAuthAlerts.description': 'Envia um alerta para todos os destinos de notificação ativados quando a autorização de uma caixa expira.',
   'settings.limits.maxConcurrentRequests.label': 'Limite global de simultaneidade de upstream',
   'settings.limits.maxConcurrentRequests.description': 'Limite de requisições simultâneas em todos os provedores.',
   'settings.limits.maxPerHost.label': 'Limite de simultaneidade por host',

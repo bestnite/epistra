@@ -21,6 +21,7 @@ import (
 	"mail/internal/events"
 	"mail/internal/flagsrefresh"
 	"mail/internal/flagsync"
+	"mail/internal/mailauth"
 	"mail/internal/viewstate"
 )
 
@@ -34,6 +35,7 @@ type Options struct {
 	Trigger       func(ctx context.Context, mailboxID string) error
 	HintInbox     func(mailboxID string)
 	Events        *events.Broker
+	AuthFailures  mailauth.Marker
 	PublicBaseURL func() string
 	Paused        func() bool
 	Now           func() time.Time
@@ -100,6 +102,15 @@ func (s *Service) emit(mailboxID, reason string) {
 		return
 	}
 	s.opts.Events.Publish("mailbox-changed", map[string]any{"mailboxId": mailboxID, "reason": reason})
+}
+
+func (s *Service) markAuthFailure(mailboxID string) {
+	if s.opts.AuthFailures == nil || strings.TrimSpace(mailboxID) == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, _ = s.opts.AuthFailures.MarkNeedsReauth(ctx, mailboxID, s.now())
 }
 
 // Run reconciles watchers and Graph subscriptions until ctx is canceled.
@@ -361,6 +372,7 @@ func (s *Service) ensureFolderWatcher(ctx context.Context, mb domain.Mailbox, fo
 func (s *Service) runFolderWatcher(ctx context.Context, mb *domain.Mailbox, folder, key string) {
 	defer s.wg.Done()
 	started := s.now()
+	unauthorized := false
 	var err error
 	prov, err := s.opts.Providers.ForMailbox(ctx, mb)
 	if err == nil && prov != nil {
@@ -430,6 +442,7 @@ func (s *Service) runFolderWatcher(ctx context.Context, mb *domain.Mailbox, fold
 				e.nextAttempt = s.now().Add(time.Hour)
 			case errors.Is(err, domain.ErrUnauthorized):
 				e.state = "reauth_required"
+				unauthorized = true
 				e.attempts++
 				e.nextAttempt = s.now().Add(5 * time.Minute)
 			default:
@@ -443,6 +456,9 @@ func (s *Service) runFolderWatcher(ctx context.Context, mb *domain.Mailbox, fold
 		}
 	}
 	s.mu.Unlock()
+	if unauthorized {
+		s.markAuthFailure(mb.ID)
+	}
 }
 
 func backoff(attempts int) time.Duration {
@@ -461,6 +477,7 @@ func backoff(attempts int) time.Duration {
 func (s *Service) runWatcher(ctx context.Context, mb *domain.Mailbox) {
 	defer s.wg.Done()
 	started := s.now()
+	unauthorized := false
 	prov, err := s.opts.Providers.ForMailbox(ctx, mb)
 	if err == nil && prov != nil {
 		watcher, ok := prov.(domain.InboxWatcher)
@@ -539,6 +556,7 @@ func (s *Service) runWatcher(ctx context.Context, mb *domain.Mailbox) {
 				e.nextAttempt = s.now().Add(time.Hour)
 			case errors.Is(err, domain.ErrUnauthorized):
 				e.state = "reauth_required"
+				unauthorized = true
 				e.attempts++
 				e.nextAttempt = s.now().Add(5 * time.Minute)
 			default:
@@ -552,6 +570,9 @@ func (s *Service) runWatcher(ctx context.Context, mb *domain.Mailbox) {
 		}
 	}
 	s.mu.Unlock()
+	if unauthorized {
+		s.markAuthFailure(mb.ID)
+	}
 }
 
 func realtimeError(err error) string {

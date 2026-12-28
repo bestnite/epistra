@@ -541,6 +541,11 @@
 
   const editingDest = $derived(destinations.find((d) => d.id === editingId) || null);
   const workersPaused = $derived(Boolean(status?.workersPaused));
+  const preferenceKeys = $derived(
+    mailboxId
+      ? ['notifications.enabled', 'notifications.unreadOnly', 'notifications.catchUpHours']
+      : ['notifications.mailboxAuthAlerts', 'notifications.enabled', 'notifications.unreadOnly', 'notifications.catchUpHours']
+  );
 </script>
 
 <div class="flex flex-col gap-4">
@@ -550,7 +555,7 @@
 
   <RegistryFields
     title={t('settings.notifications.notifySectionTitle')}
-    keys={['notifications.enabled', 'notifications.unreadOnly', 'notifications.catchUpHours']}
+    keys={preferenceKeys}
     {response}
     {mailboxId}
     bind:dirty={regDirty}

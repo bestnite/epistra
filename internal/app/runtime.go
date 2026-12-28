@@ -30,6 +30,7 @@ import (
 	"mail/internal/headerindex"
 	"mail/internal/mail/factory"
 	"mail/internal/mail/oauth"
+	"mail/internal/mailauth"
 	"mail/internal/notifications"
 	"mail/internal/offline"
 	"mail/internal/outbound"
@@ -346,22 +347,32 @@ func (r *Runtime) assembleCore(profile *bootstrap.Profile, st domain.Store, ciph
 	if err != nil {
 		return nil, err
 	}
+	authFailures := mailauth.New(mailauth.Options{
+		Store:    st,
+		Settings: set,
+		Notifier: notifyEngine,
+		Events:   r.events,
+		Clock:    time.Now,
+	})
+	fac.SetAuthFailures(authFailures)
 	throttle := mailsync.NewThrottle(4, 2)
 	headerIndexSvc := headerindex.New(headerindex.Options{
-		Store:     st,
-		Providers: fac,
-		Settings:  set,
-		Limiter:   throttle,
-		Events:    r.events,
-		Paused:    r.Paused,
+		Store:        st,
+		Providers:    fac,
+		Settings:     set,
+		Limiter:      throttle,
+		Events:       r.events,
+		AuthFailures: authFailures,
+		Paused:       r.Paused,
 	})
 	offlineSvc := offline.New(offline.Options{
-		Store:      st,
-		Providers:  fac,
-		Prefetcher: readerSvc,
-		Events:     r.events,
-		Paused:     r.Paused,
-		Limiter:    throttle,
+		Store:        st,
+		Providers:    fac,
+		Prefetcher:   readerSvc,
+		Events:       r.events,
+		AuthFailures: authFailures,
+		Paused:       r.Paused,
+		Limiter:      throttle,
 	})
 	scheduler, err := mailsync.New(mailsync.Options{
 		Store:         st,
@@ -369,6 +380,7 @@ func (r *Runtime) assembleCore(profile *bootstrap.Profile, st domain.Store, ciph
 		Providers:     fac,
 		Notifications: notifyEngine,
 		Prefetcher:    offlineSvc,
+		AuthFailures:  authFailures,
 		Events:        r.events,
 		Paused:        r.Paused,
 		Throttle:      throttle,
@@ -383,8 +395,9 @@ func (r *Runtime) assembleCore(profile *bootstrap.Profile, st domain.Store, ciph
 		Events:    r.events,
 	})
 	realtimeSvc := realtime.New(realtime.Options{
-		Store:     st,
-		Providers: fac,
+		Store:        st,
+		Providers:    fac,
+		AuthFailures: authFailures,
 		Trigger: func(ctx context.Context, mailboxID string) error {
 			// TriggerInbox waits for an already-running check instead of
 			// dropping the hint; if it coalesced into that run, start one

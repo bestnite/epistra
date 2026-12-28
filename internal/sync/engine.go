@@ -370,6 +370,9 @@ func (s *Scheduler) recordFailure(ctx context.Context, mailboxID, folderID strin
 	if err != nil {
 		return err
 	}
+	if category == "unauthorized" && s.opts.AuthFailures != nil {
+		_, _ = s.opts.AuthFailures.MarkNeedsReauth(bg, mailboxID, now)
+	}
 	return newSyncError(category)
 }
 

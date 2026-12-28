@@ -1300,6 +1300,8 @@ export const ru: Record<MessageKey, string> = {
   'settings.notifications.fallbackDestinationIds.description': 'Назначения, используемые, когда ни одно правило маршрутизации не подошло.',
   'settings.notifications.catchUpHours.label': 'Ограничение давности пропущенных писем',
   'settings.notifications.catchUpHours.description': 'Уведомлять после простоя только о почте новее указанного срока.',
+  'settings.notifications.mailboxAuthAlerts.label': 'Оповещения об истечении авторизации почтового ящика',
+  'settings.notifications.mailboxAuthAlerts.description': 'Отправлять оповещение на все включённые цели уведомлений, когда истекает авторизация почтового ящика.',
   'settings.limits.maxConcurrentRequests.label': 'Общий лимит одновременных запросов к серверам',
   'settings.limits.maxConcurrentRequests.description': 'Максимум одновременных запросов по всем провайдерам.',
   'settings.limits.maxPerHost.label': 'Лимит одновременных запросов на хост',

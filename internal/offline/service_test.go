@@ -15,6 +15,24 @@ import (
 	mailsync "mail/internal/sync"
 )
 
+type archiveAuthMarker struct {
+	mu    sync.Mutex
+	calls []string
+}
+
+func (m *archiveAuthMarker) MarkNeedsReauth(ctx context.Context, mailboxID string, now time.Time) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.calls = append(m.calls, mailboxID)
+	return true, nil
+}
+
+func (m *archiveAuthMarker) count() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.calls)
+}
+
 type archiveProvider struct {
 	domain.Provider
 	folders map[string][]domain.MessageMeta
@@ -563,9 +581,10 @@ func TestArchiveEnumerationDoesNotRetryPermanentFailure(t *testing.T) {
 		remaining:  10,
 		err:        domain.Errorf(domain.ErrUnauthorized, "expired"),
 	}
+	marker := &archiveAuthMarker{}
 	svc := New(Options{
 		Store: st, Providers: archiveProviders{p: prov}, Prefetcher: &archivePrefetcher{},
-		Events: events.New(), Now: func() time.Time { return now },
+		Events: events.New(), AuthFailures: marker, Now: func() time.Time { return now },
 		EnumRetryDelays: []time.Duration{0, 0},
 	})
 	if err := svc.Start(ctx, "mb1", time.Time{}); err != nil {
@@ -590,6 +609,9 @@ func TestArchiveEnumerationDoesNotRetryPermanentFailure(t *testing.T) {
 	}
 	if progress.LastError != "unauthorized" {
 		t.Fatalf("archive last error = %q, want unauthorized", progress.LastError)
+	}
+	if marker.count() != 1 {
+		t.Fatalf("auth marker calls = %d, want 1", marker.count())
 	}
 	prov.mu.Lock()
 	inboxCalls := prov.calls["INBOX"]

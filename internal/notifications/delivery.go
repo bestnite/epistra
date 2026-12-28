@@ -194,6 +194,7 @@ type deliveryOptions struct {
 	priority    int
 	titleFormat string
 	clickLink   bool
+	eventType   string
 }
 
 // defaultClickLink preserves each channel's historical link behavior. ntfy
@@ -212,6 +213,7 @@ func testDeliveryOptions(dest *domain.Destination) deliveryOptions {
 		priority:    dest.Priority,
 		titleFormat: dest.TitleFormat,
 		clickLink:   defaultClickLink(dest),
+		eventType:   EventTypeNewMail,
 	}
 }
 
@@ -221,6 +223,7 @@ func deliveryOptionsForJob(job *domain.NotificationJob, dest *domain.Destination
 		priority:    dest.Priority,
 		titleFormat: dest.TitleFormat,
 		clickLink:   defaultClickLink(dest),
+		eventType:   EventTypeNewMail,
 	}
 	if job.PrivacyLevel != "" {
 		opt.level = stricterPrivacy(job.PrivacyLevel, opt.level)
@@ -244,8 +247,8 @@ func buildDeliveryRequest(ctx context.Context, dest *domain.Destination, secret 
 		title := "Test notification"
 		body := "This is a test notification."
 		if !isTest {
-			title = renderTitle(opt.level, opt.titleFormat, fields)
-			body = buildNtfyBody(opt.level, fields)
+			title = renderEventTitle(opt.eventType, opt.level, opt.titleFormat, fields)
+			body = buildEventNtfyBody(opt.eventType, opt.level, fields)
 		}
 		req, err = http.NewRequestWithContext(ctx, http.MethodPost, ntfyURL(dest), strings.NewReader(body))
 		if err != nil {
@@ -321,12 +324,23 @@ func (e *Engine) preflight(ctx context.Context, job *domain.NotificationJob) (*p
 		}
 		return nil, err
 	}
-	enabled, err := e.settings.Bool(ctx, job.MailboxID, settings.KeyNotifyEnabled)
-	if err != nil {
-		return nil, err
-	}
-	if !enabled {
-		return &preflight{cancelReason: "notifications_disabled"}, nil
+	frozen := decodeFrozenPayload(job.Payload, job)
+	if frozen.Type == EventTypeMailboxAuthFailed {
+		enabled, err := e.settings.Bool(ctx, "", settings.KeyNotifyMailboxAuthAlerts)
+		if err != nil {
+			return nil, err
+		}
+		if !enabled {
+			return &preflight{cancelReason: "auth_alerts_disabled"}, nil
+		}
+	} else {
+		enabled, err := e.settings.Bool(ctx, job.MailboxID, settings.KeyNotifyEnabled)
+		if err != nil {
+			return nil, err
+		}
+		if !enabled {
+			return &preflight{cancelReason: "notifications_disabled"}, nil
+		}
 	}
 	if !dest.Enabled {
 		return &preflight{cancelReason: "destination_disabled"}, nil
@@ -338,8 +352,11 @@ func (e *Engine) preflight(ctx context.Context, job *domain.NotificationJob) (*p
 		return &preflight{cancelReason: "destination_invalid"}, nil
 	}
 	opt := deliveryOptionsForJob(job, dest)
+	opt.eventType = frozen.Type
+	if opt.eventType == "" {
+		opt.eventType = EventTypeNewMail
+	}
 	level := opt.level
-	frozen := decodeFrozenPayload(job.Payload, job)
 	fields, _ := effectiveDeliveryFields(job.AllowedFields, level, &frozen)
 	if permittedFields(level)["body_excerpt"] &&
 		hasListValue(job.AllowedFields, "body_excerpt") &&
@@ -533,25 +550,34 @@ func (e *Engine) deliverJob(ctx context.Context, jobID string) (DeliveryResult, 
 	deepURL := ""
 	dest := pre.dest
 	opt := pre.opt
+	typ := pre.frozen.Type
+	if typ == "" {
+		typ = EventTypeNewMail
+	}
+	opt.eventType = typ
 	if e.publicBaseURL != nil && strings.TrimSpace(e.publicBaseURL()) != "" {
 		if opt.clickLink {
-			link, err := e.createLink(ctx, job, now)
-			if err != nil {
-				if ctx.Err() != nil {
-					return res, ctx.Err()
+			if typ == EventTypeMailboxAuthFailed {
+				deepURL = strings.TrimRight(strings.TrimSpace(e.publicBaseURL()), "/") + "/settings/connections"
+			} else {
+				link, err := e.createLink(ctx, job, now)
+				if err != nil {
+					if ctx.Err() != nil {
+						return res, ctx.Err()
+					}
+					return e.finishAttemptFailure(ctx, job, res, 0, "link_unavailable", true, 0, false)
 				}
-				return e.finishAttemptFailure(ctx, job, res, 0, "link_unavailable", true, 0, false)
+				deepURL = link
 			}
-			deepURL = link
 		}
 	}
 
 	var outcome httpOutcome
 	if strings.TrimSpace(dest.Kind) == KindWebPush {
-		outcome = e.sendWebPush(ctx, dest, pre.secret, opt, job.EventID, "new_mail", pre.frozen.ReceivedAt, pre.fields, deepURL, false)
+		outcome = e.sendWebPush(ctx, dest, pre.secret, opt, job.EventID, typ, pre.frozen.ReceivedAt, pre.fields, deepURL, false)
 	} else {
 		outcome = e.doHTTP(ctx, dest.Kind, func(attemptCtx context.Context) (*http.Request, error) {
-			return buildDeliveryRequest(attemptCtx, dest, pre.secret, job.EventID, "new_mail", pre.frozen.ReceivedAt, pre.fields, deepURL, false, opt)
+			return buildDeliveryRequest(attemptCtx, dest, pre.secret, job.EventID, typ, pre.frozen.ReceivedAt, pre.fields, deepURL, false, opt)
 		})
 	}
 	if outcome.interrupted {

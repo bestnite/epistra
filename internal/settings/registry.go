@@ -208,6 +208,7 @@ func buildRegistry() []Definition {
 			Activation:     ActivationImmediate,
 		},
 		intDef(KeyNotifyCatchUp, "notifications", 24, 1, 168, "hours", globalMailboxScopes()),
+		boolDef(KeyNotifyMailboxAuthAlerts, "notifications", true, globalScopes()),
 
 		intDef(KeyMaxConcurrent, "limits", 4, 1, 64, "requests", globalScopes()),
 		intDef(KeyMaxPerHost, "limits", 2, 1, 16, "requests", globalScopes()),

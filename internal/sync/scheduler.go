@@ -16,6 +16,7 @@ import (
 
 	"mail/internal/domain"
 	"mail/internal/events"
+	"mail/internal/mailauth"
 	"mail/internal/notifications"
 	"mail/internal/settings"
 )
@@ -65,6 +66,7 @@ type Options struct {
 	Providers     Providers
 	Notifications ArrivalProcessor
 	Prefetcher    ContentEnqueuer
+	AuthFailures  mailauth.Marker
 	Events        *events.Broker
 	Clock         func() time.Time
 	// Jitter adjusts a computed retry delay; nil adds up to 20% random jitter.

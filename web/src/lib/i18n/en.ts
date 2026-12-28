@@ -1349,6 +1349,8 @@ export const en: Record<MessageKey, string> = {
   'settings.notifications.fallbackDestinationIds.description': 'Destinations used when no routing rule matches.',
   'settings.notifications.catchUpHours.label': 'Catch-up age limit',
   'settings.notifications.catchUpHours.description': 'Only notify for mail newer than this after downtime.',
+  'settings.notifications.mailboxAuthAlerts.label': 'Mailbox authorization alerts',
+  'settings.notifications.mailboxAuthAlerts.description': 'Send an alert to every enabled notification destination when a mailbox authorization expires.',
   'settings.limits.maxConcurrentRequests.label': 'Global upstream concurrency cap',
   'settings.limits.maxConcurrentRequests.description': 'Simultaneous request cap across all providers.',
   'settings.limits.maxPerHost.label': 'Per-host concurrency cap',
