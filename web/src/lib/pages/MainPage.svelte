@@ -24,6 +24,7 @@
   import { putComposePreload } from '$lib/compose-preload';
   import { statusStore } from '$lib/status.svelte';
   import { resources, type ResourceEvent } from '$lib/resources.svelte';
+  import { mutationErrorReason, mutationQueue } from '$lib/mutations.svelte';
   import type { InboxContext, InboxSnapshot } from '$lib/inbox-cache';
   import { cn, formatDate, formatMessageDate } from '$lib/utils';
   import { clock } from '$lib/clock.svelte';
@@ -554,8 +555,13 @@
   const peekedSettings = resources.peekSettings();
   if (peekedSettings) applySettings(peekedSettings);
 
+  $effect(() => {
+    inboxCache.setPendingJobs(mutationQueue.jobs);
+  });
+
   onMount(() => {
     const releaseStatus = statusStore.retain();
+    const releaseMutations = mutationQueue.retain();
     viewportWidth = window.innerWidth;
     sidebarWidth = loadStoredWidth(SIDEBAR_WIDTH_KEY, SIDEBAR_DEFAULT, SIDEBAR_MIN, SIDEBAR_MAX);
     listWidth = loadStoredWidth(LIST_WIDTH_KEY, LIST_DEFAULT, LIST_MIN, 2000);
@@ -627,6 +633,7 @@
       stopResources();
       stopCache();
       inboxCache.deactivate();
+      releaseMutations();
       releaseStatus();
       stopActiveViewTimer();
       deleteActiveView();
@@ -1225,21 +1232,6 @@
     }
   }
 
-  function mutationErrorReason(r?: { error?: string; unsupported?: boolean }): string {
-    if (!r) return t('error.generic');
-    if (r.unsupported) return t('error.unsupported');
-    const raw = (r.error || '').trim();
-    if (!raw) return t('error.generic');
-    const lower = raw.toLowerCase();
-    if (lower.includes('unsupported') || lower.includes('not supported')) return t('error.unsupported');
-    if (lower.includes('not_found') || lower.includes('not found')) return t('error.notFound');
-    if (lower.includes('forbidden') || lower.includes('permission')) return t('error.forbidden');
-    if (lower.includes('conflict')) return t('error.conflict');
-    if (lower.includes('rate limit') || lower.includes('too many')) return t('error.rateLimited');
-    if (lower.includes('timeout')) return t('error.timeout');
-    return raw;
-  }
-
   async function mutateMessage(
     msg: MessageRow,
     op: SingleOp,
@@ -1248,16 +1240,23 @@
   ): Promise<{ ok: boolean; reason: string }> {
     const handle = inboxCache.optimisticActive([msg.id], op);
     try {
-      const res = await api.messages.mutate({
-        ids: [msg.id],
+      const res = await api.mutations.enqueue({
+        id: msg.id,
         op,
         ...(op === 'move' && folderId ? { folderId } : {})
-      }, msg.mailboxId);
+      });
       const r = res.results?.find((x) => x.id === msg.id) ?? res.results?.[0];
-      if (!r || !r.ok) {
+      if (!r || r.status !== 'queued') {
         handle?.rollback();
-        return { ok: false, reason: mutationErrorReason(r) };
+        return { ok: false, reason: mutationErrorReason(r?.error, r?.unsupported) };
       }
+      mutationQueue.trackEnqueued(r, {
+        mailboxId: msg.mailboxId,
+        messageId: msg.id,
+        op,
+        folderId: op === 'move' ? folderId : undefined,
+        requestId: res.requestId
+      });
       handle?.commit();
       if (selectedId === msg.id && (op === 'archive' || op === 'trash' || op === 'move' || op === 'junk' || op === 'not_junk')) closeMessage();
       if (op === 'junk') app.toast({ title: t('actions.markedJunk'), variant: 'success', duration: 2400 });
@@ -1328,25 +1327,31 @@
     const ids = [...selectedIds];
     const selected = messages.filter((m) => selectedIds.has(m.id));
     const labels = new Map(selected.map((m) => [m.id, m.subject || t('list.noSubject')]));
-    const scopes = new Set(selected.map((m) => m.mailboxId));
+    const mailboxByMessage = new Map(selected.map((m) => [m.id, m.mailboxId]));
     const handle = inboxCache.optimisticActive(ids, op);
     batchBusy = true;
     try {
-      const res = await api.messages.mutate({ ids, op }, scopes.size === 1 ? selected[0].mailboxId : undefined);
+      const res = await api.mutations.enqueue({ ids, op });
       const results = res.results || [];
       const okIds = new Set<string>();
       const failedIds: string[] = [];
       const failed: { id: string; label: string; reason: string }[] = [];
       for (const id of ids) {
         const r = results.find((x) => x.id === id);
-        if (r?.ok) {
+        if (r?.status === 'queued') {
           okIds.add(id);
+          mutationQueue.trackEnqueued(r, {
+            mailboxId: mailboxByMessage.get(id) || (selected.length === 1 ? selected[0].mailboxId : undefined),
+            messageId: id,
+            op,
+            requestId: res.requestId
+          });
         } else {
           failedIds.push(id);
           failed.push({
             id,
             label: labels.get(id) || t('list.noSubject'),
-            reason: r?.error || (r?.unsupported ? t('error.unsupported') : t('error.generic'))
+            reason: mutationErrorReason(r?.error, r?.unsupported)
           });
         }
       }
@@ -1361,7 +1366,7 @@
       if (failed.length) {
         batchResult = { open: true, ok: okIds.size, failed };
       } else {
-        app.toast({ title: t('list.batchResultAllOk', { ok: okIds.size }), variant: 'success', duration: 2600 });
+        app.toast({ title: t('list.batchQueuedAll', { ok: okIds.size }), variant: 'success', duration: 2600 });
       }
     } catch (err) {
       handle?.rollback();
@@ -1986,7 +1991,7 @@
       {:else}
         <CheckCircle2 class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
       {/if}
-      <span>{t('list.batchResultOk', { ok: batchResult.ok, failed: batchResult.failed.length })}</span>
+      <span>{t('list.batchQueuedResult', { ok: batchResult.ok, failed: batchResult.failed.length })}</span>
     </div>
     {#if batchResult.failed.length}
       <ul class="flex max-h-64 flex-col gap-1 overflow-y-auto">

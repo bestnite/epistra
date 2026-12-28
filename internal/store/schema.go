@@ -1,7 +1,7 @@
 package store
 
 // SchemaVersion is the latest schema version known to this binary.
-const SchemaVersion int64 = 16
+const SchemaVersion int64 = 17
 
 type migration struct {
 	Version    int64
@@ -522,6 +522,34 @@ var migrations = []migration{
 			`ALTER TABLE destinations ADD COLUMN message_thread_id BIGINT NOT NULL DEFAULT 0`,
 			`ALTER TABLE destinations ADD COLUMN format TEXT NOT NULL DEFAULT ''`,
 			`ALTER TABLE destinations ADD COLUMN silent INTEGER NOT NULL DEFAULT 0`,
+		},
+	},
+	{
+		Version: 17,
+		Statements: []string{
+			`CREATE TABLE IF NOT EXISTS mutation_jobs (
+				seq INTEGER PRIMARY KEY AUTOINCREMENT,
+				id TEXT NOT NULL UNIQUE,
+				request_id TEXT NOT NULL DEFAULT '',
+				request_hash TEXT NOT NULL DEFAULT '',
+				mailbox_id TEXT NOT NULL,
+				message_id TEXT NOT NULL,
+				provider_id TEXT NOT NULL,
+				op TEXT NOT NULL,
+				folder_id TEXT NOT NULL DEFAULT '',
+				folder_label_id TEXT NOT NULL DEFAULT '',
+				state TEXT NOT NULL,
+				attempts BIGINT NOT NULL DEFAULT 0,
+				last_error TEXT NOT NULL DEFAULT '',
+				unsupported INTEGER NOT NULL DEFAULT 0,
+				next_attempt_at BIGINT NOT NULL DEFAULT 0,
+				created_at BIGINT NOT NULL,
+				updated_at BIGINT NOT NULL,
+				finished_at BIGINT NOT NULL DEFAULT 0
+			)`,
+			`CREATE INDEX IF NOT EXISTS idx_mutation_jobs_due ON mutation_jobs(state, next_attempt_at, seq)`,
+			`CREATE INDEX IF NOT EXISTS idx_mutation_jobs_message ON mutation_jobs(mailbox_id, provider_id, seq)`,
+			`CREATE INDEX IF NOT EXISTS idx_mutation_jobs_request ON mutation_jobs(request_id) WHERE request_id <> ''`,
 		},
 	},
 }

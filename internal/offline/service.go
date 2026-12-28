@@ -14,6 +14,7 @@ import (
 	"mail/internal/domain"
 	"mail/internal/events"
 	"mail/internal/mailauth"
+	"mail/internal/mutationgen"
 )
 
 // Enqueuer is implemented by Service and consumed by the sync scheduler.
@@ -278,6 +279,8 @@ func (s *Service) driveArchive(ctx context.Context, mb *domain.Mailbox, st *doma
 	}
 }
 
+const maxEnumerationStaleRetries = 3
+
 func (s *Service) enumerate(ctx context.Context, mb *domain.Mailbox, since time.Time) error {
 	cq := s.queue(s.opts.Store)
 	if cq == nil {
@@ -291,13 +294,21 @@ func (s *Service) enumerate(ctx context.Context, mb *domain.Mailbox, since time.
 		return domain.Errorf(domain.ErrUnavailable, "mail provider unavailable")
 	}
 	defer prov.Close()
-	folders, err := retryEnumeration(ctx, s, func() ([]domain.Folder, error) {
-		return prov.ListFolders(ctx)
-	})
-	if err != nil {
-		return err
-	}
-	if len(folders) > 0 {
+	var folders []domain.Folder
+	for attempt := 0; ; attempt++ {
+		folderGen, gerr := mutationgen.Read(ctx, s.opts.Store, mb.ID)
+		if gerr != nil {
+			return gerr
+		}
+		folders, err = retryEnumeration(ctx, s, func() ([]domain.Folder, error) {
+			return prov.ListFolders(ctx)
+		})
+		if err != nil {
+			return err
+		}
+		if len(folders) == 0 {
+			break
+		}
 		cleaned := make([]domain.Folder, 0, len(folders))
 		for i := range folders {
 			f := folders[i]
@@ -310,10 +321,17 @@ func (s *Service) enumerate(ctx context.Context, mb *domain.Mailbox, since time.
 			f.MailboxID = mb.ID
 			cleaned = append(cleaned, f)
 		}
-		if err := s.opts.Store.Folders().ReplaceFolders(ctx, mb.ID, cleaned); err != nil {
-			return err
+		current, rerr := s.replaceFoldersIfCurrent(ctx, mb.ID, folderGen, cleaned)
+		if rerr != nil {
+			return rerr
 		}
-		folders = cleaned
+		if current {
+			folders = cleaned
+			break
+		}
+		if attempt >= maxEnumerationStaleRetries {
+			return domain.Errorf(domain.ErrUnavailable, "archive folders changed during enumeration")
+		}
 	}
 	for _, folder := range folders {
 		if folder.Role == domain.FolderJunk || folder.Role == domain.FolderTrash {
@@ -321,9 +339,14 @@ func (s *Service) enumerate(ctx context.Context, mb *domain.Mailbox, since time.
 		}
 		pageToken := ""
 		seenTokens := map[string]bool{}
+		staleRetries := 0
 		for pages := 0; pages < 10000; pages++ {
 			if ctx.Err() != nil {
 				return ctx.Err()
+			}
+			gen, gerr := mutationgen.Read(ctx, s.opts.Store, mb.ID)
+			if gerr != nil {
+				return gerr
 			}
 			page, perr := retryEnumeration(ctx, s, func() (domain.MessagePage, error) {
 				if lister, ok := prov.(domain.ArchivePageLister); ok {
@@ -345,9 +368,21 @@ func (s *Service) enumerate(ctx context.Context, mb *domain.Mailbox, since time.
 				page.Messages = kept
 			}
 			if len(page.Messages) > 0 {
-				if err := s.storeArchivePage(ctx, mb, &folder, page.Messages, cq); err != nil {
-					return err
+				current, serr := s.storeArchivePageIfCurrent(ctx, mb, &folder, page.Messages, cq, gen)
+				if serr != nil {
+					return serr
 				}
+				if !current {
+					// A confirmed local mutation landed while the provider
+					// page was in flight. Skip the stale metadata and request
+					// the same page again from the unchanged token.
+					staleRetries++
+					if staleRetries > maxEnumerationStaleRetries {
+						return domain.Errorf(domain.ErrUnavailable, "archive state changed during enumeration")
+					}
+					continue
+				}
+				staleRetries = 0
 				s.emit(mb.ID, "archive-progress")
 				s.wakeUp()
 			}
@@ -362,6 +397,28 @@ func (s *Service) enumerate(ctx context.Context, mb *domain.Mailbox, since time.
 		}
 	}
 	return nil
+}
+
+func (s *Service) replaceFoldersIfCurrent(ctx context.Context, mailboxID string, expectedGen int64, folders []domain.Folder) (bool, error) {
+	current := false
+	err := s.opts.Store.InTx(ctx, func(st domain.Store) error {
+		ok, err := mutationgen.StillCurrent(ctx, st, mailboxID, expectedGen)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return nil
+		}
+		if err := st.Folders().ReplaceFolders(ctx, mailboxID, folders); err != nil {
+			return err
+		}
+		current = true
+		return nil
+	})
+	if err != nil {
+		return false, err
+	}
+	return current, nil
 }
 
 // retryEnumeration retries transient listing failures with a bounded,
@@ -415,12 +472,32 @@ func retryableEnumerationError(err error) bool {
 }
 
 func (s *Service) storeArchivePage(ctx context.Context, mb *domain.Mailbox, folder *domain.Folder, msgs []domain.MessageMeta, cq domain.ContentQueueRepo) error {
-	return s.opts.Store.InTx(ctx, func(st domain.Store) error {
+	_, err := s.storeArchivePageGuarded(ctx, mb, folder, msgs, cq, 0, false)
+	return err
+}
+
+func (s *Service) storeArchivePageIfCurrent(ctx context.Context, mb *domain.Mailbox, folder *domain.Folder, msgs []domain.MessageMeta, cq domain.ContentQueueRepo, expectedGen int64) (bool, error) {
+	return s.storeArchivePageGuarded(ctx, mb, folder, msgs, cq, expectedGen, true)
+}
+
+func (s *Service) storeArchivePageGuarded(ctx context.Context, mb *domain.Mailbox, folder *domain.Folder, msgs []domain.MessageMeta, cq domain.ContentQueueRepo, expectedGen int64, guard bool) (bool, error) {
+	current := false
+	err := s.opts.Store.InTx(ctx, func(st domain.Store) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		if guard {
+			ok, err := mutationgen.StillCurrent(ctx, st, mb.ID, expectedGen)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				return nil
+			}
+		}
 		if _, err := st.Mailboxes().GetMailbox(ctx, mb.ID); err != nil {
 			if errors.Is(err, domain.ErrNotFound) {
+				current = true
 				return nil
 			}
 			return err
@@ -465,8 +542,16 @@ func (s *Service) storeArchivePage(ctx context.Context, mb *domain.Mailbox, fold
 				return err
 			}
 		}
+		current = true
 		return nil
 	})
+	if err != nil {
+		return false, err
+	}
+	if guard && !current {
+		return false, nil
+	}
+	return current, nil
 }
 
 func dedupe(in []string) []string {

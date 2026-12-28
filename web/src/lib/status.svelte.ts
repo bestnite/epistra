@@ -455,6 +455,13 @@ class StatusStore {
       return;
     }
     const mailboxId = typeof event.mailboxId === 'string' && event.mailboxId ? event.mailboxId : undefined;
+    if (reason === 'mutation-failed') {
+      this.queueMailInvalidation(mailboxId);
+      if (this.hidden()) return;
+      this.summaryChannel.notifyChange();
+      this.fullChannel.notifyChange();
+      return;
+    }
     if (reason === 'push' || reason === 'sync-finished') {
       if (reason === 'sync-finished' && mailboxId) this.sseFinished.add(mailboxId);
       this.queueMailInvalidation(mailboxId);

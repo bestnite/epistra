@@ -27,6 +27,9 @@ import type {
   MessageDetail,
   MessagePage,
   MessageRow,
+  MutationEnqueueInput,
+  MutationJobsResponse,
+  MutationsResponse,
   NotificationJobView,
   WebPushSubscribeInput,
   PasskeyLoginBeginResponse,
@@ -107,6 +110,15 @@ export interface RemoteGrantResult {
 
 const GET = <T>(path: string, query?: QueryParams) => apiRequest<T>('GET', path, { query });
 const POST = <T>(path: string, body?: unknown, query?: QueryParams) => apiRequest<T>('POST', path, { body, query });
+
+function mutationRequestId(): string {
+  try {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return crypto.randomUUID();
+  } catch {
+    // Fall through to the time-based fallback.
+  }
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}-${Math.random().toString(36).slice(2, 10)}`;
+}
 const PUT = <T>(path: string, body?: unknown) => apiRequest<T>('PUT', path, { body });
 const PATCH = <T>(path: string, body?: unknown) => apiRequest<T>('PATCH', path, { body });
 const DELETE = <T>(path: string, query?: QueryParams) => apiRequest<T>('DELETE', path, { query });
@@ -277,6 +289,15 @@ export const api = {
     remoteRevoke: (id: string) => DELETE<{ ok: boolean }>(`/api/messages/${enc(id)}/remote-grant`),
     summary: (id: string) => GET<SummaryStateResponse>(`/api/messages/${enc(id)}/summary`),
     summarize: (id: string, input: SummarizeInput = {}) => POST<SummaryStateResponse>(`/api/messages/${enc(id)}/summary`, input)
+  },
+  mutations: {
+    enqueue: (input: MutationEnqueueInput) =>
+      POST<MutationsResponse>('/api/messages/mutations', {
+        ...input,
+        requestId: input.requestId || mutationRequestId()
+      }),
+    list: (query?: { mailboxId?: string; includeTerminal?: boolean; limit?: number }) =>
+      GET<MutationJobsResponse>('/api/messages/mutations', query)
   },
   privacy: {
     exceptions: (mailboxId?: string) => GET<PrivacyExceptionsResponse>('/api/privacy/exceptions', { mailboxId }),

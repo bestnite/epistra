@@ -901,25 +901,47 @@ async function handleApi(req, res, url) {
       source: 'cache'
     });
   }
+  const applyMockMutation = (id, op, folderId) => {
+    const m = state.messages.find((x) => x.id === id);
+    if (!m) return false;
+    if (op === 'read') m.unread = false;
+    else if (op === 'unread') m.unread = true;
+    else if (op === 'flag') m.flagged = true;
+    else if (op === 'unflag') m.flagged = false;
+    else if (op === 'archive') { m.folder = 'archive'; if (!m.folderIds.includes(`${m.mailboxId}-archive`)) m.folderIds = [`${m.mailboxId}-archive`]; }
+    else if (op === 'trash') { m.folder = 'trash'; m.folderIds = [`${m.mailboxId}-trash`]; }
+    else if (op === 'junk') { m.folder = 'junk'; m.folderIds = [`${m.mailboxId}-junk`]; m.junk = true; }
+    else if (op === 'not_junk') { m.folder = 'inbox'; m.folderIds = [`${m.mailboxId}-inbox`]; m.junk = false; }
+    else if (op === 'move' && folderId) { m.folderIds = [folderId]; m.folder = folderId.endsWith('-archive') ? 'archive' : m.folder; }
+    return true;
+  };
   if (p === '/api/messages/mutate' && method === 'POST') {
     const ids = jsonBody.ids || [];
     const op = jsonBody.op;
     const results = [];
     for (const id of ids) {
-      const m = state.messages.find((x) => x.id === id);
-      if (!m) { results.push({ id, ok: false, error: 'message not found' }); continue; }
-      if (op === 'read') m.unread = false;
-      else if (op === 'unread') m.unread = true;
-      else if (op === 'flag') m.flagged = true;
-      else if (op === 'unflag') m.flagged = false;
-      else if (op === 'archive') { m.folder = 'archive'; if (!m.folderIds.includes(`${m.mailboxId}-archive`)) m.folderIds = [`${m.mailboxId}-archive`]; }
-      else if (op === 'trash') { m.folder = 'trash'; m.folderIds = [`${m.mailboxId}-trash`]; }
-      else if (op === 'junk') { m.folder = 'junk'; m.folderIds = [`${m.mailboxId}-junk`]; m.junk = true; }
-      else if (op === 'not_junk') { m.folder = 'inbox'; m.folderIds = [`${m.mailboxId}-inbox`]; m.junk = false; }
-      else if (op === 'move' && jsonBody.folderId) { m.folderIds = [jsonBody.folderId]; m.folder = jsonBody.folderId.endsWith('-archive') ? 'archive' : m.folder; }
-      results.push({ id, ok: true });
+      const ok = applyMockMutation(id, op, jsonBody.folderId);
+      results.push(ok ? { id, ok: true } : { id, ok: false, error: 'message not found' });
     }
     return send(res, 200, { results });
+  }
+  if (p === '/api/messages/mutations' && method === 'POST') {
+    const ids = Array.isArray(jsonBody.ids) && jsonBody.ids.length ? jsonBody.ids : jsonBody.id ? [jsonBody.id] : [];
+    const requestId = jsonBody.requestId || uid('req');
+    const results = [];
+    let queued = 0;
+    for (const id of ids) {
+      if (!applyMockMutation(id, jsonBody.op, jsonBody.folderId)) {
+        results.push({ id, status: 'rejected', error: 'message not found' });
+        continue;
+      }
+      queued++;
+      results.push({ id, status: 'queued', jobId: uid('mut') });
+    }
+    return send(res, queued > 0 ? 202 : 200, { requestId, results });
+  }
+  if (p === '/api/messages/mutations' && method === 'GET') {
+    return send(res, 200, { jobs: [] });
   }
   const detailMatch = /^\/api\/messages\/([^/]+)$/.exec(p);
   if (detailMatch && method === 'GET') {

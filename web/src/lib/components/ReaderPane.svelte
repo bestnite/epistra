@@ -20,6 +20,7 @@
     isCacheableDetail
   } from '$lib/reader-cache';
   import { resources, type ResourceEvent } from '$lib/resources.svelte';
+  import { mutationErrorReason, mutationQueue, type MutationFailure } from '$lib/mutations.svelte';
   import { t, localizeError, hasKey, currentLocale, enumLabel } from '$lib/i18n/index.svelte';
   import { app } from '$lib/state.svelte';
   import { router } from '$lib/router.svelte';
@@ -83,6 +84,10 @@
   let contentMode = $state<Mode>('html');
   let actionBusy = $state('');
   let draftBusy = $state('');
+  // Manual "mark unread" suppresses the automatic mark-read for the rest of
+  // this open session; an enqueue or provider failure blocks retry loops.
+  let autoReadSuppressedId: string | null = null;
+  let autoReadBlockedId: string | null = null;
   let remoteNoticeOpen = $state(false);
   let seq = 0;
   let activeId: string | null = null;
@@ -549,7 +554,16 @@
   function hasPendingDetailMutation(): boolean {
     return actionBusy === 'read' || actionBusy === 'unread' || actionBusy === 'flag'
       || actionBusy === 'unflag' || Boolean(receiptBusy)
-      || (activeId !== null && autoReadInFlight.has(activeId));
+      || (activeId !== null && (autoReadInFlight.has(activeId) || mutationQueue.hasPendingForMessage(activeId)));
+  }
+
+  function applyPendingFlagOverlay(id: string): void {
+    if (!detail || detail.message.id !== id) return;
+    for (const job of mutationQueue.activeForMessage(id)) {
+      if (job.op === 'read' || job.op === 'unread' || job.op === 'flag' || job.op === 'unflag') {
+        applyLocalFlagOp(id, job.op);
+      }
+    }
   }
 
   function resetMessageUi(): void {
@@ -582,6 +596,7 @@
     if (cached) {
       const d = normalizeDetail(cached.detail);
       detail = d;
+      applyPendingFlagOverlay(id);
       eff = { ...defaultEffective, ...cached.settings };
       contentMode = normalizeMode(d.viewer.selectedMode);
       loading = false;
@@ -627,6 +642,7 @@
       else invalidateCachedMessage(id);
       eff = settings;
       detail = d;
+      applyPendingFlagOverlay(id);
       contentMode = normalizeMode(d.viewer.selectedMode);
       loading = false;
       await tick();
@@ -735,6 +751,7 @@
           }
           const keepMode = contentMode;
           detail = fresh;
+          applyPendingFlagOverlay(id);
           contentMode = keepMode;
           eff = settings;
           noteTemporaryGrantFromDetail(fresh);
@@ -890,9 +907,17 @@
       return;
     }
     const id = detail.message.id;
+    if (autoReadSuppressedId === id || autoReadBlockedId === id) return;
+    if (mutationQueue.hasPendingReadState(id)) return;
     const delayMs = retryDelayMs ?? Math.max(0, Math.min(120, eff.markReadDelay)) * 1000;
     const trigger = () => {
       if (destroyed || activeId !== id || !detail || detail.message.id !== id || !detail.message.unread) return;
+      if (autoReadSuppressedId === id || autoReadBlockedId === id) return;
+      if (!mutationQueue.synced) {
+        scheduleMarkRead(150);
+        return;
+      }
+      if (mutationQueue.hasPendingReadState(id)) return;
       // A manual mutation locks the reader briefly. Defer instead of dropping
       // the pending read, otherwise the message stays unread until reload.
       if (actionBusy) {
@@ -918,24 +943,34 @@
   function autoMarkRead(id: string, mailboxId: string) {
     if (destroyed || activeId !== id || !detail || detail.message.id !== id || !detail.message.unread) return;
     if (detail.message.junk || detail.message.phishing) return;
-    if (autoReadInFlight.has(id)) return;
+    if (autoReadSuppressedId === id || autoReadBlockedId === id) return;
+    if (!mutationQueue.synced) return;
+    if (mutationQueue.hasPendingReadState(id) || autoReadInFlight.has(id)) return;
     const prevUnread = detail.message.unread;
     const handle = onoptimistic?.(id, 'read') ?? null;
     applyLocalFlagOp(id, 'read');
     const task = (async () => {
       try {
-        const res = await api.messages.mutate({ ids: [id], op: 'read' }, mailboxId);
+        const res = await api.mutations.enqueue({ id, op: 'read' });
         const r = res.results?.find((x) => x.id === id) ?? res.results?.[0];
-        if (!r || !r.ok) {
+        if (!r || r.status !== 'queued') {
+          autoReadBlockedId = id;
           handle?.rollback();
           if (detail?.message.id === id) rollbackLocalFlagOp(id, 'read', prevUnread, false);
-          const reason = r?.error || (r?.unsupported ? t('error.unsupported') : t('error.generic'));
+          const reason = mutationErrorReason(r?.error, r?.unsupported);
           app.toast({ title: t('reader.markReadFailed', { reason }), variant: 'destructive' });
           return;
         }
+        mutationQueue.trackEnqueued(r, {
+          mailboxId,
+          messageId: id,
+          op: 'read',
+          requestId: res.requestId
+        });
         handle?.commit();
         onchanged?.({ id, op: 'read' });
       } catch (err) {
+        autoReadBlockedId = id;
         handle?.rollback();
         if (detail?.message.id === id) rollbackLocalFlagOp(id, 'read', prevUnread, false);
         app.toast({ title: t('reader.markReadFailed', { reason: localizeError(err) }), variant: 'destructive' });
@@ -996,6 +1031,8 @@
     if (id === activeId) return;
     const prev = activeId;
     activeId = id;
+    autoReadSuppressedId = null;
+    autoReadBlockedId = null;
     clearMarkTimer();
     resetCalibrateState();
     resetRefreshWork();
@@ -1022,6 +1059,7 @@
   // rendered, without remounting the article (which would reload the iframe).
   let articleEnter = $state(false);
   let lastArticleId = '';
+  let lastPendingJobsKey = '';
   $effect(() => {
     const id = detail?.message.id ?? '';
     if (id === lastArticleId) return;
@@ -1035,6 +1073,39 @@
   });
 
   $effect(() => resources.subscribe(onResourceEvent));
+
+  $effect(() => mutationQueue.onFailed((failure: MutationFailure) => {
+    const id = failure.messageId;
+    if (!id) return;
+    if (failure.op === 'read') autoReadBlockedId = id;
+    if (activeId !== id || !detail || detail.message.id !== id) return;
+    if (failure.op === 'read' && !detail.message.unread) applyLocalFlagOp(id, 'unread');
+    else if (failure.op === 'unread' && detail.message.unread) applyLocalFlagOp(id, 'read');
+    else if (failure.op === 'flag' && detail.message.flagged) applyLocalFlagOp(id, 'unflag');
+    else if (failure.op === 'unflag' && !detail.message.flagged) applyLocalFlagOp(id, 'flag');
+    rearmDeferredDetailWork();
+    if (activeRefresh) activeRefreshAgain = true;
+    else void refreshActiveDetail(false);
+  }));
+
+  $effect(() => {
+    const id = detail?.message.id ?? activeId;
+    const jobs = id ? mutationQueue.activeForMessage(id) : [];
+    const key = `${id ?? ''}|${jobs.map((job) => `${job.id}:${job.op}:${job.state}`).join('|')}`;
+    if (key === lastPendingJobsKey) return;
+    lastPendingJobsKey = key;
+    untrack(() => {
+      if (id && detail?.message.id === id) {
+        for (const job of jobs) {
+          if (job.op === 'read' || job.op === 'unread' || job.op === 'flag' || job.op === 'unflag') {
+            applyLocalFlagOp(id, job.op);
+          }
+        }
+      }
+      rearmDeferredDetailWork();
+      if (!jobs.length && id && detail?.message.id === id && detail.message.unread) scheduleMarkRead();
+    });
+  });
 
   // Keep the shared summary store attached while a reader is mounted.
   $effect(() => untrack(() => summaryStore.attach()));
@@ -1134,6 +1205,10 @@
     if (!detail || actionBusy) return false;
     const id = detail.message.id;
     const mailboxId = detail.message.mailboxId;
+    if (op === 'unread') {
+      clearMarkTimer();
+      autoReadSuppressedId = id;
+    }
     actionBusy = op;
     try {
       // Wait for a pending automatic read of the same message so the manual
@@ -1147,19 +1222,26 @@
       const prevFlagged = detail.message.flagged;
       const optimisticOp: FlagMutationOp | null =
         op === 'read' || op === 'unread' || op === 'flag' || op === 'unflag' ? op : null;
-      const handle = optimisticOp ? onoptimistic?.(id, optimisticOp) : null;
+      const handle = onoptimistic?.(id, op) ?? null;
       if (optimisticOp) applyLocalFlagOp(id, optimisticOp);
       try {
-        const res = await api.messages.mutate({ ids: [id], op, folderId }, mailboxId);
+        const res = await api.mutations.enqueue({ id, op, ...(folderId ? { folderId } : {}) });
         const r = res.results?.find((x) => x.id === id) ?? res.results?.[0];
-        if (!r || !r.ok) {
+        if (!r || r.status !== 'queued') {
           handle?.rollback();
           if (optimisticOp) rollbackLocalFlagOp(id, optimisticOp, prevUnread, prevFlagged);
-          const reason = r?.error || (r?.unsupported ? t('error.unsupported') : t('error.generic'));
+          const reason = mutationErrorReason(r?.error, r?.unsupported);
           if (op === 'read' && silent) app.toast({ title: t('reader.markReadFailed', { reason }), variant: 'destructive' });
           else app.toast({ title: t('reader.actionFailed', { reason }), variant: 'destructive' });
           return false;
         }
+        mutationQueue.trackEnqueued(r, {
+          mailboxId,
+          messageId: id,
+          op,
+          folderId,
+          requestId: res.requestId
+        });
         handle?.commit();
         onchanged?.({ id, op, folderId });
         if (!silent) {
@@ -1809,27 +1891,33 @@
   async function archiveRelated() {
     const selected = relatedMessages.filter((m) => relatedSelected[m.msg.id]);
     const ids = selected.map((m) => m.msg.id);
-    const scopes = new Set(selected.map((m) => m.msg.mailboxId));
     if (!ids.length || relatedArchiving) return;
     relatedArchiving = true;
     relatedResult = null;
     try {
-      const res = await api.messages.mutate({ ids, op: 'archive' }, scopes.size === 1 ? selected[0].msg.mailboxId : undefined);
+      const res = await api.mutations.enqueue({ ids, op: 'archive' });
       const results = res.results || [];
       let ok = 0;
       const failed: { id: string; label: string; reason: string }[] = [];
       const succeeded = new Set<string>();
-      for (const r of results) {
-        const row = relatedMessages.find((m) => m.msg.id === r.id)?.msg;
-        if (r.ok) {
+      for (const item of selected) {
+        const msg = item.msg;
+        const r = results.find((x) => x.id === msg.id);
+        if (r?.status === 'queued') {
           ok += 1;
-          succeeded.add(r.id);
-          onchanged?.({ id: r.id, op: 'archive' });
+          succeeded.add(msg.id);
+          mutationQueue.trackEnqueued(r, {
+            mailboxId: msg.mailboxId,
+            messageId: msg.id,
+            op: 'archive',
+            requestId: res.requestId
+          });
+          onchanged?.({ id: msg.id, op: 'archive' });
         } else {
           failed.push({
-            id: r.id,
-            label: row?.subject || t('list.noSubject'),
-            reason: r.error || (r.unsupported ? t('error.unsupported') : t('error.generic'))
+            id: msg.id,
+            label: msg.subject || t('list.noSubject'),
+            reason: mutationErrorReason(r?.error, r?.unsupported)
           });
         }
       }
@@ -1841,8 +1929,10 @@
       const nextSelected = { ...relatedSelected };
       for (const id of succeeded) delete nextSelected[id];
       relatedSelected = nextSelected;
-      if (failed.length) app.toast({ title: t('related.archived', { ok, failed: failed.length }), variant: 'warning' });
-      else app.toast({ title: t('related.archived', { ok, failed: 0 }), variant: 'success' });
+      app.toast({
+        title: t('related.queued', { ok, failed: failed.length }),
+        variant: failed.length ? 'warning' : 'success'
+      });
     } catch (err) {
       relatedError = t('related.error', { reason: localizeError(err) });
     } finally {
@@ -3041,7 +3131,7 @@ hr{border:0;border-top:1px solid ${border};margin:1em 0;}
       {#if relatedResult}
         <Banner>
           <div>
-            <p>{t('related.archived', { ok: relatedResult.ok, failed: relatedResult.failed.length })}</p>
+            <p>{t('related.queued', { ok: relatedResult.ok, failed: relatedResult.failed.length })}</p>
             {#if relatedResult.failed.length}
               <ul class="mt-1 flex flex-col gap-0.5">
                 {#each relatedResult.failed as f (f.id)}<li>{t('related.failed', { reason: f.reason })} — {f.label}</li>{/each}

@@ -2424,5 +2424,9 @@ export const ko: Record<MessageKey, string> = {
   'compose.ai.error.truncated': 'AI 응답이 완전하지 않아 적용하지 않았습니다. 다시 시도하거나 내용을 줄이세요.',
   'compose.ai.error.apply': "AI 결과를 적용할 수 없습니다. 다시 시도하세요.",
   'compose.ai.error.empty': "교정할 본문이나 선택 영역이 없습니다.",
+  'actions.mutationFailed': '메일 작업 실패: {reason}',
+  'list.batchQueuedAll': '{ok}개 메시지가 대기열에 추가되었습니다.',
+  'list.batchQueuedResult': '{ok}개 대기열 추가, {failed}개 거부됨.',
+  'related.queued': '{ok}개 대기열 추가, {failed}개 실패.',
 
 };

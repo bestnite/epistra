@@ -628,6 +628,11 @@ func (s *Server) handleMailboxDelete(ctx context.Context, in *mailboxDeleteInput
 		if err := st.Receipts().DeleteReceiptsByMailbox(ctx, mailboxID); err != nil {
 			return err
 		}
+		if qs, ok := st.(domain.MutationQueueStore); ok {
+			if err := qs.MutationJobs().DeleteMutationJobsByMailbox(ctx, mailboxID); err != nil {
+				return err
+			}
+		}
 		if err := st.Folders().DeleteFolders(ctx, mailboxID); err != nil {
 			return err
 		}
@@ -655,6 +660,9 @@ func (s *Server) handleMailboxDelete(ctx context.Context, in *mailboxDeleteInput
 	}
 	if core.HeaderIndex != nil {
 		core.HeaderIndex.OnMailboxRemoved(ctx, mailboxID)
+	}
+	if core.Mutations != nil {
+		_ = core.Mutations.ForgetMailbox(ctx, mailboxID)
 	}
 	if core.Reader != nil {
 		_, _ = core.Reader.ClearContentCache(ctx, mailboxID)

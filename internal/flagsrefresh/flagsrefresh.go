@@ -15,6 +15,7 @@ import (
 	"mail/internal/domain"
 	"mail/internal/events"
 	"mail/internal/flagsync"
+	"mail/internal/mutationgen"
 )
 
 // Providers opens a provider for one mailbox. The returned provider is closed
@@ -43,9 +44,10 @@ type refreshKey struct {
 }
 
 type call struct {
-	done chan struct{}
-	res  Result
-	err  error
+	done  chan struct{}
+	res   Result
+	err   error
+	stale bool
 }
 
 // Service coalesces concurrent refreshes for the same mailbox and folder.
@@ -99,14 +101,14 @@ func metaDelete(ctx context.Context, meta domain.MetaRepo, key string) error {
 // request; a waiter's canceled context never cancels the running call.
 func (s *Service) RefreshFolder(ctx context.Context, mailboxID, folderID string, force bool) (Result, error) {
 	key := refreshKey{mailboxID: mailboxID, folderID: folderID}
-	return s.do(ctx, key, func(runCtx context.Context) (Result, error) {
+	return s.do(ctx, key, func(runCtx context.Context) (Result, bool, error) {
 		mb, err := s.opts.Store.Mailboxes().GetMailbox(runCtx, mailboxID)
 		if err != nil {
-			return Result{}, err
+			return Result{}, false, err
 		}
 		prov, err := s.opts.Providers.ForMailbox(runCtx, mb)
 		if err != nil {
-			return Result{}, err
+			return Result{}, false, err
 		}
 		defer func() { _ = prov.Close() }()
 		return s.refresh(runCtx, mb, prov, folderID, force)
@@ -120,56 +122,73 @@ func (s *Service) RefreshFolderWithProvider(ctx context.Context, mb *domain.Mail
 		return Result{}, errors.New("flagsrefresh: nil mailbox")
 	}
 	key := refreshKey{mailboxID: mb.ID, folderID: folderID}
-	return s.do(ctx, key, func(runCtx context.Context) (Result, error) {
+	return s.do(ctx, key, func(runCtx context.Context) (Result, bool, error) {
 		return s.refresh(runCtx, mb, prov, folderID, force)
 	})
 }
 
 // do runs fn once per key at a time. Callers arriving while fn is in flight
-// wait for its result unless their own context ends first.
-func (s *Service) do(ctx context.Context, key refreshKey, fn func(context.Context) (Result, error)) (Result, error) {
-	s.mu.Lock()
-	if existing, ok := s.calls[key]; ok {
-		s.mu.Unlock()
-		select {
-		case <-existing.done:
-			return existing.res, existing.err
-		case <-ctx.Done():
-			return Result{}, ctx.Err()
+// wait for its result unless their own context ends first. When the shared run
+// skipped work because a local mutation made its provider snapshot stale, a
+// waiter runs again instead of inheriting the skipped result.
+func (s *Service) do(ctx context.Context, key refreshKey, fn func(context.Context) (Result, bool, error)) (Result, error) {
+	for {
+		s.mu.Lock()
+		if existing, ok := s.calls[key]; ok {
+			s.mu.Unlock()
+			select {
+			case <-existing.done:
+				if !existing.stale {
+					return existing.res, existing.err
+				}
+				if err := ctx.Err(); err != nil {
+					return Result{}, err
+				}
+				continue
+			case <-ctx.Done():
+				return Result{}, ctx.Err()
+			}
 		}
-	}
-	c := &call{done: make(chan struct{})}
-	s.calls[key] = c
-	s.mu.Unlock()
+		c := &call{done: make(chan struct{})}
+		s.calls[key] = c
+		s.mu.Unlock()
 
-	res, err := fn(ctx)
-	s.mu.Lock()
-	if s.calls[key] == c {
-		delete(s.calls, key)
+		res, stale, err := fn(ctx)
+		s.mu.Lock()
+		if s.calls[key] == c {
+			delete(s.calls, key)
+		}
+		c.res, c.err, c.stale = res, err, stale
+		s.mu.Unlock()
+		close(c.done)
+		return res, err
 	}
-	c.res, c.err = res, err
-	s.mu.Unlock()
-	close(c.done)
-	return res, err
 }
 
-func (s *Service) refresh(ctx context.Context, mb *domain.Mailbox, prov domain.Provider, folderID string, force bool) (Result, error) {
+func (s *Service) refresh(ctx context.Context, mb *domain.Mailbox, prov domain.Provider, folderID string, force bool) (Result, bool, error) {
 	if mb == nil || prov == nil {
-		return Result{}, errors.New("flagsrefresh: mailbox and provider are required")
+		return Result{}, false, errors.New("flagsrefresh: mailbox and provider are required")
 	}
 	conditional, hasConditional := prov.(interface {
 		FolderFlagSnapshotIfChanged(ctx context.Context, folderID, since string, force bool) (domain.FolderFlagSnapshot, string, bool, error)
 	})
 	snapshotter, hasSnapshotter := prov.(domain.FolderFlagSnapshotter)
 	if !hasConditional && !hasSnapshotter {
-		return Result{}, nil
+		return Result{}, false, nil
 	}
 
 	meta := s.opts.Store.Meta()
 	key := versionKey(mb.ID, folderID)
 	stored, err := metaGet(ctx, meta, key)
 	if err != nil {
-		return Result{}, err
+		return Result{}, false, err
+	}
+	// Capture the mutation generation before the provider request. Snapshots
+	// that arrive after a confirmed local mutation are stale and must not
+	// overwrite the newer local state or advance the stored flag version.
+	gen, err := mutationgen.Read(ctx, s.opts.Store, mb.ID)
+	if err != nil {
+		return Result{}, false, err
 	}
 
 	var (
@@ -180,31 +199,48 @@ func (s *Service) refresh(ctx context.Context, mb *domain.Mailbox, prov domain.P
 	if hasConditional {
 		snapshot, nextVersion, changed, err = conditional.FolderFlagSnapshotIfChanged(ctx, folderID, stored, force || stored == "")
 		if err != nil {
-			return Result{}, err
-		}
-		if !changed {
-			if nextVersion != "" && nextVersion != stored {
-				if err := meta.Set(ctx, key, nextVersion); err != nil {
-					return Result{}, err
-				}
-			}
-			version := nextVersion
-			if version == "" {
-				version = stored
-			}
-			return Result{Changed: false, Version: version}, nil
+			return Result{}, false, err
 		}
 	} else {
 		snapshot, err = snapshotter.FolderFlagSnapshot(ctx, folderID)
 		if err != nil {
-			return Result{}, err
+			return Result{}, false, err
 		}
 		changed = true
 	}
-
-	applied, err := (flagsync.Applier{Store: s.opts.Store, Now: s.now}).Apply(ctx, mb.ID, folderID, snapshot)
+	current, err := mutationgen.StillCurrent(ctx, s.opts.Store, mb.ID, gen)
 	if err != nil {
-		return Result{}, err
+		return Result{}, false, err
+	}
+	if !current {
+		return Result{Changed: false, Version: stored}, true, nil
+	}
+
+	if hasConditional && !changed {
+		if nextVersion != "" && nextVersion != stored {
+			if cur, cerr := mutationgen.StillCurrent(ctx, s.opts.Store, mb.ID, gen); cerr != nil {
+				return Result{}, false, cerr
+			} else if !cur {
+				return Result{Changed: false, Version: stored}, true, nil
+			}
+			if err := meta.Set(ctx, key, nextVersion); err != nil {
+				return Result{}, false, err
+			}
+		}
+		version := nextVersion
+		if version == "" {
+			version = stored
+		}
+		return Result{Changed: false, Version: version}, false, nil
+	}
+
+	applier := flagsync.Applier{Store: s.opts.Store, Now: s.now}
+	applied, current, err := applier.ApplyIfCurrent(ctx, mb.ID, folderID, snapshot, gen)
+	if err != nil {
+		return Result{}, false, err
+	}
+	if !current {
+		return Result{Changed: false, Version: stored}, true, nil
 	}
 	if applied.Changed && s.opts.Events != nil {
 		s.opts.Events.Publish("mailbox-changed", map[string]any{
@@ -213,18 +249,25 @@ func (s *Service) refresh(ctx context.Context, mb *domain.Mailbox, prov domain.P
 		})
 	}
 	if !hasConditional {
-		return Result{Changed: applied.Changed}, nil
+		return Result{Changed: applied.Changed}, false, nil
+	}
+	if cur, cerr := mutationgen.StillCurrent(ctx, s.opts.Store, mb.ID, gen); cerr != nil {
+		return Result{}, false, cerr
+	} else if !cur {
+		// A local mutation landed after the apply transaction committed; keep
+		// the old provider version so the next refresh re-reads the folder.
+		return Result{Changed: applied.Changed, Version: stored}, true, nil
 	}
 	version := nextVersion
 	if nextVersion != "" {
 		if err := meta.Set(ctx, key, nextVersion); err != nil {
-			return Result{}, err
+			return Result{}, false, err
 		}
 	} else {
 		if err := metaDelete(ctx, meta, key); err != nil {
-			return Result{}, err
+			return Result{}, false, err
 		}
 		version = ""
 	}
-	return Result{Changed: applied.Changed, Version: version}, nil
+	return Result{Changed: applied.Changed, Version: version}, false, nil
 }

@@ -1187,6 +1187,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/messages/mutations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List pending and recent message operation jobs */
+        get: operations["messages-mutations-list"];
+        put?: never;
+        /** Enqueue message operations and return immediately */
+        post: operations["messages-mutations-enqueue"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/messages/{id}": {
         parameters: {
             query?: never;
@@ -2380,6 +2398,13 @@ export interface components {
             /** Format: int64 */
             count: number;
         };
+        EnqueueResult: {
+            error?: string;
+            id: string;
+            jobId?: string;
+            status: string;
+            unsupported?: boolean;
+        };
         ErrorEnvelope: {
             code?: string;
             detail: string;
@@ -2931,9 +2956,45 @@ export interface components {
         MessagesMutateResponse: {
             results: components["schemas"]["MutationResult"][] | null;
         };
+        MessagesMutationEnqueueBody: {
+            folderId?: string;
+            id?: string;
+            ids?: string[] | null;
+            op?: string;
+            requestId?: string;
+        };
+        MessagesMutationEnqueueResponse: {
+            requestId?: string;
+            results: components["schemas"]["EnqueueResult"][] | null;
+        };
+        MessagesMutationListResponse: {
+            jobs: components["schemas"]["MutationJob"][] | null;
+        };
         MfaGetOutputBody: {
             passkeys: components["schemas"]["PasskeyView"][] | null;
             totpEnabled: boolean;
+        };
+        MutationJob: {
+            /** Format: int64 */
+            attempts: number;
+            /** Format: date-time */
+            createdAt: string;
+            error?: string;
+            /** Format: date-time */
+            finishedAt?: string;
+            folderId?: string;
+            id: string;
+            mailboxId: string;
+            messageId: string;
+            /** Format: date-time */
+            nextAttemptAt?: string;
+            op: string;
+            providerId: string;
+            requestId?: string;
+            state: string;
+            unsupported?: boolean;
+            /** Format: date-time */
+            updatedAt: string;
         };
         MutationResult: {
             error?: string;
@@ -10753,6 +10814,160 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MessagesMutateResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    "messages-mutations-list": {
+        parameters: {
+            query?: {
+                mailboxId?: string;
+                includeTerminal?: boolean;
+                since?: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: {
+                mail_session?: string;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MessagesMutationListResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    "messages-mutations-enqueue": {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-CSRF-Token"?: string;
+            };
+            path?: never;
+            cookie?: {
+                mail_session?: string;
+            };
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MessagesMutationEnqueueBody"];
+            };
+        };
+        responses: {
+            /** @description Accepted */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MessagesMutationEnqueueResponse"];
                 };
             };
             /** @description Bad Request */

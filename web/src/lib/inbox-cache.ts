@@ -1,4 +1,4 @@
-import type { MessagePage, MessageRow } from './api/types';
+import type { MessagePage, MessageRow, MutationJob } from './api/types';
 import type { ResourceEvent } from './api/runtime';
 import type { api } from './api/endpoints';
 
@@ -76,6 +76,10 @@ function update(rows: MessageRow[], filter: string, { ids, op }: Mutation) {
   return next;
 }
 
+export function applyMutationToRows(rows: MessageRow[], filter: string, op: string, ids: Iterable<string>) {
+  return update(rows, filter, { op, ids: new Set(ids) });
+}
+
 // The server orders threads by their newest member, not the date of each
 // individual message. Only retain whole threads beyond the refreshed window.
 function olderThreads(rows: MessageRow[], fresh: MessageRow[], cursor: NonNullable<MessagePage['nextCursor']>) {
@@ -98,6 +102,7 @@ export class InboxCache {
   private readonly now: () => number;
   private activeKey = '';
   private defaultLimit?: number;
+  private pendingJobs: readonly MutationJob[] = [];
   private calibration?: ReturnType<typeof setTimeout>;
 
   constructor(options: Options) {
@@ -140,6 +145,13 @@ export class InboxCache {
     return this.entries.get(key)?.data.scrollTop ?? this.options.readScroll?.(key) ?? 0;
   }
 
+  // Pending jobs from the durable queue are an overlay only: the confirmed
+  // rows underneath stay intact so a failure can simply reveal them again.
+  setPendingJobs(jobs: readonly MutationJob[]) {
+    this.pendingJobs = jobs;
+    for (const key of this.entries.keys()) this.notify(key, 'pending');
+  }
+
   activate(ctx: InboxContext, limit?: number) {
     const key = inboxContextKey(ctx);
     this.activeKey = key;
@@ -172,6 +184,17 @@ export class InboxCache {
   // cannot restore a deleted message or overwrite a concurrent server refresh.
   private view(entry: Entry) {
     const snapshot = { ...entry.data };
+    // Queue jobs are ordered oldest first so later operations on the same
+    // message win. Local optimistic handles apply after them and represent the
+    // newest click that has not been accepted by the server yet.
+    for (const job of this.pendingJobs) {
+      if (!job?.messageId || !job.op) continue;
+      if (job.state && !['pending', 'running', 'retry'].includes(job.state)) continue;
+      if (entry.ctx.mailboxId && job.mailboxId && job.mailboxId !== entry.ctx.mailboxId) continue;
+      if (!FLAGS.has(job.op) && !REMOVE.has(job.op)) continue;
+      snapshot.rows = update(snapshot.rows, entry.ctx.filter, { op: job.op, ids: new Set([job.messageId]) });
+      snapshot.pendingOptimistic += 1;
+    }
     for (const mutation of entry.pending) {
       snapshot.rows = update(snapshot.rows, entry.ctx.filter, mutation);
       snapshot.pendingOptimistic += mutation.ids.size;
@@ -308,7 +331,7 @@ export class InboxCache {
 
   optimisticActive(ids: string[], op: string) {
     const entry = this.entries.get(this.activeKey);
-    if (!entry || !ids.length || !FLAGS.has(op)) return null;
+    if (!entry || !ids.length || (!FLAGS.has(op) && !REMOVE.has(op))) return null;
     const mutation = { ids: new Set(ids), op };
     entry.pending.add(mutation);
     this.notify(entry.data.key, 'optimistic');

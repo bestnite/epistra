@@ -2424,5 +2424,9 @@ export const ja: Record<MessageKey, string> = {
   'compose.ai.error.truncated': 'AI の応答が不完全だったため適用しませんでした。再試行するか内容を短くしてください。',
   'compose.ai.error.apply': "AI の結果を適用できませんでした。再試行してください。",
   'compose.ai.error.empty': "校正する本文または選択範囲がありません。",
+  'actions.mutationFailed': 'メール操作に失敗しました: {reason}',
+  'list.batchQueuedAll': '{ok} 件のメッセージをキューに追加しました。',
+  'list.batchQueuedResult': '{ok} 件をキューに追加、{failed} 件は拒否されました。',
+  'related.queued': '{ok} 件をキューに追加、{failed} 件が失敗しました。',
 
 };

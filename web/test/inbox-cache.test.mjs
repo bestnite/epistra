@@ -488,8 +488,12 @@ test('optimistic updates roll back only failed items and survive background refr
     read.rollback(['m3']);
     assert.deepEqual(h.cache.activeSnapshot().rows.map((m) => [m.id, m.unread]), [['m4', false], ['m3', true], ['m2', true]]);
     read.commit();
-    for (const op of ['archive', 'move', 'trash', 'junk']) {
-      assert.equal(h.cache.optimisticActive(['m3', 'm2'], op), null);
+    for (const op of ['archive', 'move', 'trash', 'junk', 'not_junk']) {
+      const remove = h.cache.optimisticActive(['m3', 'm2'], op);
+      assert.ok(remove, op);
+      assert.deepEqual(h.cache.activeSnapshot().rows.map((m) => m.id), ['m4']);
+      remove.rollback();
+      assert.deepEqual(h.cache.activeSnapshot().rows.map((m) => m.id), ['m4', 'm3', 'm2']);
     }
     assert.deepEqual(h.cache.activeSnapshot().rows.map((m) => m.id), ['m4', 'm3', 'm2']);
     h.emit({ kind: 'messages', ids: ['m3'], op: 'archive' });
@@ -503,6 +507,59 @@ test('optimistic updates roll back only failed items and survive background refr
     assert.equal(refreshed.rows.find((m) => m.id === 'm4').flagged, true);
     flag.rollback();
     assert.equal(h.cache.activeSnapshot().rows.find((m) => m.id === 'm4').flagged, false);
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('pending queue jobs overlay confirmed rows without deleting them', async () => {
+  const h = harness(() =>
+    page([row('m4', { unread: true }), row('m3', { unread: true }), row('m2')], { exhausted: true })
+  );
+  const job = (id, messageId, op, state = 'pending', mailboxId = 'mb1') => ({
+    id,
+    requestId: 'req',
+    mailboxId,
+    messageId,
+    providerId: messageId,
+    op,
+    state,
+    attempts: 0,
+    createdAt: '2026-01-01T00:00:00Z',
+    updatedAt: '2026-01-01T00:00:00Z'
+  });
+  try {
+    h.cache.activate(ctx(), 3);
+    await h.cache.revalidateActive();
+    h.cache.setPendingJobs([
+      job('j1', 'm4', 'read', 'pending'),
+      job('j2', 'm3', 'archive', 'running'),
+      job('j3', 'm2', 'flag', 'retry'),
+      job('j4', 'm2', 'unflag', 'pending'),
+      job('j5', 'm4', 'unread', 'pending', 'mb2')
+    ]);
+    assert.deepEqual(
+      h.cache.activeSnapshot().rows.map((m) => [m.id, m.unread, m.flagged]),
+      [['m4', false, false], ['m2', false, false]]
+    );
+    h.cache.setPendingJobs([job('j1', 'm4', 'read', 'succeeded')]);
+    assert.deepEqual(
+      h.cache.activeSnapshot().rows.map((m) => [m.id, m.unread]),
+      [['m4', true], ['m3', true], ['m2', false]]
+    );
+    h.cache.setPendingJobs([]);
+    assert.deepEqual(
+      h.cache.activeSnapshot().rows.map((m) => [m.id, m.unread, m.flagged]),
+      [['m4', true, false], ['m3', true, false], ['m2', false, false]]
+    );
+    assert.equal(h.cache.activeSnapshot().pendingOptimistic, 0);
+
+    h.cache.activate(ctx({ filter: 'unread' }), 3);
+    await h.cache.revalidateActive();
+    h.cache.setPendingJobs([job('j1', 'm4', 'read', 'pending')]);
+    assert.deepEqual(h.cache.activeSnapshot().rows.map((m) => m.id), ['m3', 'm2']);
+    h.cache.setPendingJobs([]);
+    assert.deepEqual(h.cache.activeSnapshot().rows.map((m) => m.id), ['m4', 'm3', 'm2']);
   } finally {
     h.cleanup();
   }

@@ -2424,5 +2424,9 @@ export const de: Record<MessageKey, string> = {
   'compose.ai.error.truncated': 'Die KI-Antwort war unvollständig und wurde nicht angewendet. Versuchen Sie es erneut oder kürzen Sie den Inhalt.',
   'compose.ai.error.apply': "Das KI-Ergebnis konnte nicht angewendet werden. Versuchen Sie es erneut.",
   'compose.ai.error.empty': "Es gibt keinen Text und keine Auswahl zum Korrigieren.",
+  'actions.mutationFailed': 'Nachrichtenaktion fehlgeschlagen: {reason}',
+  'list.batchQueuedAll': '{ok} Nachrichten in Warteschlange.',
+  'list.batchQueuedResult': '{ok} eingereiht, {failed} abgelehnt.',
+  'related.queued': '{ok} eingereiht, {failed} fehlgeschlagen.',
 
 };

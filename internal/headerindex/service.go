@@ -18,13 +18,17 @@ import (
 	"mail/internal/events"
 	"mail/internal/flagsync"
 	"mail/internal/mailauth"
+	"mail/internal/mutationgen"
 	"mail/internal/settings"
 )
+
+var errStaleMutationGeneration = errors.New("headerindex: stale mutation generation")
 
 const (
 	reconcilePeriod = 12 * time.Hour
 	defaultInterval = 30 * time.Minute
 	requestTimeout  = 30 * time.Second
+	staleRetryDelay = time.Second
 	pageLimit       = 25
 )
 
@@ -357,7 +361,7 @@ func baselineBackoff(retries int) time.Duration {
 
 func baselineRetryable(category string) bool {
 	switch category {
-	case "timeout", "rate_limited", "unavailable":
+	case "timeout", "rate_limited", "unavailable", "stale_generation":
 		return true
 	default:
 		return false
@@ -637,6 +641,11 @@ func (s *Service) runBaselinePage(ctx context.Context, mb *domain.Mailbox, snaps
 		})
 		expectedCursor = folder.Cursor
 	}
+	gen, genErr := mutationgen.Read(ctx, s.opts.Store, mb.ID)
+	if genErr != nil {
+		s.recordBaselineFailureExpected(ctx, mb.ID, idx, expectedCursor, fs.PageToken, "prune_failed")
+		return true
+	}
 	callCtx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
 	res, err := prov.SyncPage(callCtx, domain.SyncPageRequest{
@@ -650,6 +659,15 @@ func (s *Service) runBaselinePage(ctx context.Context, mb *domain.Mailbox, snaps
 	})
 	if err != nil {
 		s.recordBaselineFailureExpected(ctx, mb.ID, idx, expectedCursor, fs.PageToken, errorCategory(err))
+		return true
+	}
+	current, err := mutationgen.StillCurrent(ctx, s.opts.Store, mb.ID, gen)
+	if err != nil {
+		s.recordBaselineFailureExpected(ctx, mb.ID, idx, expectedCursor, fs.PageToken, "apply_failed")
+		return true
+	}
+	if !current {
+		s.recordBaselineFailureExpected(ctx, mb.ID, idx, expectedCursor, fs.PageToken, "stale_generation")
 		return true
 	}
 	if res.NeedRebuild {
@@ -666,8 +684,12 @@ func (s *Service) runBaselinePage(ctx context.Context, mb *domain.Mailbox, snaps
 		s.emit(mb.ID, "header-index-progress")
 		return true
 	}
-	processed, _, err := s.applyEvents(ctx, mb, snapshot, res.Events)
+	processed, _, err := s.applyEventsIfCurrent(ctx, mb, snapshot, gen, res.Events)
 	if err != nil {
+		if errors.Is(err, errStaleMutationGeneration) {
+			s.recordBaselineFailureExpected(ctx, mb.ID, idx, expectedCursor, fs.PageToken, "stale_generation")
+			return true
+		}
 		s.recordBaselineFailureExpected(ctx, mb.ID, idx, expectedCursor, fs.PageToken, "apply_failed")
 		return true
 	}
@@ -678,8 +700,12 @@ func (s *Service) runBaselinePage(ctx context.Context, mb *domain.Mailbox, snaps
 	// be reported as complete.
 	complete := res.Done && hasCompletedCursor(res.CompletedCursor)
 	if complete {
-		pruned, err := s.pruneStaleBaseline(ctx, mb, snapshot, folder)
+		pruned, err := s.pruneStaleBaseline(ctx, mb, snapshot, folder, gen)
 		if err != nil {
+			if errors.Is(err, errStaleMutationGeneration) {
+				s.recordBaselineFailureExpected(ctx, mb.ID, idx, expectedCursor, fs.PageToken, "stale_generation")
+				return true
+			}
 			s.recordBaselineFailureExpected(ctx, mb.ID, idx, expectedCursor, fs.PageToken, "prune_failed")
 			return true
 		}
@@ -767,6 +793,11 @@ func (s *Service) runIncrementalPage(ctx context.Context, mb *domain.Mailbox, sn
 		_ = prov.Close()
 		release()
 	}()
+	gen, genErr := mutationgen.Read(ctx, s.opts.Store, mb.ID)
+	if genErr != nil {
+		s.recordIncrementalFailure(ctx, mb.ID, idx, fs, "apply_failed", interval)
+		return true
+	}
 	callCtx, cancel := context.WithTimeout(ctx, requestTimeout)
 	res, err := prov.SyncPage(callCtx, domain.SyncPageRequest{
 		Scope:     domain.SyncScopeHeaders,
@@ -780,6 +811,18 @@ func (s *Service) runIncrementalPage(ctx context.Context, mb *domain.Mailbox, sn
 	cancel()
 	if err != nil {
 		s.recordIncrementalFailure(ctx, mb.ID, idx, fs, errorCategory(err), interval)
+		return true
+	}
+	current, err := mutationgen.StillCurrent(ctx, s.opts.Store, mb.ID, gen)
+	if err != nil {
+		s.recordIncrementalFailure(ctx, mb.ID, idx, fs, "apply_failed", interval)
+		return true
+	}
+	if !current {
+		// A local mutation completed while the provider page was in flight;
+		// discard the stale page and retry without advancing cursor or
+		// FlagVersion.
+		s.recordIncrementalFailure(ctx, mb.ID, idx, fs, "stale_generation", staleRetryDelay)
 		return true
 	}
 	if res.NeedRebuild {
@@ -798,8 +841,12 @@ func (s *Service) runIncrementalPage(ctx context.Context, mb *domain.Mailbox, sn
 		s.emit(mb.ID, "header-index-progress")
 		return true
 	}
-	_, changed, err := s.applyEvents(ctx, mb, snapshot, res.Events)
+	_, changed, err := s.applyEventsIfCurrent(ctx, mb, snapshot, gen, res.Events)
 	if err != nil {
+		if errors.Is(err, errStaleMutationGeneration) {
+			s.recordIncrementalFailure(ctx, mb.ID, idx, fs, "stale_generation", staleRetryDelay)
+			return true
+		}
 		s.recordIncrementalFailure(ctx, mb.ID, idx, fs, "apply_failed", interval)
 		return true
 	}
@@ -826,6 +873,11 @@ func (s *Service) runIncrementalPage(ctx context.Context, mb *domain.Mailbox, sn
 			}
 			s.emitMessagesChanged(mb.ID)
 		}
+	}
+	if current, cerr := mutationgen.StillCurrent(ctx, s.opts.Store, mb.ID, gen); cerr != nil || !current {
+		// Do not advance cursor or FlagVersion from a page that became stale.
+		s.recordIncrementalFailure(ctx, mb.ID, idx, fs, "stale_generation", staleRetryDelay)
+		return true
 	}
 	s.updateFolderStateRaw(ctx, mb.ID, idx, fs.Cursor, fs.PageToken, func(f *folderState, st *indexState) {
 		if res.Done {
@@ -867,6 +919,10 @@ type conditionalFlagSnapshotter interface {
 // their incremental streams. When the provider supports a cheap flag version,
 // an unchanged version skips the full flag scan.
 func (s *Service) syncFolderFlags(ctx context.Context, mb *domain.Mailbox, prov domain.Provider, folderID, version string, now time.Time) (bool, string, error) {
+	gen, err := mutationgen.Read(ctx, s.opts.Store, mb.ID)
+	if err != nil {
+		return false, version, err
+	}
 	if conditional, ok := prov.(conditionalFlagSnapshotter); ok {
 		callCtx, cancel := context.WithTimeout(ctx, requestTimeout)
 		snapshot, nextVersion, changed, err := conditional.FolderFlagSnapshotIfChanged(callCtx, folderID, version, false)
@@ -874,12 +930,22 @@ func (s *Service) syncFolderFlags(ctx context.Context, mb *domain.Mailbox, prov 
 		if err != nil {
 			return false, "", err
 		}
+		current, err := mutationgen.StillCurrent(ctx, s.opts.Store, mb.ID, gen)
+		if err != nil {
+			return false, version, err
+		}
+		if !current {
+			return false, version, nil
+		}
 		if !changed {
 			return false, nextVersion, nil
 		}
-		res, err := (flagsync.Applier{Store: s.opts.Store, Now: s.now}).Apply(ctx, mb.ID, folderID, snapshot)
+		res, current, err := (flagsync.Applier{Store: s.opts.Store, Now: s.now}).ApplyIfCurrent(ctx, mb.ID, folderID, snapshot, gen)
 		if err != nil {
 			return false, "", err
+		}
+		if !current {
+			return false, version, nil
 		}
 		return res.Changed, nextVersion, nil
 	}
@@ -893,9 +959,19 @@ func (s *Service) syncFolderFlags(ctx context.Context, mb *domain.Mailbox, prov 
 	if err != nil {
 		return false, "", err
 	}
-	res, err := (flagsync.Applier{Store: s.opts.Store, Now: s.now}).Apply(ctx, mb.ID, folderID, snapshot)
+	current, err := mutationgen.StillCurrent(ctx, s.opts.Store, mb.ID, gen)
+	if err != nil {
+		return false, version, err
+	}
+	if !current {
+		return false, version, nil
+	}
+	res, current, err := (flagsync.Applier{Store: s.opts.Store, Now: s.now}).ApplyIfCurrent(ctx, mb.ID, folderID, snapshot, gen)
 	if err != nil {
 		return false, "", err
+	}
+	if !current {
+		return false, version, nil
 	}
 	return res.Changed, "", nil
 }
@@ -908,6 +984,13 @@ func (s *Service) refreshFolderCounts(ctx context.Context, mb *domain.Mailbox, p
 	if !ok {
 		return false
 	}
+	gen, err := mutationgen.Read(ctx, s.opts.Store, mb.ID)
+	if err != nil {
+		if ctx.Err() == nil {
+			log.Printf("headerindex: mailbox %s folder count generation unavailable: %v", mb.ID, err)
+		}
+		return false
+	}
 	callCtx, cancel := context.WithTimeout(ctx, requestTimeout)
 	folders, err := reader.FolderCounts(callCtx)
 	cancel()
@@ -917,11 +1000,14 @@ func (s *Service) refreshFolderCounts(ctx context.Context, mb *domain.Mailbox, p
 		}
 		return false
 	}
-	changed, err := flagsync.SyncFolderCounts(ctx, s.opts.Store, folders, mb.ID, now)
+	changed, current, err := flagsync.SyncFolderCountsIfCurrent(ctx, s.opts.Store, folders, mb.ID, gen, now)
 	if err != nil {
 		if ctx.Err() == nil {
 			log.Printf("headerindex: mailbox %s apply folder counts failed: %v", mb.ID, err)
 		}
+		return false
+	}
+	if !current {
 		return false
 	}
 	return changed
@@ -987,11 +1073,25 @@ func (s *Service) runReconcile(ctx context.Context, mb *domain.Mailbox, snapshot
 		})
 		return false
 	}
+	gen, genErr := mutationgen.Read(ctx, s.opts.Store, mb.ID)
+	if genErr != nil {
+		s.recordReconcileFailure(ctx, mb.ID, idx, fs, "cache_unavailable", interval)
+		return true
+	}
 	callCtx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
 	res, err := reconciler.ReconcileHeaderIndex(callCtx, fs.FolderID, known)
 	if err != nil {
 		s.recordReconcileFailure(ctx, mb.ID, idx, fs, errorCategory(err), interval)
+		return true
+	}
+	current, err := mutationgen.StillCurrent(ctx, s.opts.Store, mb.ID, gen)
+	if err != nil {
+		s.recordReconcileFailure(ctx, mb.ID, idx, fs, "cache_unavailable", interval)
+		return true
+	}
+	if !current {
+		s.recordReconcileFailure(ctx, mb.ID, idx, fs, "stale_generation", staleRetryDelay)
 		return true
 	}
 	if res.NeedRebuild {
@@ -1010,13 +1110,21 @@ func (s *Service) runReconcile(ctx context.Context, mb *domain.Mailbox, snapshot
 		s.emit(mb.ID, "header-index-progress")
 		return true
 	}
-	_, changed, err := s.applyEvents(ctx, mb, snapshot, res.Events)
+	_, changed, err := s.applyEventsIfCurrent(ctx, mb, snapshot, gen, res.Events)
 	if err != nil {
+		if errors.Is(err, errStaleMutationGeneration) {
+			s.recordReconcileFailure(ctx, mb.ID, idx, fs, "stale_generation", staleRetryDelay)
+			return true
+		}
 		s.recordReconcileFailure(ctx, mb.ID, idx, fs, "apply_failed", interval)
 		return true
 	}
 	if changed {
 		s.emitMessagesChanged(mb.ID)
+	}
+	if current, cerr := mutationgen.StillCurrent(ctx, s.opts.Store, mb.ID, gen); cerr != nil || !current {
+		s.recordReconcileFailure(ctx, mb.ID, idx, fs, "stale_generation", staleRetryDelay)
+		return true
 	}
 	s.updateFolderStateRaw(ctx, mb.ID, idx, fs.Cursor, fs.PageToken, func(f *folderState, st *indexState) {
 		f.ReconcileAt = now.Add(reconcilePeriod)
@@ -1068,6 +1176,17 @@ func (s *Service) folderMessages(ctx context.Context, mailboxID, folderID string
 // touching arrival records, notifications or body jobs. The changed result is
 // true only when a local row, membership or deletion actually changed.
 func (s *Service) applyEvents(ctx context.Context, mb *domain.Mailbox, st *indexState, evs []domain.SyncEvent) (int, bool, error) {
+	return s.applyEventsGuarded(ctx, mb, st, evs, 0, false)
+}
+
+// applyEventsIfCurrent applies one provider page of header events only when
+// the mailbox mutation generation captured before the provider request is
+// still current inside the apply transaction.
+func (s *Service) applyEventsIfCurrent(ctx context.Context, mb *domain.Mailbox, st *indexState, expectedGen int64, evs []domain.SyncEvent) (int, bool, error) {
+	return s.applyEventsGuarded(ctx, mb, st, evs, expectedGen, true)
+}
+
+func (s *Service) applyEventsGuarded(ctx context.Context, mb *domain.Mailbox, st *indexState, evs []domain.SyncEvent, expectedGen int64, guard bool) (int, bool, error) {
 	if len(evs) == 0 {
 		return 0, false, nil
 	}
@@ -1079,6 +1198,15 @@ func (s *Service) applyEvents(ctx context.Context, mb *domain.Mailbox, st *index
 	processed := 0
 	changed := false
 	err := s.opts.Store.InTx(ctx, func(tx domain.Store) error {
+		if guard {
+			ok, err := mutationgen.StillCurrent(ctx, tx, mb.ID, expectedGen)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				return errStaleMutationGeneration
+			}
+		}
 		for i := range evs {
 			ev := evs[i]
 			switch ev.Kind {
@@ -1203,12 +1331,19 @@ func (s *Service) applyEvents(ctx context.Context, mb *domain.Mailbox, st *index
 // baseline. For Gmail's mailbox-wide stream the whole row is stale; for a
 // folder-scoped stream only that folder membership is dropped so a message
 // still present in another folder survives.
-func (s *Service) pruneStaleBaseline(ctx context.Context, mb *domain.Mailbox, st *indexState, folder folderState) (bool, error) {
+func (s *Service) pruneStaleBaseline(ctx context.Context, mb *domain.Mailbox, st *indexState, folder folderState, expectedGen int64) (bool, error) {
 	if folder.BaselineStartedAt.IsZero() {
 		return false, nil
 	}
 	changed := false
 	err := s.opts.Store.InTx(ctx, func(tx domain.Store) error {
+		ok, err := mutationgen.StillCurrent(ctx, tx, mb.ID, expectedGen)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return errStaleMutationGeneration
+		}
 		var beforeTime time.Time
 		beforeID := ""
 		for pages := 0; pages < 10000; pages++ {

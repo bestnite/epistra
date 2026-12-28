@@ -1,7 +1,7 @@
 import type { SettingsResponse } from './types';
 
 export interface ResourceEvent {
-  kind: 'reset' | 'mail' | 'settings' | 'mailboxes' | 'drafts' | 'messages' | 'resume' | 'purge';
+  kind: 'reset' | 'mail' | 'settings' | 'mailboxes' | 'drafts' | 'messages' | 'mutations' | 'resume' | 'purge';
   mailboxId?: string;
   ids?: string[];
   op?: string;

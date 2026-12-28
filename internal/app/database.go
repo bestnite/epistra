@@ -362,7 +362,7 @@ var knownAppTables = map[string]bool{
 	"destinations": true, "rules": true, "notification_jobs": true, "notify_links": true,
 	"sessions": true, "oauth_states": true, "unsubscribe_attempts": true,
 	"receipts": true, "content_jobs": true, "mcp_tokens": true, "schema_migrations": true,
-	"ai_summaries": true, "ai_config": true,
+	"ai_summaries": true, "ai_config": true, "mutation_jobs": true,
 	// SQLite FTS5 search index and its shadow tables are owned by the store;
 	// they must not make an otherwise valid application database look foreign.
 	"message_search_fts": true, "message_search_fts_data": true, "message_search_fts_idx": true,
@@ -374,7 +374,7 @@ var knownDataTables = []string{
 	"sync_states", "arrivals", "settings", "drafts", "uploads", "send_attempts",
 	"destinations", "rules", "notification_jobs", "notify_links", "sessions",
 	"oauth_states", "unsubscribe_attempts", "receipts",
-	"content_jobs", "mcp_tokens", "ai_summaries", "ai_config",
+	"content_jobs", "mcp_tokens", "ai_summaries", "ai_config", "mutation_jobs",
 }
 
 type dbInspection struct {

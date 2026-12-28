@@ -35,7 +35,7 @@ class SessionResources {
       this.channel = new BroadcastChannel('mail-resource-changes');
       this.channel.onmessage = ({ data }) => {
         if (data?.kind === 'reset') return onLogout();
-        if (['mailboxes', 'purge', 'settings', 'drafts', 'mail'].includes(data?.kind)) {
+        if (['mailboxes', 'purge', 'settings', 'drafts', 'mail', 'mutations'].includes(data?.kind)) {
           this.apply({ kind: data.kind, mailboxId: data.mailboxId, op: data.op, ids: data.ids });
         }
       };

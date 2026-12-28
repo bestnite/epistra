@@ -2424,5 +2424,9 @@ export const zhTW: Record<MessageKey, string> = {
   'compose.ai.error.truncated': 'AI 回傳內容不完整，未套用；請重試或縮短內容。',
   'compose.ai.error.apply': "無法套用 AI 結果，請重試。",
   'compose.ai.error.empty': "沒有可潤色的正文或選取範圍。",
+  'actions.mutationFailed': '郵件操作失敗：{reason}',
+  'list.batchQueuedAll': '已加入佇列：{ok} 封郵件。',
+  'list.batchQueuedResult': '已加入佇列 {ok} 封，{failed} 封被拒絕。',
+  'related.queued': '已加入佇列 {ok} 封，{failed} 封失敗。',
 
 };

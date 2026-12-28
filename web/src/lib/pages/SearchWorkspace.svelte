@@ -1,11 +1,13 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
   import {
-    api, type MailboxView, type MessageRow, type ProviderSearchGroup, type ProviderSearchQuery
+    api, type MailboxView, type MessageRow, type MutationJob, type ProviderSearchGroup, type ProviderSearchQuery
   } from '$lib/api';
   import { t, localizeError, hasKey, currentLocale } from '$lib/i18n/index.svelte';
   import { saveScroll, readScroll } from '$lib/state.svelte';
   import { resources } from '$lib/resources.svelte';
+  import { mutationQueue } from '$lib/mutations.svelte';
+  import { applyMutationToRows } from '$lib/inbox-cache';
   import { router } from '$lib/router.svelte';
   import { cn, formatDate, formatMessageDate } from '$lib/utils';
   import { clock } from '$lib/clock.svelte';
@@ -136,10 +138,16 @@
         if (!merged.has(key)) merged.set(key, m);
       }
     }
-    return [...merged.values()].sort((a, b) => {
+    let rows = [...merged.values()].sort((a, b) => {
       const diff = new Date(b.receivedAt).getTime() - new Date(a.receivedAt).getTime();
       return diff !== 0 ? diff : b.id.localeCompare(a.id);
     });
+    for (const job of mutationQueue.jobs) {
+      if (!job.messageId || !job.op) continue;
+      if (!['read', 'unread', 'flag', 'unflag', 'archive', 'trash', 'move', 'junk', 'not_junk'].includes(job.op)) continue;
+      rows = applyMutationToRows(rows, 'all', job.op, [job.messageId]);
+    }
+    return rows;
   });
   const providerHasFailure = $derived(providerGroups.some((g) => g.status !== 'ok'));
   const resultCountLabel = $derived.by(() => {
@@ -150,12 +158,40 @@
     }
     if (localBodyBlocked) return '';
     if (localTotal !== undefined) return t('search.resultsCount', { count: localTotal });
-    return localLoaded ? t('search.localShownCount', { count: localResults.length }) : '';
+    return localLoaded ? t('search.localShownCount', { count: visibleResults.length }) : '';
   });
 
   onMount(() => {
+    const releaseMutations = mutationQueue.retain();
+    const stopMutations = mutationQueue.onTerminal((job, outcome) => {
+      if (outcome !== 'succeeded') return;
+      applyConfirmedSearchMutation(job);
+    });
     void init();
+    return () => {
+      stopMutations();
+      releaseMutations();
+    };
   });
+
+  function applyConfirmedSearchMutation(job: MutationJob) {
+    const id = job.messageId;
+    if (!id) return;
+    const updateRow = (m: MessageRow): MessageRow | null => {
+      if (m.id !== id) return m;
+      if (job.op === 'read') return { ...m, unread: false };
+      if (job.op === 'unread') return { ...m, unread: true };
+      if (job.op === 'flag') return { ...m, flagged: true };
+      if (job.op === 'unflag') return { ...m, flagged: false };
+      if (job.op === 'archive' || job.op === 'trash' || job.op === 'move' || job.op === 'junk' || job.op === 'not_junk') return null;
+      return m;
+    };
+    localResults = localResults.map(updateRow).filter((m): m is MessageRow => m !== null);
+    providerGroups = providerGroups.map((g) => ({
+      ...g,
+      messages: g.messages.map(updateRow).filter((m): m is MessageRow => m !== null)
+    }));
+  }
 
   async function init() {
     try {
@@ -581,20 +617,8 @@
       openMessage(ev.id);
       return;
     }
-    const updateRow = (m: MessageRow): MessageRow | null => {
-      if (m.id !== ev.id) return m;
-      if (ev.op === 'read') return { ...m, unread: false };
-      if (ev.op === 'unread') return { ...m, unread: true };
-      if (ev.op === 'flag') return { ...m, flagged: true };
-      if (ev.op === 'unflag') return { ...m, flagged: false };
-      if (ev.op === 'archive' || ev.op === 'trash' || ev.op === 'move') return null;
-      return m;
-    };
-    localResults = localResults.map(updateRow).filter((m): m is MessageRow => m !== null);
-    providerGroups = providerGroups.map((g) => ({
-      ...g,
-      messages: g.messages.map(updateRow).filter((m): m is MessageRow => m !== null)
-    }));
+    // Search results follow pending queue jobs as an overlay; confirmed
+    // changes are folded into the stored rows when the job succeeds.
   }
 
   function providerFilterLabel(key: string): string {

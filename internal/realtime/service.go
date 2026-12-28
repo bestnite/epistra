@@ -22,6 +22,7 @@ import (
 	"mail/internal/flagsrefresh"
 	"mail/internal/flagsync"
 	"mail/internal/mailauth"
+	"mail/internal/mutationgen"
 	"mail/internal/viewstate"
 )
 
@@ -924,8 +925,17 @@ func (s *Service) refreshGraphMessageFlags(ctx context.Context, mailboxID, messa
 		s.hintInbox(mailboxID)
 		return
 	}
+	gen, err := mutationgen.Read(ctx, s.opts.Store, mailboxID)
+	if err != nil {
+		s.hintInbox(mailboxID)
+		return
+	}
 	state, found, err := fetcher.FetchMessageFlagState(ctx, messageID)
 	if err != nil {
+		s.hintInbox(mailboxID)
+		return
+	}
+	if current, cerr := mutationgen.StillCurrent(ctx, s.opts.Store, mailboxID, gen); cerr != nil || !current {
 		s.hintInbox(mailboxID)
 		return
 	}
@@ -933,8 +943,14 @@ func (s *Service) refreshGraphMessageFlags(ctx context.Context, mailboxID, messa
 		return
 	}
 	snapshot := domain.FolderFlagSnapshot{Flags: []domain.MessageFlagState{state}}
-	res, err := (flagsync.Applier{Store: s.opts.Store, Now: s.now}).Apply(ctx, mailboxID, state.FolderID, snapshot)
+	res, current, err := (flagsync.Applier{Store: s.opts.Store, Now: s.now}).ApplyIfCurrent(ctx, mailboxID, state.FolderID, snapshot, gen)
 	if err != nil {
+		s.hintInbox(mailboxID)
+		return
+	}
+	if !current {
+		// The single-message response was requested before a confirmed local
+		// mutation completed; discard it and recalibrate from the inbox delta.
 		s.hintInbox(mailboxID)
 		return
 	}
@@ -943,10 +959,20 @@ func (s *Service) refreshGraphMessageFlags(ctx context.Context, mailboxID, messa
 	}
 	s.emit(mailboxID, "messages-changed")
 	if reader, ok := prov.(domain.FolderCountReader); ok {
+		countsGen, gerr := mutationgen.Read(ctx, s.opts.Store, mailboxID)
+		if gerr != nil {
+			s.hintInbox(mailboxID)
+			return
+		}
 		folders, ferr := reader.FolderCounts(ctx)
 		if ferr == nil {
-			if changed, serr := flagsync.SyncFolderCounts(ctx, s.opts.Store, folders, mailboxID, s.now()); serr == nil && changed {
-				s.emit(mailboxID, "messages-changed")
+			changed, current, serr := flagsync.SyncFolderCountsIfCurrent(ctx, s.opts.Store, folders, mailboxID, countsGen, s.now())
+			if serr == nil {
+				if !current {
+					s.hintInbox(mailboxID)
+				} else if changed {
+					s.emit(mailboxID, "messages-changed")
+				}
 			}
 		}
 	}

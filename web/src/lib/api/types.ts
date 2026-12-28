@@ -395,6 +395,71 @@ export interface MutationResult {
   unsupported?: boolean;
 }
 
+export type MutationOp =
+  | 'read'
+  | 'unread'
+  | 'flag'
+  | 'unflag'
+  | 'archive'
+  | 'trash'
+  | 'junk'
+  | 'not_junk'
+  | 'move'
+  | 'add_label'
+  | 'remove_label';
+
+export interface MutationEnqueueInput {
+  requestId?: string;
+  ids?: string[];
+  id?: string;
+  op: MutationOp;
+  folderId?: string;
+}
+
+export interface MutationEnqueueResult {
+  id: string;
+  status: 'queued' | 'rejected';
+  jobId?: string;
+  error?: string;
+  unsupported?: boolean;
+}
+
+export interface MutationsResponse {
+  requestId?: string;
+  results: MutationEnqueueResult[];
+}
+
+export type MutationJobState =
+  | 'pending'
+  | 'running'
+  | 'retry'
+  | 'succeeded'
+  | 'failed'
+  | 'unknown'
+  | 'superseded';
+
+export interface MutationJob {
+  id: string;
+  requestId?: string;
+  mailboxId: string;
+  messageId: string;
+  providerId: string;
+  op: MutationOp | string;
+  folderId?: string;
+  state: MutationJobState | string;
+  attempts: number;
+  error?: string;
+  unsupported?: boolean;
+  nextAttemptAt?: string;
+  createdAt: string;
+  updatedAt: string;
+  finishedAt?: string;
+}
+
+export interface MutationJobsResponse {
+  jobs: MutationJob[];
+}
+
 export interface UnsubscribeAttempt {
   id: string;
   mailboxId?: string;

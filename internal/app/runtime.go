@@ -31,6 +31,7 @@ import (
 	"mail/internal/mail/factory"
 	"mail/internal/mail/oauth"
 	"mail/internal/mailauth"
+	"mail/internal/mutations"
 	"mail/internal/notifications"
 	"mail/internal/offline"
 	"mail/internal/outbound"
@@ -69,6 +70,7 @@ type Core struct {
 	Realtime    *realtime.Service
 	Views       *viewstate.Service
 	AI          *ai.Service
+	Mutations   *mutations.Service
 
 	bgCancel context.CancelFunc
 	bgWG     sync.WaitGroup
@@ -356,6 +358,15 @@ func (r *Runtime) assembleCore(profile *bootstrap.Profile, st domain.Store, ciph
 	})
 	fac.SetAuthFailures(authFailures)
 	throttle := mailsync.NewThrottle(4, 2)
+	mutationSvc := mutations.New(mutations.Options{
+		Store:        st,
+		Settings:     set,
+		Providers:    fac,
+		Limiter:      throttle,
+		Events:       r.events,
+		AuthFailures: authFailures,
+		Paused:       r.Paused,
+	})
 	headerIndexSvc := headerindex.New(headerindex.Options{
 		Store:        st,
 		Providers:    fac,
@@ -440,6 +451,7 @@ func (r *Runtime) assembleCore(profile *bootstrap.Profile, st domain.Store, ciph
 		Realtime:    realtimeSvc,
 		Views:       viewsSvc,
 		AI:          aiSvc,
+		Mutations:   mutationSvc,
 	}, nil
 }
 
@@ -456,6 +468,11 @@ func (r *Runtime) runStartupRecovery(ctx context.Context, core *Core) error {
 	// be in flight, so recover every such row.
 	if _, err := core.Notify.RecoverInterrupted(rctx, time.Now().Add(time.Second)); err != nil {
 		return err
+	}
+	if core.Mutations != nil {
+		if err := core.Mutations.RecoverInterrupted(rctx); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -475,7 +492,11 @@ func (r *Runtime) startCoreWorkers(core *Core) {
 	bgCtx, cancel := context.WithCancel(r.baseCtx)
 	core.bgCancel = cancel
 	maintenance := newMaintenanceWorker(r, core)
-	core.bgWG.Add(6)
+	core.bgWG.Add(7)
+	go func() {
+		defer core.bgWG.Done()
+		core.Mutations.Run(bgCtx)
+	}()
 	go func() {
 		defer core.bgWG.Done()
 		core.Sync.Run(bgCtx)

@@ -2424,5 +2424,9 @@ export const fr: Record<MessageKey, string> = {
   'compose.ai.error.truncated': 'La réponse de l’IA était incomplète et n’a pas été appliquée. Réessayez ou raccourcissez le contenu.',
   'compose.ai.error.apply': "Impossible d’appliquer le résultat IA. Réessayez.",
   'compose.ai.error.empty': "Aucun texte ni sélection à corriger.",
+  'actions.mutationFailed': 'Échec de l’opération sur le message : {reason}',
+  'list.batchQueuedAll': '{ok} messages mis en file.',
+  'list.batchQueuedResult': '{ok} mis en file, {failed} rejetés.',
+  'related.queued': '{ok} mis en file, {failed} échoués.',
 
 };

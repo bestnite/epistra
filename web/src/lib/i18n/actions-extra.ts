@@ -29,6 +29,10 @@ export const actionsZhCN = {
   'actions.movedTo': '已移动到“{folder}”',
   'actions.listLoading': '正在加载邮件…',
   'actions.batchJunk': '标记为垃圾邮件',
+  'actions.mutationFailed': '邮件操作失败：{reason}',
+  'list.batchQueuedAll': '已加入队列：{ok} 封邮件。',
+  'list.batchQueuedResult': '已加入队列 {ok} 封，{failed} 封被拒绝。',
+  'related.queued': '已加入队列 {ok} 封，{failed} 封失败。',
 } as const;
 
 export type ActionsExtraKey = keyof typeof actionsZhCN;
@@ -63,4 +67,8 @@ export const actionsEn: Record<ActionsExtraKey, string> = {
   'actions.movedTo': 'Moved to “{folder}”',
   'actions.listLoading': 'Loading messages…',
   'actions.batchJunk': 'Mark as junk',
+  'actions.mutationFailed': 'Message action failed: {reason}',
+  'list.batchQueuedAll': '{ok} messages queued.',
+  'list.batchQueuedResult': '{ok} queued, {failed} rejected.',
+  'related.queued': '{ok} queued, {failed} failed.',
 };

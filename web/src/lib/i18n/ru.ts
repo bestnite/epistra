@@ -2424,5 +2424,9 @@ export const ru: Record<MessageKey, string> = {
   'compose.ai.error.truncated': 'Ответ ИИ неполный и не был применён. Повторите попытку или сократите текст.',
   'compose.ai.error.apply': "Не удалось применить результат ИИ. Повторите попытку.",
   'compose.ai.error.empty': "Нет текста или выделения для исправления.",
+  'actions.mutationFailed': 'Ошибка действия с письмом: {reason}',
+  'list.batchQueuedAll': 'Писем в очереди: {ok}.',
+  'list.batchQueuedResult': 'В очереди: {ok}, отклонено: {failed}.',
+  'related.queued': 'В очереди: {ok}, ошибок: {failed}.',
 
 };

@@ -2424,5 +2424,9 @@ export const ptBR: Record<MessageKey, string> = {
   'compose.ai.error.truncated': 'A resposta da IA ficou incompleta e não foi aplicada. Tente novamente ou encurte o conteúdo.',
   'compose.ai.error.apply': "Não foi possível aplicar o resultado da IA. Tente novamente.",
   'compose.ai.error.empty': "Não há texto nem seleção para corrigir.",
+  'actions.mutationFailed': 'Falha na ação da mensagem: {reason}',
+  'list.batchQueuedAll': '{ok} mensagens na fila.',
+  'list.batchQueuedResult': '{ok} na fila, {failed} rejeitadas.',
+  'related.queued': '{ok} na fila, {failed} falharam.',
 
 };

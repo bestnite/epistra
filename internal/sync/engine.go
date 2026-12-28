@@ -11,6 +11,7 @@ import (
 
 	"mail/internal/domain"
 	"mail/internal/flagsync"
+	"mail/internal/mutationgen"
 	"mail/internal/notifications"
 	"mail/internal/settings"
 )
@@ -22,6 +23,7 @@ const (
 	maxSyncPages     = 1000
 	maxBackfillPages = 50
 	backfillPageSize = 100
+	staleRetryDelay  = time.Second
 )
 
 type categoryError struct {
@@ -147,6 +149,28 @@ func (s *Scheduler) arrivalSettingsSnapshot(ctx context.Context, mailboxID strin
 		return nil, err
 	}
 	return &snap, nil
+}
+
+// mutationGen reads the mailbox mutation generation used to reject provider
+// snapshots that were requested before a confirmed local mutation completed.
+func (s *Scheduler) mutationGen(ctx context.Context, mailboxID string) (int64, error) {
+	ds, ok := s.store.(domain.Store)
+	if !ok {
+		return 0, nil
+	}
+	return mutationgen.Read(ctx, ds, mailboxID)
+}
+
+func (s *Scheduler) mutationStillCurrent(ctx context.Context, mailboxID string, expected int64) (bool, error) {
+	ds, ok := s.store.(domain.Store)
+	if !ok {
+		return true, nil
+	}
+	return mutationgen.StillCurrent(ctx, ds, mailboxID, expected)
+}
+
+func (s *Scheduler) failStaleSnapshot(ctx context.Context, mailboxID, folderID string, now time.Time, interval time.Duration) error {
+	return s.recordFailure(ctx, mailboxID, folderID, now, interval, "stale_generation", staleRetryDelay, true)
 }
 
 func (s *Scheduler) requestTimeout(ctx context.Context) time.Duration {
@@ -461,6 +485,10 @@ func (s *Scheduler) runBaselinePages(ctx context.Context, mb *domain.Mailbox, pr
 			Limit:     100,
 			Now:       now,
 		}
+		gen, err := s.mutationGen(ctx, mb.ID)
+		if err != nil {
+			return err
+		}
 		callCtx, cancel := s.withRequestTimeout(ctx)
 		res, err := provider.SyncPage(callCtx, req)
 		cancel()
@@ -470,6 +498,13 @@ func (s *Scheduler) runBaselinePages(ctx context.Context, mb *domain.Mailbox, pr
 			}
 			cat, hint, has := classifyProviderError(err)
 			return s.recordFailure(ctx, mb.ID, inbox.ProviderID, now, interval, cat, hint, has)
+		}
+		current, err := s.mutationStillCurrent(ctx, mb.ID, gen)
+		if err != nil {
+			return err
+		}
+		if !current {
+			return s.failStaleSnapshot(ctx, mb.ID, inbox.ProviderID, now, interval)
 		}
 		if res.NeedRebuild {
 			if rebuildDepth >= 1 {
@@ -484,7 +519,16 @@ func (s *Scheduler) runBaselinePages(ctx context.Context, mb *domain.Mailbox, pr
 		}
 		if len(res.Events) > 0 {
 			events := res.Events
+			stale := false
 			err := s.store.InTx(ctx, func(st domain.Store) error {
+				ok, cerr := mutationgen.StillCurrent(ctx, st, mb.ID, gen)
+				if cerr != nil {
+					return cerr
+				}
+				if !ok {
+					stale = true
+					return nil
+				}
 				for i := range events {
 					if err := s.applyBaselineEvent(ctx, st, mb, inbox, now, &events[i]); err != nil {
 						return err
@@ -500,6 +544,9 @@ func (s *Scheduler) runBaselinePages(ctx context.Context, mb *domain.Mailbox, pr
 					return s.recordFailure(ctx, mb.ID, inbox.ProviderID, now, interval, "invalid_event", 0, false)
 				}
 				return s.recordFailure(ctx, mb.ID, inbox.ProviderID, now, interval, "apply_failed", 0, false)
+			}
+			if stale {
+				return s.failStaleSnapshot(ctx, mb.ID, inbox.ProviderID, now, interval)
 			}
 		}
 		s.advanceProgress(mb.ID, len(res.Events), 1)
@@ -659,6 +706,10 @@ func (s *Scheduler) runIncremental(ctx context.Context, mb *domain.Mailbox, prov
 			Now:       now,
 			Overlap:   overlap,
 		}
+		gen, err := s.mutationGen(ctx, mb.ID)
+		if err != nil {
+			return err
+		}
 		callCtx, cancel := s.withRequestTimeout(ctx)
 		res, err := provider.SyncPage(callCtx, req)
 		cancel()
@@ -668,6 +719,18 @@ func (s *Scheduler) runIncremental(ctx context.Context, mb *domain.Mailbox, prov
 			}
 			cat, hint, has := classifyProviderError(err)
 			return s.recordFailure(ctx, mb.ID, inbox.ProviderID, now, interval, cat, hint, has)
+		}
+		// A confirmed local mutation may have landed while the provider page
+		// was in flight. Replaying this stale page would overwrite the newer
+		// local state, so keep the old cursor and retry after a short delay.
+		// The arrival ledger dedupes notifications when a message is fetched
+		// again from the same cursor.
+		current, err := s.mutationStillCurrent(ctx, mb.ID, gen)
+		if err != nil {
+			return err
+		}
+		if !current {
+			return s.failStaleSnapshot(ctx, mb.ID, inbox.ProviderID, now, interval)
 		}
 		if res.NeedRebuild {
 			note := sanitizedReason(res.RebuildReason, "rebuild_requested")
@@ -693,7 +756,16 @@ func (s *Scheduler) runIncremental(ctx context.Context, mb *domain.Mailbox, prov
 					prefetchBodies = v
 				}
 			}
+			stale := false
 			err := s.store.InTx(ctx, func(st domain.Store) error {
+				ok, cerr := mutationgen.StillCurrent(ctx, st, mb.ID, gen)
+				if cerr != nil {
+					return cerr
+				}
+				if !ok {
+					stale = true
+					return nil
+				}
 				for i := range events {
 					if err := s.applyIncrementalEvent(ctx, st, mb, inbox, now, overlap, previousSuccess, settingsSnap, prefetchBodies, &events[i]); err != nil {
 						return err
@@ -709,6 +781,9 @@ func (s *Scheduler) runIncremental(ctx context.Context, mb *domain.Mailbox, prov
 					return s.recordFailure(ctx, mb.ID, inbox.ProviderID, now, interval, "invalid_event", 0, false)
 				}
 				return s.recordFailure(ctx, mb.ID, inbox.ProviderID, now, interval, "apply_failed", 0, false)
+			}
+			if stale {
+				return s.failStaleSnapshot(ctx, mb.ID, inbox.ProviderID, now, interval)
 			}
 			if hasIncrementalUpdate(events) {
 				s.refreshFolderCounts(ctx, mb, provider, now)
@@ -735,7 +810,16 @@ func (s *Scheduler) runIncremental(ctx context.Context, mb *domain.Mailbox, prov
 		if curInterval, ierr := s.interval(ctx, mb.ID); ierr == nil {
 			successInterval = curInterval
 		}
+		stale := false
 		err = s.store.InTx(ctx, func(st domain.Store) error {
+			ok, cerr := mutationgen.StillCurrent(ctx, st, mb.ID, gen)
+			if cerr != nil {
+				return cerr
+			}
+			if !ok {
+				stale = true
+				return nil
+			}
 			states, err := st.SyncStates().ListSyncStates(ctx, mb.ID)
 			if err != nil {
 				return err
@@ -764,6 +848,9 @@ func (s *Scheduler) runIncremental(ctx context.Context, mb *domain.Mailbox, prov
 		if err != nil {
 			return err
 		}
+		if stale {
+			return s.failStaleSnapshot(ctx, mb.ID, inbox.ProviderID, now, interval)
+		}
 		if reconcileDue {
 			if err := metaSet(ctx, s.store.Meta(), reconcileKey(mb.ID), strconv.FormatInt(now.UnixMilli(), 10)); err != nil {
 				return err
@@ -788,6 +875,13 @@ func inboxFlagVersionKey(mailboxID string) string { return "sync.flagversion." +
 // advertise a cheap flag version skip the full scan when nothing changed, and
 // periodic reconcile passes force a full scan.
 func (s *Scheduler) syncInboxFlags(ctx context.Context, mb *domain.Mailbox, inbox *domain.Folder, provider domain.Provider, force bool) {
+	gen, err := s.mutationGen(ctx, mb.ID)
+	if err != nil {
+		if ctx.Err() == nil {
+			log.Printf("sync: mailbox %s flag generation unavailable: %v", mb.ID, err)
+		}
+		return
+	}
 	if conditional, ok := provider.(conditionalFlagSnapshotter); ok {
 		versionKey := inboxFlagVersionKey(mb.ID)
 		stored, _, err := metaGet(ctx, s.store.Meta(), versionKey)
@@ -806,20 +900,37 @@ func (s *Scheduler) syncInboxFlags(ctx context.Context, mb *domain.Mailbox, inbo
 			}
 			return
 		}
+		// Do not apply a snapshot or advance the stored flag version when a
+		// confirmed local mutation completed while the request was in flight.
+		current, err := s.mutationStillCurrent(ctx, mb.ID, gen)
+		if err != nil {
+			if ctx.Err() == nil {
+				log.Printf("sync: mailbox %s flag generation check failed: %v", mb.ID, err)
+			}
+			return
+		}
+		if !current {
+			return
+		}
 		if !changed {
 			if nextVersion != "" && nextVersion != stored {
-				if err := metaSet(ctx, s.store.Meta(), versionKey, nextVersion); err != nil && ctx.Err() == nil {
-					log.Printf("sync: mailbox %s flag version store failed: %v", mb.ID, err)
+				if cur, cerr := s.mutationStillCurrent(ctx, mb.ID, gen); cerr == nil && cur {
+					if err := metaSet(ctx, s.store.Meta(), versionKey, nextVersion); err != nil && ctx.Err() == nil {
+						log.Printf("sync: mailbox %s flag version store failed: %v", mb.ID, err)
+					}
 				}
 			}
 			return
 		}
 		applier := flagsync.Applier{Store: s.store, Now: s.clock}
-		res, err := applier.Apply(ctx, mb.ID, inbox.ProviderID, snapshot)
+		res, current, err := applier.ApplyIfCurrent(ctx, mb.ID, inbox.ProviderID, snapshot, gen)
 		if err != nil {
 			if ctx.Err() == nil {
 				log.Printf("sync: mailbox %s apply flag snapshot failed: %v", mb.ID, err)
 			}
+			return
+		}
+		if !current {
 			return
 		}
 		if res.Changed && s.opts.Events != nil {
@@ -827,6 +938,11 @@ func (s *Scheduler) syncInboxFlags(ctx context.Context, mb *domain.Mailbox, inbo
 				"mailboxId": mb.ID,
 				"reason":    "messages-changed",
 			})
+		}
+		if cur, cerr := s.mutationStillCurrent(ctx, mb.ID, gen); cerr != nil || !cur {
+			// The snapshot was applied before a later mutation; keep the old
+			// version so the next pass re-reads authoritative provider state.
+			return
 		}
 		if nextVersion != "" {
 			if err := metaSet(ctx, s.store.Meta(), versionKey, nextVersion); err != nil {
@@ -852,12 +968,25 @@ func (s *Scheduler) syncInboxFlags(ctx context.Context, mb *domain.Mailbox, inbo
 		}
 		return
 	}
+	current, err := s.mutationStillCurrent(ctx, mb.ID, gen)
+	if err != nil {
+		if ctx.Err() == nil {
+			log.Printf("sync: mailbox %s flag generation check failed: %v", mb.ID, err)
+		}
+		return
+	}
+	if !current {
+		return
+	}
 	applier := flagsync.Applier{Store: s.store, Now: s.clock}
-	res, err := applier.Apply(ctx, mb.ID, inbox.ProviderID, snapshot)
+	res, current, err := applier.ApplyIfCurrent(ctx, mb.ID, inbox.ProviderID, snapshot, gen)
 	if err != nil {
 		if ctx.Err() == nil {
 			log.Printf("sync: mailbox %s apply flag snapshot failed: %v", mb.ID, err)
 		}
+		return
+	}
+	if !current {
 		return
 	}
 	if res.Changed && s.opts.Events != nil {
@@ -885,6 +1014,13 @@ func (s *Scheduler) refreshFolderCounts(ctx context.Context, mb *domain.Mailbox,
 	if !ok {
 		return
 	}
+	gen, err := s.mutationGen(ctx, mb.ID)
+	if err != nil {
+		if ctx.Err() == nil {
+			log.Printf("sync: mailbox %s folder count generation unavailable: %v", mb.ID, err)
+		}
+		return
+	}
 	callCtx, cancel := s.withRequestTimeout(ctx)
 	folders, err := reader.FolderCounts(callCtx)
 	cancel()
@@ -894,11 +1030,17 @@ func (s *Scheduler) refreshFolderCounts(ctx context.Context, mb *domain.Mailbox,
 		}
 		return
 	}
-	_, err = flagsync.SyncFolderCounts(ctx, s.store, folders, mb.ID, now)
+	changed, current, err := flagsync.SyncFolderCountsIfCurrent(ctx, s.store, folders, mb.ID, gen, now)
 	if err != nil {
 		if ctx.Err() == nil {
 			log.Printf("sync: mailbox %s apply folder counts failed: %v", mb.ID, err)
 		}
+		return
+	}
+	_ = changed
+	if !current && ctx.Err() == nil {
+		// Stale counts are skipped; the next incremental update retries.
+		log.Printf("sync: mailbox %s skipped stale folder counts", mb.ID)
 	}
 }
 

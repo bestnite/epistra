@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
-	"fmt"
 	"mime"
 	"net/http"
 	"strconv"
@@ -17,6 +16,7 @@ import (
 
 	"mail/internal/app"
 	"mail/internal/domain"
+	"mail/internal/mutations"
 	"mail/internal/reader"
 )
 
@@ -659,33 +659,15 @@ type messagesMutateOutput struct {
 }
 
 func validMutationOp(op string) bool {
-	switch op {
-	case "read", "unread", "flag", "unflag", "archive", "trash", "junk", "not_junk", "move", "add_label", "remove_label":
-		return true
-	}
-	return false
+	return mutations.ValidOp(op)
 }
 
 func mutationNeedsFolder(op string) bool {
-	return op == "move" || op == "add_label" || op == "remove_label"
+	return mutations.NeedsFolder(op)
 }
 
 func mutationSupported(caps domain.CapabilitySet, op string) bool {
-	switch op {
-	case "read", "unread", "flag", "unflag":
-		return caps.Flags
-	case "archive":
-		return caps.Archive
-	case "trash":
-		return caps.Trash
-	case "junk", "not_junk":
-		return caps.Junk
-	case "move":
-		return caps.Move
-	case "add_label", "remove_label":
-		return caps.Labels
-	}
-	return false
+	return mutations.Supported(caps, op)
 }
 
 // mailboxProviderFactory is the subset of the provider factory used by the
@@ -712,516 +694,53 @@ func (s *Server) mutateMessages(ctx context.Context, core *app.Core, body messag
 	return s.mutateMessagesWithFactory(ctx, core, factory, body)
 }
 
-// mutateMessagesWithFactory is the injectable batch mutation implementation.
+// mutateMessagesWithFactory is the injectable synchronous mutation wrapper.
+// It delegates to the shared mutations service so HTTP and MCP use the same
+// validation, provider batching and cache settlement path.
 func (s *Server) mutateMessagesWithFactory(ctx context.Context, core *app.Core, factory mailboxProviderFactory, body messagesMutateBody) (*messagesMutateOutput, error) {
-	op := strings.ToLower(strings.TrimSpace(body.Op))
-	folderID := strings.TrimSpace(body.FolderID)
-	var fields []domain.FieldError
-	if !validMutationOp(op) {
-		fields = append(fields, domain.FieldError{Field: "op", Message: "op is not supported"})
-	}
-	if mutationNeedsFolder(op) {
-		if folderID == "" {
-			fields = append(fields, domain.FieldError{Field: "folderId", Message: "folderId is required for this operation"})
-		} else if len(folderID) > mailMaxFieldLen || mailHasControl(folderID) {
-			fields = append(fields, domain.FieldError{Field: "folderId", Message: "folderId is invalid"})
-		}
-	}
-	rawIDs := append([]string(nil), body.IDs...)
-	if single := strings.TrimSpace(body.ID); single != "" {
-		found := false
-		for _, id := range rawIDs {
-			if strings.TrimSpace(id) == single {
-				found = true
-				break
-			}
-		}
-		if !found {
-			rawIDs = append(rawIDs, single)
-		}
-	}
-	ids := make([]string, 0, len(rawIDs))
-	seen := make(map[string]bool, len(rawIDs))
-	for _, id := range rawIDs {
-		id = strings.TrimSpace(id)
-		if id == "" {
-			fields = append(fields, domain.FieldError{Field: "ids", Message: "message ids must not be empty"})
-			continue
-		}
-		if len(id) > 1024 || mailHasControl(id) {
-			fields = append(fields, domain.FieldError{Field: "ids", Message: "message id is invalid"})
-			continue
-		}
-		if seen[id] {
-			continue
-		}
-		seen[id] = true
-		ids = append(ids, id)
-	}
-	if len(ids) == 0 {
-		fields = append(fields, domain.FieldError{Field: "ids", Message: "at least one message id is required"})
-	}
-	if len(ids) > mailMaxMutateIDs {
-		fields = append(fields, domain.FieldError{Field: "ids", Message: "at most 200 message ids are allowed"})
-	}
-	if len(fields) > 0 {
-		return nil, ValidationError(fields)
-	}
-
-	results := make([]mutationResult, len(ids))
-	sem := make(chan struct{}, 4)
-	var wg sync.WaitGroup
-
-	// All mutations for one mailbox share a group so batch-capable providers
-	// can apply the request through one provider instance. Providers without
-	// the optional BatchMutator capability keep the original per-message
-	// concurrency path inside mutateGroup.
-	type mutationGroup struct {
-		mailbox *domain.Mailbox
-		items   []queuedMutation
-	}
-	groupIndex := make(map[string]int)
-	var groups []mutationGroup
-	type mailboxLookup struct {
-		mailbox *domain.Mailbox
-		err     error
-	}
-	mailboxes := make(map[string]mailboxLookup)
-	lookupMailbox := func(mailboxID string) (*domain.Mailbox, error) {
-		if cached, ok := mailboxes[mailboxID]; ok {
-			return cached.mailbox, cached.err
-		}
-		mb, err := core.Store.Mailboxes().GetMailbox(ctx, mailboxID)
-		mailboxes[mailboxID] = mailboxLookup{mailbox: mb, err: err}
-		return mb, err
-	}
-	for idx, id := range ids {
-		res := mutationResult{ID: id}
-		mailboxID, providerID, perr := domain.ParseMessageID(id)
-		if perr != nil {
-			res.Error = "invalid_message_id"
-			results[idx] = res
-			continue
-		}
-		mb, err := lookupMailbox(mailboxID)
-		if err != nil || mb == nil {
-			if err != nil && !errors.Is(err, domain.ErrNotFound) {
-				res.Error = providerErrorCategory(err)
-			} else {
-				res.Error = "mailbox_not_found"
-			}
-			results[idx] = res
-			continue
-		}
-		if mb.State == domain.MailboxNeedsReauth {
-			res.Error = "reauthorization_required"
-			results[idx] = res
-			continue
-		}
-		item := queuedMutation{idx: idx, id: id, providerID: providerID}
-		if gi, exists := groupIndex[mb.ID]; exists {
-			groups[gi].items = append(groups[gi].items, item)
-			continue
-		}
-		groupIndex[mb.ID] = len(groups)
-		groups = append(groups, mutationGroup{mailbox: mb, items: []queuedMutation{item}})
-	}
-	for _, group := range groups {
-		wg.Add(1)
-		go func(group mutationGroup) {
-			defer wg.Done()
-			s.mutateGroup(ctx, core, factory, group.mailbox, group.items, op, folderID, sem, results)
-		}(group)
-	}
-	wg.Wait()
-	out := &messagesMutateOutput{}
-	out.Body.Results = results
-	return out, nil
-}
-
-type queuedMutation struct {
-	idx        int
-	id         string
-	providerID string
-}
-
-func (s *Server) mutateGroup(ctx context.Context, core *app.Core, factory mailboxProviderFactory, mb *domain.Mailbox, items []queuedMutation, op, folderID string, sem chan struct{}, results []mutationResult) {
-	if len(items) == 0 {
-		return
-	}
-	failGroup := func(code string, unsupported bool) {
-		for _, item := range items {
-			results[item.idx] = mutationResult{ID: item.id, Error: code, Unsupported: unsupported}
-		}
-	}
-	if factory == nil {
-		failGroup("unavailable", false)
-		return
-	}
-	providerFolderID := ""
-	if mutationNeedsFolder(op) {
-		folders, ferr := core.Store.Folders().ListFolders(ctx, mb.ID)
-		if ferr != nil {
-			failGroup(providerErrorCategory(ferr), false)
-			return
-		}
-		providerFolderID = resolveProviderFolderID(folders, folderID)
-		if providerFolderID == "" {
-			failGroup("invalid_folder", false)
-			return
-		}
-	}
-	mutation := domain.Mutation{Op: op, FolderID: providerFolderID}
-
-	sem <- struct{}{}
-	setupCtx, setupCancel := providerOpContext(ctx, core, mb.ID)
-	prov, err := factory.ForMailbox(setupCtx, mb)
-	if err != nil {
-		setupCancel()
-		<-sem
-		failGroup(providerErrorCategory(err), false)
-		return
-	}
-
-	if mutator, ok := prov.(domain.BatchMutator); ok && len(items) > 1 {
-		defer func() {
-			prov.Close()
-			setupCancel()
-			<-sem
-		}()
-		s.mutateBatchGroup(ctx, core, mb, prov, mutator, setupCtx, items, mutation, op, results)
-		return
-	}
-	if mb.Provider == domain.ProviderIMAP || len(items) == 1 {
-		defer func() {
-			prov.Close()
-			setupCancel()
-			<-sem
-		}()
-		s.mutateSequentialGroup(ctx, core, mb, prov, setupCtx, items, mutation, op, results, failGroup)
-		return
-	}
-	// Non-batch providers keep per-message concurrency and per-message
-	// providers. The probe provider serves the first item; the rest create
-	// their own instances under the same global concurrency limit.
-	setupCancel()
-	<-sem
-	var itemWG sync.WaitGroup
-	for i := range items {
-		itemWG.Add(1)
-		go func(i int, item queuedMutation) {
-			defer itemWG.Done()
-			sem <- struct{}{}
-			defer func() { <-sem }()
-			itemSetupCtx, itemSetupCancel := providerOpContext(ctx, core, mb.ID)
-			p := prov
-			if i > 0 {
-				var ferr error
-				p, ferr = factory.ForMailbox(itemSetupCtx, mb)
-				if ferr != nil {
-					itemSetupCancel()
-					results[item.idx] = mutationResult{ID: item.id, Error: providerErrorCategory(ferr)}
-					return
-				}
-			}
-			defer func() {
-				p.Close()
-				itemSetupCancel()
-			}()
-			s.mutateOneWithProvider(ctx, core, mb, p, itemSetupCtx, item, mutation, op, results)
-		}(i, items[i])
-	}
-	itemWG.Wait()
-}
-
-func (s *Server) mutateSequentialGroup(ctx context.Context, core *app.Core, mb *domain.Mailbox, prov domain.Provider, setupCtx context.Context, items []queuedMutation, mutation domain.Mutation, op string, results []mutationResult, failGroup func(string, bool)) {
-	// Keep the short-lived session tied to the request rather than one
-	// message's timeout; each item below gets its own operation deadline.
-	release, err := domain.BeginProviderSession(ctx, prov)
-	if err != nil {
-		failGroup(providerErrorCategory(err), false)
-		return
-	}
-	if release != nil {
-		defer release()
-	}
-	caps, err := prov.Capabilities(setupCtx)
-	if err != nil {
-		code := providerErrorCategory(err)
-		if code == "provider_error" {
-			code = "capabilities_unavailable"
-		}
-		failGroup(code, false)
-		return
-	}
-	if !mutationSupported(caps, op) {
-		failGroup("unsupported", true)
-		return
-	}
-	for _, item := range items {
-		s.mutateItem(ctx, core, mb, prov, item, mutation, op, results)
-	}
-}
-
-func (s *Server) mutateOneWithProvider(ctx context.Context, core *app.Core, mb *domain.Mailbox, prov domain.Provider, setupCtx context.Context, item queuedMutation, mutation domain.Mutation, op string, results []mutationResult) {
-	release, err := domain.BeginProviderSession(ctx, prov)
-	if err != nil {
-		results[item.idx] = mutationResult{ID: item.id, Error: providerErrorCategory(err)}
-		return
-	}
-	if release != nil {
-		defer release()
-	}
-	caps, err := prov.Capabilities(setupCtx)
-	if err != nil {
-		code := providerErrorCategory(err)
-		if code == "provider_error" {
-			code = "capabilities_unavailable"
-		}
-		results[item.idx] = mutationResult{ID: item.id, Error: code}
-		return
-	}
-	if !mutationSupported(caps, op) {
-		results[item.idx] = mutationResult{ID: item.id, Error: "unsupported", Unsupported: true}
-		return
-	}
-	s.mutateItem(ctx, core, mb, prov, item, mutation, op, results)
-}
-
-func (s *Server) mutateItem(ctx context.Context, core *app.Core, mb *domain.Mailbox, prov domain.Provider, item queuedMutation, mutation domain.Mutation, op string, results []mutationResult) {
-	opCtx, cancel := providerOpContext(ctx, core, mb.ID)
-	err := opCtx.Err()
-	if err == nil {
-		err = prov.Mutate(opCtx, item.providerID, mutation)
-	}
-	cancel()
-	s.recordMutationOutcome(ctx, core, mb.ID, op, item, mutation, err, results)
-}
-
-func (s *Server) mutateBatchGroup(ctx context.Context, core *app.Core, mb *domain.Mailbox, prov domain.Provider, mutator domain.BatchMutator, setupCtx context.Context, items []queuedMutation, mutation domain.Mutation, op string, results []mutationResult) {
-	// Keep the short-lived session tied to the request rather than one
-	// batch's timeout; the batch call below gets its own operation deadline.
-	release, err := domain.BeginProviderSession(ctx, prov)
-	if err != nil {
-		for _, item := range items {
-			results[item.idx] = mutationResult{ID: item.id, Error: providerErrorCategory(err)}
-		}
-		return
-	}
-	if release != nil {
-		defer release()
-	}
-	caps, err := prov.Capabilities(setupCtx)
-	if err != nil {
-		code := providerErrorCategory(err)
-		if code == "provider_error" {
-			code = "capabilities_unavailable"
-		}
-		for _, item := range items {
-			results[item.idx] = mutationResult{ID: item.id, Error: code}
-		}
-		return
-	}
-	if !mutationSupported(caps, op) {
-		for _, item := range items {
-			results[item.idx] = mutationResult{ID: item.id, Error: "unsupported", Unsupported: true}
-		}
-		return
-	}
-	providerIDs := make([]string, len(items))
-	for i, item := range items {
-		providerIDs[i] = item.providerID
-	}
-	opCtx, cancel := providerOpContext(ctx, core, mb.ID)
-	perItem, batchErr := mutator.MutateBatch(opCtx, providerIDs, mutation)
-	ctxErr := opCtx.Err()
-	cancel()
-	if len(perItem) == len(items) {
-		for i, item := range items {
-			s.recordMutationOutcome(ctx, core, mb.ID, op, item, mutation, perItem[i], results)
-		}
-		return
-	}
-	if ctxErr != nil {
-		batchErr = ctxErr
-	}
-	if batchErr == nil {
-		batchErr = fmt.Errorf("%w: provider batch mutation returned no results", domain.ErrUnavailable)
-	}
-	if mutationBatchFallbackAllowed(batchErr) {
-		for _, item := range items {
-			s.mutateItem(ctx, core, mb, prov, item, mutation, op, results)
-		}
-		return
-	}
-	for _, item := range items {
-		results[item.idx] = mutationResult{
-			ID:          item.id,
-			Error:       providerErrorCategory(batchErr),
-			Unsupported: errors.Is(batchErr, domain.ErrUnsupported),
-		}
-	}
-}
-
-func mutationBatchFallbackAllowed(err error) bool {
-	if err == nil {
-		return false
-	}
-	switch {
-	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
-		return false
-	case errors.Is(err, domain.ErrRateLimited), errors.Is(err, domain.ErrUnavailable):
-		return false
-	case errors.Is(err, domain.ErrUnauthorized), errors.Is(err, domain.ErrForbidden):
-		return false
-	}
-	return true
-}
-
-func (s *Server) recordMutationOutcome(ctx context.Context, core *app.Core, mailboxID, op string, item queuedMutation, mutation domain.Mutation, err error, results []mutationResult) {
-	res := mutationResult{ID: item.id}
-	if err != nil {
-		res.Error = providerErrorCategory(err)
-		res.Unsupported = errors.Is(err, domain.ErrUnsupported)
+	var svc *mutations.Service
+	if core != nil && core.Mutations != nil {
+		svc = core.Mutations
 	} else {
-		maintainMutationCacheWithFolder(ctx, core, item.id, mailboxID, op, mutation.FolderID)
-		res.OK = true
+		opts := mutations.Options{}
+		if core != nil {
+			opts.Store = core.Store
+			opts.Settings = core.Settings
+			if core.Factory != nil {
+				opts.Providers = core.Factory
+			}
+		}
+		svc = mutations.New(opts)
 	}
-	results[item.idx] = res
+	out, err := svc.ExecuteSyncWithFactory(ctx, factory, mutations.Input{
+		IDs: body.IDs, ID: body.ID, Op: body.Op, FolderID: body.FolderID,
+	})
+	if err != nil {
+		var validation *domain.ValidationError
+		if errors.As(err, &validation) {
+			return nil, ValidationError(validation.Fields)
+		}
+		return nil, err
+	}
+	resp := &messagesMutateOutput{}
+	resp.Body.Results = make([]mutationResult, len(out.Results))
+	for i, r := range out.Results {
+		resp.Body.Results[i] = mutationResult{ID: r.ID, OK: r.OK, Error: r.Error, Unsupported: r.Unsupported}
+	}
+	return resp, nil
 }
 
 func maintainMutationCache(ctx context.Context, core *app.Core, id, mailboxID, op string) {
 	maintainMutationCacheWithFolder(ctx, core, id, mailboxID, op, "")
 }
 
-type folderCountDelta struct {
-	unread int
-	total  int
-}
-
-func addFolderCountDelta(deltas map[string]folderCountDelta, providerID string, unread, total int) {
-	if providerID == "" {
+// maintainMutationCacheWithFolder is kept as the package-local test seam and
+// delegates to the shared cache maintenance implementation.
+func maintainMutationCacheWithFolder(ctx context.Context, core *app.Core, id, mailboxID, op, targetFolderID string) {
+	if core == nil || core.Store == nil {
 		return
 	}
-	cur := deltas[providerID]
-	cur.unread += unread
-	cur.total += total
-	deltas[providerID] = cur
-}
-
-// maintainMutationCacheWithFolder keeps the local cache consistent after the
-// provider accepted a mutation. targetFolderID is the resolved provider folder
-// id for move, add_label and remove_label. Folder counts are shifted in the
-// same step so sidebar badges reflect local changes before the next flagsync,
-// which remains the authoritative source.
-func maintainMutationCacheWithFolder(ctx context.Context, core *app.Core, id, mailboxID, op, targetFolderID string) {
-	// Best-effort cache maintenance after the provider accepted the change.
-	switch op {
-	case "read", "unread", "flag", "unflag":
-		meta, gerr := core.Store.Messages().GetMessage(ctx, id)
-		if gerr == nil && meta != nil && meta.MailboxID == mailboxID {
-			unread, flagged := meta.Unread, meta.Flagged
-			switch op {
-			case "read":
-				unread = false
-			case "unread":
-				unread = true
-			case "flag":
-				flagged = true
-			case "unflag":
-				flagged = false
-			}
-			_ = core.Store.Messages().UpdateFlags(ctx, id, unread, flagged)
-			// Shift cached folder counts in the same step so sidebar badges
-			// reflect a local read change before the next provider refresh.
-			if unread != meta.Unread {
-				delta := -1
-				if unread {
-					delta = 1
-				}
-				now := time.Now().UTC()
-				for _, folderID := range meta.FolderIDs {
-					_ = core.Store.Folders().AdjustFolderUnread(ctx, mailboxID, folderID, delta, now)
-				}
-			}
-		}
-	case "archive", "trash", "junk", "not_junk", "remove_label":
-		// The cached row is dropped, so it leaves every folder it was cached
-		// in. Provider-side destination folders are not part of the request
-		// for these ops, so only source folders are adjusted here; the next
-		// flagsync snapshot reconciles the rest.
-		if meta := cachedMutationMeta(ctx, core, id, mailboxID); meta != nil {
-			deltas := removeFromFoldersDelta(meta)
-			applyFolderCountDeltas(ctx, core, mailboxID, deltas)
-		}
-		_ = core.Store.Messages().DeleteMessage(ctx, id)
-	case "move":
-		// The cached row is dropped from its source folders and added to the
-		// target folder; summed per folder, a move to an already present
-		// folder cancels out.
-		if meta := cachedMutationMeta(ctx, core, id, mailboxID); meta != nil {
-			deltas := removeFromFoldersDelta(meta)
-			addFolderCountDelta(deltas, targetFolderID, messageUnreadDelta(meta), 1)
-			applyFolderCountDeltas(ctx, core, mailboxID, deltas)
-		}
-		_ = core.Store.Messages().DeleteMessage(ctx, id)
-	case "add_label":
-		// Retain the row; membership will refresh on the next sync. Skip the
-		// count shift when the cached message already belongs to the target.
-		if targetFolderID == "" {
-			return
-		}
-		meta := cachedMutationMeta(ctx, core, id, mailboxID)
-		if meta == nil {
-			return
-		}
-		for _, folderID := range meta.FolderIDs {
-			if folderID == targetFolderID {
-				return
-			}
-		}
-		deltas := map[string]folderCountDelta{}
-		addFolderCountDelta(deltas, targetFolderID, messageUnreadDelta(meta), 1)
-		applyFolderCountDeltas(ctx, core, mailboxID, deltas)
-		// Track the new membership locally so a repeated add_label stays a
-		// no-op instead of shifting counts twice before the next sync.
-		next := append(append([]string(nil), meta.FolderIDs...), targetFolderID)
-		_ = core.Store.Messages().SetFolderMembership(ctx, id, next)
-	}
-}
-
-func cachedMutationMeta(ctx context.Context, core *app.Core, id, mailboxID string) *domain.MessageMeta {
-	meta, err := core.Store.Messages().GetMessage(ctx, id)
-	if err != nil || meta == nil || meta.MailboxID != mailboxID {
-		return nil
-	}
-	return meta
-}
-
-func messageUnreadDelta(meta *domain.MessageMeta) int {
-	if meta.Unread {
-		return 1
-	}
-	return 0
-}
-
-func removeFromFoldersDelta(meta *domain.MessageMeta) map[string]folderCountDelta {
-	deltas := make(map[string]folderCountDelta)
-	unread := -messageUnreadDelta(meta)
-	for _, folderID := range meta.FolderIDs {
-		addFolderCountDelta(deltas, folderID, unread, -1)
-	}
-	return deltas
-}
-
-func applyFolderCountDeltas(ctx context.Context, core *app.Core, mailboxID string, deltas map[string]folderCountDelta) {
-	now := time.Now().UTC()
-	for providerID, d := range deltas {
-		if d.unread == 0 && d.total == 0 {
-			continue
-		}
-		_ = core.Store.Folders().AdjustFolderCounts(ctx, mailboxID, providerID, d.unread, d.total, now)
-	}
+	_ = mutations.MaintainCache(ctx, core.Store, id, mailboxID, op, targetFolderID)
 }
 
 func (s *Server) rawAuthWeb(w http.ResponseWriter, r *http.Request) (*domain.Session, *app.Core, bool) {
