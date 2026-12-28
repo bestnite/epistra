@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"mail/internal/domain"
 )
@@ -59,6 +60,33 @@ func TestAIConfigAndSummaryEndpoints(t *testing.T) {
 	mailTestWantStatus(t, "config invalid thinking", status, http.StatusUnprocessableEntity, body)
 	if fields := mailTestFieldNames(t, "config invalid thinking", mailTestJSON(t, "config invalid thinking", body)); !fields["thinking"] {
 		t.Fatalf("missing thinking field error: %v", fields)
+	}
+
+	// Changing provider configuration (and therefore the endpoint that receives
+	// the stored API key) requires fresh authentication.
+	stale, err := env.core.Auth.Authenticate(env.ctx, env.token)
+	if err != nil {
+		t.Fatalf("authenticate: %v", err)
+	}
+	stale.FreshUntil = time.Now().Add(-time.Minute)
+	if err := env.core.Store.Sessions().UpdateSession(env.ctx, stale); err != nil {
+		t.Fatalf("expire fresh auth: %v", err)
+	}
+	status, _, body = env.do(http.MethodPut, "/api/ai/config", map[string]any{
+		"baseUrl": "https://attacker.example.test/v1", "model": "test-model",
+		"apiKey": "sk-test-secret", "provider": "anthropic", "thinking": "xhigh",
+	}, true, true)
+	mailTestWantStatus(t, "config put stale auth", status, http.StatusForbidden, body)
+	if doc := mailTestJSON(t, "config put stale auth", body); doc["title"] != "reauth_required" {
+		t.Fatalf("config put stale auth title = %v", doc["title"])
+	}
+	status, _, body = env.do(http.MethodGet, "/api/ai/config", nil, true, false)
+	mailTestWantStatus(t, "config get after stale put", status, http.StatusOK, body)
+	if doc := mailTestJSON(t, "config get after stale put", body); doc["configured"] != false || doc["apiKeyConfigured"] != false {
+		t.Fatalf("stale auth config put changed config: %v", doc)
+	}
+	if err := env.core.Auth.Reauth(env.ctx, stale, env.password); err != nil {
+		t.Fatalf("reauth: %v", err)
 	}
 
 	status, _, body = env.do(http.MethodPut, "/api/ai/config", map[string]any{

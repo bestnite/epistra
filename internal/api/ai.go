@@ -68,8 +68,11 @@ type aiConfigPutInput struct {
 }
 
 func (s *Server) handleAIConfigPut(ctx context.Context, in *aiConfigPutInput) (*aiConfigOutput, error) {
-	_, core, err := s.authWeb(ctx, in.Session, in.CSRF, true)
+	sess, core, err := s.authWeb(ctx, in.Session, in.CSRF, true)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.requireFresh(ctx, core, sess); err != nil {
 		return nil, err
 	}
 	if core.AI == nil {
