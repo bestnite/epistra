@@ -255,6 +255,9 @@ func (p *Provider) Search(ctx context.Context, q domain.SearchQuery) (domain.Sea
 		}
 		seen[id] = true
 		ids = append(ids, id)
+		if len(ids) >= limit {
+			break
+		}
 	}
 	messages, err := p.fetchPageMetadata(ctx, ids, false)
 	if err != nil {

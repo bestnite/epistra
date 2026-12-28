@@ -98,6 +98,59 @@ var voidTags = map[string]bool{
 	"br": true, "hr": true, "col": true, "wbr": true,
 }
 
+const (
+	// HTML parsing and rendering budgets. A tag-dense or deeply nested body
+	// within the raw-message cap must not allocate an unbounded DOM or cause
+	// quadratic rendering and deep recursion.
+	maxHTMLInputBytes   = 8 << 20
+	maxHTMLTokens       = 250000
+	maxHTMLNestingDepth = 256
+	maxHTMLRenderDepth  = 128
+	maxHTMLRenderNodes  = 250000
+)
+
+// boundHTMLSource truncates source at the first token that would exceed the
+// input byte, token or nesting budgets. The truncated prefix is still valid
+// input for html.Parse.
+func boundHTMLSource(source string) string {
+	if len(source) == 0 {
+		return ""
+	}
+	if len(source) > maxHTMLInputBytes {
+		source = source[:maxHTMLInputBytes]
+	}
+	z := html.NewTokenizer(strings.NewReader(source))
+	consumed := 0
+	tokens := 0
+	depth := 0
+	for {
+		tt := z.Next()
+		if tt == html.ErrorToken {
+			return source
+		}
+		raw := z.Raw()
+		if tokens >= maxHTMLTokens || consumed+len(raw) > maxHTMLInputBytes {
+			return source[:consumed]
+		}
+		if tt == html.StartTagToken || tt == html.EndTagToken || tt == html.SelfClosingTagToken {
+			tok := z.Token()
+			tag := strings.ToLower(tok.Data)
+			if tt == html.StartTagToken && !voidTags[tag] {
+				depth++
+				if depth > maxHTMLNestingDepth {
+					return source[:consumed]
+				}
+			} else if tt == html.EndTagToken {
+				if depth > 0 {
+					depth--
+				}
+			}
+		}
+		tokens++
+		consumed += len(raw)
+	}
+}
+
 var simplifiedBlockTags = map[string]bool{
 	"div": true, "p": true,
 	"h1": true, "h2": true, "h3": true, "h4": true, "h5": true, "h6": true,
@@ -121,6 +174,10 @@ func sanitizeHTML(parsed *mimeparse.Parsed, raw []byte, limits sanitizeLimits) *
 		// from escaped literal text; markup in the text is never interpreted.
 		source = plainTextToHTML(parsed.Text)
 	}
+	if strings.TrimSpace(source) == "" {
+		return out
+	}
+	source = boundHTMLSource(source)
 	if strings.TrimSpace(source) == "" {
 		return out
 	}
@@ -230,11 +287,18 @@ type htmlWalker struct {
 	nextLinkID  int
 	nextImageID int
 	inlineTotal int64
+	depth       int
+	nodes       int
 	markers     strings.Builder
 	cidCache    map[string]string
 }
 
 func (w *htmlWalker) renderChildren(n *html.Node, simp bool, quoted bool) string {
+	if n == nil || w.depth >= maxHTMLRenderDepth {
+		return ""
+	}
+	w.depth++
+	defer func() { w.depth-- }()
 	var b strings.Builder
 	for c := n.FirstChild; c != nil; c = c.NextSibling {
 		b.WriteString(w.renderNode(c, simp, quoted))
@@ -243,6 +307,13 @@ func (w *htmlWalker) renderChildren(n *html.Node, simp bool, quoted bool) string
 }
 
 func (w *htmlWalker) renderNode(n *html.Node, simp bool, quoted bool) string {
+	if n == nil {
+		return ""
+	}
+	w.nodes++
+	if w.nodes > maxHTMLRenderNodes {
+		return ""
+	}
 	switch n.Type {
 	case html.TextNode:
 		if !simp && !quoted && w.collecting {
@@ -362,8 +433,11 @@ func (w *htmlWalker) renderAnchor(n *html.Node, simp bool, quoted bool) string {
 // skipped by the simplified renderer, mirroring renderAnchor's validity check
 // so remaining link placeholders keep the numbering assigned by the full view.
 func (w *htmlWalker) consumeSimplifiedLinkIDs(n *html.Node) {
-	var walk func(*html.Node)
-	walk = func(x *html.Node) {
+	var walk func(*html.Node, int)
+	walk = func(x *html.Node, depth int) {
+		if x == nil || depth > maxHTMLRenderDepth {
+			return
+		}
 		if x.Type == html.ElementNode {
 			tag := strings.ToLower(x.Data)
 			if dropSubtreeTags[tag] || tag == "img" {
@@ -379,10 +453,10 @@ func (w *htmlWalker) consumeSimplifiedLinkIDs(n *html.Node) {
 			}
 		}
 		for c := x.FirstChild; c != nil; c = c.NextSibling {
-			walk(c)
+			walk(c, depth+1)
 		}
 	}
-	walk(n)
+	walk(n, 0)
 }
 
 // simplifiedHiddenNode reports whether a node is explicitly hidden in the
@@ -1247,15 +1321,21 @@ func htmlToText(fragment string) string {
 }
 
 func renderPlain(n *html.Node) string {
-	var walk func(x *html.Node, inPre bool) string
-	children := func(x *html.Node, inPre bool) string {
+	var walk func(x *html.Node, inPre bool, depth int) string
+	children := func(x *html.Node, inPre bool, depth int) string {
+		if depth > maxHTMLRenderDepth {
+			return ""
+		}
 		var b strings.Builder
 		for c := x.FirstChild; c != nil; c = c.NextSibling {
-			b.WriteString(walk(c, inPre))
+			b.WriteString(walk(c, inPre, depth+1))
 		}
 		return b.String()
 	}
-	walk = func(x *html.Node, inPre bool) string {
+	walk = func(x *html.Node, inPre bool, depth int) string {
+		if x == nil || depth > maxHTMLRenderDepth {
+			return ""
+		}
 		switch x.Type {
 		case html.TextNode:
 			if inPre {
@@ -1270,15 +1350,15 @@ func renderPlain(n *html.Node) string {
 			case "hr":
 				return "\n----\n"
 			case "p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "table", "ul", "ol", "dl":
-				return "\n" + children(x, inPre) + "\n"
+				return "\n" + children(x, inPre, depth) + "\n"
 			case "tr":
-				return "\n" + children(x, inPre) + "\n"
+				return "\n" + children(x, inPre, depth) + "\n"
 			case "li":
-				return "\n- " + children(x, inPre) + "\n"
+				return "\n- " + children(x, inPre, depth) + "\n"
 			case "td", "th":
-				return children(x, inPre) + " | "
+				return children(x, inPre, depth) + " | "
 			case "blockquote":
-				inner := strings.TrimSpace(children(x, inPre))
+				inner := strings.TrimSpace(children(x, inPre, depth))
 				var qb strings.Builder
 				qb.WriteString("\n")
 				for _, ln := range strings.Split(inner, "\n") {
@@ -1286,18 +1366,18 @@ func renderPlain(n *html.Node) string {
 				}
 				return qb.String()
 			case "pre":
-				return "\n" + children(x, true) + "\n"
+				return "\n" + children(x, true, depth) + "\n"
 			case "img":
 				if alt, ok := attrValue(x, "alt"); ok {
 					return alt
 				}
 				return ""
 			}
-			return children(x, inPre)
+			return children(x, inPre, depth)
 		}
 		return ""
 	}
-	return walk(n, false)
+	return walk(n, false, 0)
 }
 
 func normalizeInlineSpace(s string) string {

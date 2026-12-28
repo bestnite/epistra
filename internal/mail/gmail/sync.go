@@ -166,6 +166,9 @@ func (p *Provider) syncBaseline(ctx context.Context, req domain.SyncPageRequest,
 	for _, ref := range list.Messages {
 		if id := strings.TrimSpace(ref.ID); id != "" {
 			ids = append(ids, id)
+			if len(ids) >= limit {
+				break
+			}
 		}
 	}
 	metas, err := p.fetchSyncMetadata(ctx, ids)
@@ -239,7 +242,7 @@ func newHistoryTracker() *historyTracker {
 }
 
 func (t *historyTracker) touch(id string) {
-	if id == "" || t.seen[id] {
+	if id == "" || t.seen[id] || len(t.order) >= maxHistoryTrackedIDs {
 		return
 	}
 	t.seen[id] = true
@@ -444,6 +447,39 @@ func (p *Provider) syncIncremental(ctx context.Context, req domain.SyncPageReque
 	return res, nil
 }
 
+func runBoundedWorkers(n, workers int, ctx context.Context, fn func(i int)) {
+	if n <= 0 || workers <= 0 {
+		return
+	}
+	if workers > n {
+		workers = n
+	}
+	jobs := make(chan int)
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range jobs {
+				if ctx.Err() != nil {
+					return
+				}
+				fn(i)
+			}
+		}()
+	}
+feed:
+	for i := 0; i < n; i++ {
+		select {
+		case jobs <- i:
+		case <-ctx.Done():
+			break feed
+		}
+	}
+	close(jobs)
+	wg.Wait()
+}
+
 // fetchSyncMetadata resolves sync-page message metadata with the same bounded
 // concurrency as folder listing pages. It deduplicates IDs while preserving the
 // caller's ordering through a map, and skips a message deleted between the
@@ -458,6 +494,9 @@ func (p *Provider) fetchSyncMetadata(ctx context.Context, ids []string) (map[str
 		}
 		seen[id] = true
 		unique = append(unique, id)
+		if len(unique) >= maxSyncMetadataIDs {
+			break
+		}
 	}
 	metas := make(map[string]*domain.MessageMeta, len(unique))
 	if len(unique) == 0 {
@@ -466,7 +505,6 @@ func (p *Provider) fetchSyncMetadata(ctx context.Context, ids []string) (map[str
 	results := make([]*domain.MessageMeta, len(unique))
 	cctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	var wg sync.WaitGroup
 	var failOnce sync.Once
 	var firstErr error
 	fail := func(err error) {
@@ -475,31 +513,20 @@ func (p *Provider) fetchSyncMetadata(ctx context.Context, ids []string) (map[str
 			cancel()
 		})
 	}
-	sem := make(chan struct{}, metadataFetchConcurrency)
-	for i, id := range unique {
-		wg.Add(1)
-		go func(i int, id string) {
-			defer wg.Done()
-			select {
-			case sem <- struct{}{}:
-			case <-cctx.Done():
-				return
+	runBoundedWorkers(len(unique), metadataFetchConcurrency, cctx, func(i int) {
+		id := unique[i]
+		raw, err := p.fetchMetadata(cctx, id)
+		if err != nil {
+			if !errors.Is(err, domain.ErrNotFound) {
+				fail(err)
 			}
-			defer func() { <-sem }()
-			raw, err := p.fetchMetadata(cctx, id)
-			if err != nil {
-				if !errors.Is(err, domain.ErrNotFound) {
-					fail(err)
-				}
-				return
-			}
-			meta, ok := p.toMessageMeta(raw)
-			if ok {
-				results[i] = meta
-			}
-		}(i, id)
-	}
-	wg.Wait()
+			return
+		}
+		meta, ok := p.toMessageMeta(raw)
+		if ok {
+			results[i] = meta
+		}
+	})
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -553,6 +580,9 @@ func (p *Provider) listFolderPage(ctx context.Context, folderID, pageToken strin
 			continue
 		}
 		ids = append(ids, ref.ID)
+		if len(ids) >= limit {
+			break
+		}
 	}
 	msgs, err := p.fetchPageMetadata(ctx, ids, cached)
 	if err != nil {
@@ -570,6 +600,13 @@ func (p *Provider) listFolderPage(ctx context.Context, folderID, pageToken strin
 // parallelizing a page.
 const metadataFetchConcurrency = 4
 
+const (
+	maxSyncMetadataIDs     = 500
+	maxHistoryTrackedIDs   = 500
+	maxArchiveCacheEntries = 512
+	maxArchiveCacheBytes   = 16 << 20
+)
+
 type metadataResult struct {
 	meta *domain.MessageMeta
 	err  error
@@ -581,10 +618,12 @@ func (p *Provider) fetchPageMetadata(ctx context.Context, ids []string, cached b
 	if len(ids) == 0 {
 		return nil, nil
 	}
+	if len(ids) > maxSyncMetadataIDs {
+		ids = ids[:maxSyncMetadataIDs]
+	}
 	results := make([]metadataResult, len(ids))
 	cctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	var wg sync.WaitGroup
 	var failOnce sync.Once
 	var firstErr error
 	fail := func(err error) {
@@ -593,25 +632,13 @@ func (p *Provider) fetchPageMetadata(ctx context.Context, ids []string, cached b
 			cancel()
 		})
 	}
-	sem := make(chan struct{}, metadataFetchConcurrency)
-	for i, id := range ids {
-		wg.Add(1)
-		go func(i int, id string) {
-			defer wg.Done()
-			select {
-			case sem <- struct{}{}:
-			case <-cctx.Done():
-				return
-			}
-			defer func() { <-sem }()
-			meta, err := p.fetchOneMeta(cctx, id, cached)
-			results[i] = metadataResult{meta: meta, err: err}
-			if err != nil {
-				fail(err)
-			}
-		}(i, id)
-	}
-	wg.Wait()
+	runBoundedWorkers(len(ids), metadataFetchConcurrency, cctx, func(i int) {
+		meta, err := p.fetchOneMeta(cctx, ids[i], cached)
+		results[i] = metadataResult{meta: meta, err: err}
+		if err != nil {
+			fail(err)
+		}
+	})
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -646,13 +673,53 @@ func (p *Provider) fetchOneMeta(ctx context.Context, id string, cached bool) (*d
 	meta, _ := p.toMessageMeta(raw)
 	if cached {
 		p.archiveMu.Lock()
-		if p.archiveCache == nil {
-			p.archiveCache = make(map[string]*domain.MessageMeta)
-		}
-		p.archiveCache[id] = meta
+		p.cacheArchiveMetaLocked(id, meta)
 		p.archiveMu.Unlock()
 	}
 	return meta, nil
+}
+
+func archiveMetaBytes(meta *domain.MessageMeta) int64 {
+	if meta == nil {
+		return 0
+	}
+	n := int64(len(meta.ID) + len(meta.ProviderID) + len(meta.ThreadID) + len(meta.ThreadKey) +
+		len(meta.Subject) + len(meta.FromName) + len(meta.FromAddress) + len(meta.ReplyTo) +
+		len(meta.ListID) + len(meta.Snippet) + len(meta.RawHeaders) + 256)
+	for _, a := range meta.To {
+		n += int64(len(a.Name) + len(a.Email))
+	}
+	for _, a := range meta.Cc {
+		n += int64(len(a.Name) + len(a.Email))
+	}
+	return n
+}
+
+func (p *Provider) cacheArchiveMetaLocked(id string, meta *domain.MessageMeta) {
+	if meta == nil {
+		return
+	}
+	if p.archiveCache == nil {
+		p.archiveCache = make(map[string]*domain.MessageMeta)
+	}
+	size := archiveMetaBytes(meta)
+	if size > maxArchiveCacheBytes {
+		return
+	}
+	for len(p.archiveOrder) >= maxArchiveCacheEntries || p.archiveBytes+size > maxArchiveCacheBytes {
+		if len(p.archiveOrder) == 0 {
+			return
+		}
+		oldest := p.archiveOrder[0]
+		p.archiveOrder = p.archiveOrder[1:]
+		if old, ok := p.archiveCache[oldest]; ok {
+			delete(p.archiveCache, oldest)
+			p.archiveBytes -= archiveMetaBytes(old)
+		}
+	}
+	p.archiveCache[id] = meta
+	p.archiveOrder = append(p.archiveOrder, id)
+	p.archiveBytes += size
 }
 
 func isDeadlineOrTimeout(err error) bool {

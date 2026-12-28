@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"mail/internal/domain"
@@ -71,6 +72,45 @@ func (r *destinationRepo) UpdateDestination(ctx context.Context, d *domain.Desti
 		return mapWriteError("update destination", err)
 	}
 	return requireAffected(res, "update destination")
+}
+
+func (r *destinationRepo) UpdateDestinationIfUnchanged(ctx context.Context, d *domain.Destination, expected *domain.Destination) error {
+	if d == nil || expected == nil {
+		return errInvalid("nil destination")
+	}
+	res, err := r.s.exec(ctx, `UPDATE destinations SET
+		name = ?, kind = ?, enabled = ?, privacy_max = ?, endpoint = ?, topic = ?,
+		client_id = ?, priority = ?, title_format = ?, click_link = ?, chat_id = ?,
+		message_thread_id = ?, format = ?, silent = ?,
+		secret_ciphertext = ?, fingerprint = ?, updated_at = ?
+		WHERE id = ? AND updated_at = ? AND name = ? AND kind = ? AND enabled = ?
+		AND privacy_max = ? AND endpoint = ? AND topic = ? AND client_id = ?
+		AND priority = ? AND title_format = ? AND click_link = ? AND chat_id = ?
+		AND message_thread_id = ? AND format = ? AND silent = ?
+		AND secret_ciphertext = ? AND fingerprint = ?`,
+		d.Name, d.Kind, boolInt(d.Enabled), d.PrivacyMax, d.Endpoint, d.Topic,
+		d.ClientID, d.Priority, d.TitleFormat, boolInt(d.ClickLink), d.ChatID,
+		d.MessageThreadID, d.Format, boolInt(d.Silent), d.SecretCiphertext,
+		d.Fingerprint, ms(d.UpdatedAt), d.ID,
+		ms(expected.UpdatedAt), expected.Name, expected.Kind, boolInt(expected.Enabled),
+		expected.PrivacyMax, expected.Endpoint, expected.Topic, expected.ClientID,
+		expected.Priority, expected.TitleFormat, boolInt(expected.ClickLink), expected.ChatID,
+		expected.MessageThreadID, expected.Format, boolInt(expected.Silent),
+		expected.SecretCiphertext, expected.Fingerprint)
+	if err != nil {
+		return mapWriteError("update destination", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		if _, gerr := r.GetDestination(ctx, d.ID); gerr != nil {
+			return gerr
+		}
+		return fmt.Errorf("%w: destination changed concurrently", domain.ErrConflict)
+	}
+	return nil
 }
 
 func (r *destinationRepo) GetDestination(ctx context.Context, id string) (*domain.Destination, error) {

@@ -20,7 +20,30 @@ import (
 	"mail/internal/settings"
 )
 
-const maxQuotedPartBytes = 32 << 20
+const (
+	maxQuotedPartBytes     = 32 << 20
+	maxQuotedMIMEParts     = 256
+	maxQuotedRetainedBytes = 64 << 20
+	maxQuotedUploadCount   = 64
+)
+
+type quoteUploadBudget struct {
+	count int
+	bytes int64
+	limit int64
+}
+
+func (q *quoteUploadBudget) allow(size int64) bool {
+	if q == nil {
+		return true
+	}
+	if q.count >= maxQuotedUploadCount || q.bytes+size > q.limit {
+		return false
+	}
+	q.count++
+	q.bytes += size
+	return true
+}
 
 // CreateFromMessage prefills a new server-side draft from a message or for a
 // fresh compose. action is "new", "reply", "reply_all" or "forward"; mode is
@@ -613,6 +636,7 @@ type quoteOutput struct {
 
 func (s *Service) buildQuote(ctx context.Context, mailboxID, draftID, action, mode string, in *incomingMessage, budgetBytes int64, now time.Time) (*quoteOutput, error) {
 	out := &quoteOutput{}
+	uploads := &quoteUploadBudget{limit: budgetBytes}
 	fromLabel := "the sender"
 	if len(in.From) > 0 {
 		fromLabel = formatAddress(in.From[0])
@@ -642,7 +666,7 @@ func (s *Service) buildQuote(ctx context.Context, mailboxID, draftID, action, mo
 		quoted := prefixLines(body, "> ")
 		out.Text = attribution + "\n" + quoted
 		if action == ActionForward {
-			atts, created, aerr := s.forwardAttachments(ctx, mailboxID, draftID, in.Attachments, budgetBytes, now)
+			atts, created, aerr := s.forwardAttachments(ctx, mailboxID, draftID, in.Attachments, uploads, now)
 			if aerr != nil {
 				return nil, aerr
 			}
@@ -658,7 +682,7 @@ func (s *Service) buildQuote(ctx context.Context, mailboxID, draftID, action, mo
 	var contentHTML string
 	var plainText string
 	if strings.TrimSpace(in.HTML) != "" {
-		processed, copiedIDs, created, ierr := s.importQuotedHTML(ctx, mailboxID, draftID, in.HTML, in.InlineParts, budgetBytes, now)
+		processed, copiedIDs, created, ierr := s.importQuotedHTML(ctx, mailboxID, draftID, in.HTML, in.InlineParts, uploads, now)
 		if ierr != nil {
 			return nil, ierr
 		}
@@ -689,7 +713,7 @@ func (s *Service) buildQuote(ctx context.Context, mailboxID, draftID, action, mo
 	}
 	out.Text = attribution + "\n" + prefixLines(plainText, "> ")
 	if action == ActionForward {
-		atts, created, aerr := s.forwardAttachments(ctx, mailboxID, draftID, in.Attachments, budgetBytes, now)
+		atts, created, aerr := s.forwardAttachments(ctx, mailboxID, draftID, in.Attachments, uploads, now)
 		if aerr != nil {
 			return nil, aerr
 		}
@@ -727,7 +751,7 @@ func formatAddress(a domain.Address) string {
 // images with a cid: reference to a safe embedded raster part are copied into
 // draft uploads and kept with data-upload-id; remote, data:, SVG or missing
 // images are replaced with their alt text. No remote fetch is ever performed.
-func (s *Service) importQuotedHTML(ctx context.Context, mailboxID, draftID, rawHTML string, inlineParts map[string]incomingAttachment, budgetBytes int64, now time.Time) (string, []string, []*domain.Upload, error) {
+func (s *Service) importQuotedHTML(ctx context.Context, mailboxID, draftID, rawHTML string, inlineParts map[string]incomingAttachment, uploads *quoteUploadBudget, now time.Time) (string, []string, []*domain.Upload, error) {
 	root, err := parseHTMLFragment(rawHTML)
 	if err != nil {
 		return escapeHTML(plainFromHTML(rawHTML)), nil, nil, nil
@@ -750,12 +774,12 @@ func (s *Service) importQuotedHTML(ctx context.Context, mailboxID, draftID, rawH
 				cid = unescaped
 			}
 			key := normalizeCID(cid)
-			if att, ok := inlineParts[key]; ok && len(att.Data) > 0 && int64(len(att.Data)) <= budgetBytes {
+			if att, ok := inlineParts[key]; ok && len(att.Data) > 0 {
 				if upID, seen := copiedByCID[key]; seen {
 					img.Attr = []html.Attribute{{Key: "alt", Val: defaultAlt(alt, "image")}, {Key: "data-upload-id", Val: upID}}
 					continue
 				}
-				if ct, verr := validateInlineRaster(att.Data); verr == nil {
+				if ct, verr := validateInlineRaster(att.Data); verr == nil && uploads.allow(int64(len(att.Data))) {
 					name := sanitizeFilename(att.Filename)
 					if name == "attachment" || name == "" {
 						name = "image"
@@ -801,11 +825,11 @@ func normalizeCID(cid string) string {
 	return strings.ToLower(strings.TrimSpace(cid))
 }
 
-func (s *Service) forwardAttachments(ctx context.Context, mailboxID, draftID string, atts []incomingAttachment, budgetBytes int64, now time.Time) ([]string, []*domain.Upload, error) {
+func (s *Service) forwardAttachments(ctx context.Context, mailboxID, draftID string, atts []incomingAttachment, uploads *quoteUploadBudget, now time.Time) ([]string, []*domain.Upload, error) {
 	var ids []string
 	var created []*domain.Upload
 	for _, att := range atts {
-		if len(att.Data) == 0 || int64(len(att.Data)) > budgetBytes {
+		if len(att.Data) == 0 || !uploads.allow(int64(len(att.Data))) {
 			continue
 		}
 		name := sanitizeFilename(att.Filename)
@@ -884,8 +908,13 @@ func parseIncomingMessage(raw []byte) (*incomingMessage, error) {
 	defer mr.Close()
 	msg := &incomingMessage{InlineParts: make(map[string]incomingAttachment)}
 	readIncomingHeaders(msg, &mr.Header)
+	parts := 0
+	retained := 0
 
 	for {
+		if parts >= maxQuotedMIMEParts {
+			break
+		}
 		part, nerr := mr.NextPart()
 		if nerr == io.EOF {
 			break
@@ -896,11 +925,16 @@ func parseIncomingMessage(raw []byte) (*incomingMessage, error) {
 			}
 			break
 		}
+		parts++
 		// Unknown charset errors still return a readable Part.
 		data, rerr := readLimited(part.Body, maxQuotedPartBytes)
 		if rerr != nil {
 			continue
 		}
+		if retained+len(data) > maxQuotedRetainedBytes {
+			continue
+		}
+		retained += len(data)
 		ph, ok := part.Header.(partHeaderLike)
 		if !ok {
 			continue

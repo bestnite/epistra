@@ -196,6 +196,18 @@ func (f *fakeDestinationRepo) UpdateDestination(_ context.Context, d *domain.Des
 	return nil
 }
 
+func (f *fakeDestinationRepo) UpdateDestinationIfUnchanged(_ context.Context, d *domain.Destination, expected *domain.Destination) error {
+	cur, ok := f.rows[d.ID]
+	if !ok {
+		return domain.ErrNotFound
+	}
+	if expected == nil || cur.UpdatedAt != expected.UpdatedAt || cur.Fingerprint != expected.Fingerprint || cur.SecretCiphertext != expected.SecretCiphertext {
+		return domain.ErrConflict
+	}
+	f.rows[d.ID] = *d
+	return nil
+}
+
 func (f *fakeDestinationRepo) GetDestination(_ context.Context, id string) (*domain.Destination, error) {
 	d, ok := f.rows[id]
 	if !ok {

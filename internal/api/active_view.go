@@ -60,7 +60,29 @@ func (s *Server) handleActiveViewPut(w http.ResponseWriter, r *http.Request) {
 
 	id := chi.URLParam(r, "viewId")
 	scope := viewstate.Scope(body.Scope)
-	if err := core.Views.Put(id, scope, body.MailboxID, body.FolderID); err != nil {
+	if scope == viewstate.ScopeFolder && core.Store != nil {
+		if _, err := core.Store.Mailboxes().GetMailbox(r.Context(), body.MailboxID); err != nil {
+			WriteAPIError(w, APIError(http.StatusBadRequest, "invalid_input", "invalid view target"))
+			return
+		}
+		folders, err := core.Store.Folders().ListFolders(r.Context(), body.MailboxID)
+		if err != nil {
+			WriteAPIError(w, MapError(err))
+			return
+		}
+		found := false
+		for _, f := range folders {
+			if f.ID == body.FolderID || f.ProviderID == body.FolderID {
+				found = true
+				break
+			}
+		}
+		if !found {
+			WriteAPIError(w, APIError(http.StatusBadRequest, "invalid_input", "invalid view target"))
+			return
+		}
+	}
+	if err := core.Views.PutForSession(id, sess.ID, scope, body.MailboxID, body.FolderID); err != nil {
 		switch {
 		case errors.Is(err, viewstate.ErrInvalidID):
 			WriteAPIError(w, APIError(http.StatusBadRequest, "invalid_input", "invalid view id"))
@@ -68,6 +90,8 @@ func (s *Server) handleActiveViewPut(w http.ResponseWriter, r *http.Request) {
 			WriteAPIError(w, APIError(http.StatusBadRequest, "invalid_input", "invalid view scope"))
 		case errors.Is(err, viewstate.ErrInvalidTarget):
 			WriteAPIError(w, APIError(http.StatusBadRequest, "invalid_input", "invalid view target"))
+		case errors.Is(err, viewstate.ErrTooManyViews):
+			WriteAPIError(w, APIError(http.StatusTooManyRequests, "rate_limited", "too many active views"))
 		default:
 			WriteAPIError(w, APIError(http.StatusBadRequest, "invalid_input", "invalid active view"))
 		}
@@ -91,7 +115,7 @@ func (s *Server) handleActiveViewDelete(w http.ResponseWriter, r *http.Request) 
 		WriteAPIError(w, APIError(http.StatusServiceUnavailable, "unavailable", "view state is unavailable"))
 		return
 	}
-	core.Views.Delete(chi.URLParam(r, "viewId"))
+	core.Views.DeleteForSession(chi.URLParam(r, "viewId"), sess.ID)
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusNoContent)
 }

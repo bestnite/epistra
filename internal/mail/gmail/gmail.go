@@ -63,6 +63,8 @@ type Provider struct {
 	imapPort     int
 	archiveMu    sync.Mutex
 	archiveCache map[string]*domain.MessageMeta
+	archiveOrder []string
+	archiveBytes int64
 }
 
 var _ domain.Provider = (*Provider)(nil)

@@ -302,6 +302,8 @@ func (a *adapter) isJunkFolder(name string) bool {
 	return a.folderRoleFromName(name) == domain.FolderJunk
 }
 
+const maxMetadataHeaderBytes = 256 << 10
+
 func headerSectionSpec() *imap.FetchItemBodySection {
 	return &imap.FetchItemBodySection{
 		Specifier: imap.PartSpecifierHeader,
@@ -491,6 +493,9 @@ func (a *adapter) metaFromBuffer(folder string, uidValidity uint32, buf *imapcli
 	var headers textproto.MIMEHeader
 	if section := headerSectionSpec(); section != nil {
 		if raw := buf.FindBodySection(section); len(raw) > 0 {
+			if len(raw) > maxMetadataHeaderBytes {
+				raw = raw[:maxMetadataHeaderBytes]
+			}
 			meta.RawHeaders = append([]byte(nil), raw...)
 			headers = parseHeaderBlock(raw)
 		}

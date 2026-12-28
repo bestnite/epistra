@@ -6,6 +6,9 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
+
+	"mail/internal/domain"
 )
 
 func activeViewPutBody(t *testing.T, body any) []byte {
@@ -49,6 +52,13 @@ func TestActiveViewAuthAndCSRF(t *testing.T) {
 func TestActiveViewPutDeleteLifecycle(t *testing.T) {
 	e := wrTestNewEnv(t)
 	ct := "application/json"
+	now := time.Now().UTC()
+	if err := e.core.Store.Folders().ReplaceFolders(e.ctx, e.mailboxID, []domain.Folder{
+		{ID: "folder-1", MailboxID: e.mailboxID, ProviderID: "INBOX", Name: "Inbox", Role: domain.FolderInbox, SortOrder: 0, UpdatedAt: now},
+		{ID: "folder-2", MailboxID: e.mailboxID, ProviderID: "Sent", Name: "Sent", Role: domain.FolderSent, SortOrder: 1, UpdatedAt: now},
+	}); err != nil {
+		t.Fatalf("seed folders: %v", err)
+	}
 
 	// Unified inbox view.
 	resp, raw := e.request(http.MethodPut, "/api/active-view/tab-1",
@@ -64,7 +74,7 @@ func TestActiveViewPutDeleteLifecycle(t *testing.T) {
 	resp, raw = e.request(http.MethodPut, "/api/active-view/tab-2",
 		bytes.NewReader(activeViewPutBody(t, map[string]any{
 			"scope":     "folder",
-			"mailboxId": "mb-1",
+			"mailboxId": e.mailboxID,
 			"folderId":  "folder-1",
 		})), ct, true, e.csrf, nil)
 	if resp.StatusCode != http.StatusNoContent {
@@ -86,7 +96,7 @@ func TestActiveViewPutDeleteLifecycle(t *testing.T) {
 	if got := byID["tab-1"]; got.scope != "unified-inbox" || got.mailboxID != "" || got.folderID != "" {
 		t.Fatalf("tab-1 view = %+v", got)
 	}
-	if got := byID["tab-2"]; got.scope != "folder" || got.mailboxID != "mb-1" || got.folderID != "folder-1" {
+	if got := byID["tab-2"]; got.scope != "folder" || got.mailboxID != e.mailboxID || got.folderID != "folder-1" {
 		t.Fatalf("tab-2 view = %+v", got)
 	}
 
@@ -94,7 +104,7 @@ func TestActiveViewPutDeleteLifecycle(t *testing.T) {
 	resp, raw = e.request(http.MethodPut, "/api/active-view/tab-1",
 		bytes.NewReader(activeViewPutBody(t, map[string]any{
 			"scope":     "folder",
-			"mailboxId": "mb-1",
+			"mailboxId": e.mailboxID,
 			"folderId":  "folder-2",
 		})), ct, true, e.csrf, nil)
 	if resp.StatusCode != http.StatusNoContent {
@@ -134,6 +144,8 @@ func TestActiveViewValidationErrors(t *testing.T) {
 		{"unified with folder", "/api/active-view/tab-1", `{"scope":"unified-inbox","folderId":"f-1"}`},
 		{"folder missing mailbox", "/api/active-view/tab-1", `{"scope":"folder","folderId":"f-1"}`},
 		{"folder missing folder", "/api/active-view/tab-1", `{"scope":"folder","mailboxId":"mb-1"}`},
+		{"folder unknown mailbox", "/api/active-view/tab-1", `{"scope":"folder","mailboxId":"mb_missing","folderId":"f-1"}`},
+		{"folder unknown folder", "/api/active-view/tab-1", `{"scope":"folder","mailboxId":"` + e.mailboxID + `","folderId":"folder-missing"}`},
 		{"view id too long", "/api/active-view/" + strings.Repeat("a", 129), `{"scope":"unified-inbox"}`},
 		{"invalid JSON", "/api/active-view/tab-1", `{"scope":`},
 		{"trailing JSON", "/api/active-view/tab-1", `{"scope":"unified-inbox"}{"scope":"unified-inbox"}`},

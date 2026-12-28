@@ -157,6 +157,12 @@ func (a *adapter) fetchRawOnSession(sess *imapSession, ref msgRef) ([]byte, erro
 	return nil, domain.Errorf(domain.ErrNotFound, "message not found")
 }
 
+const (
+	maxPartialBodyLeaves   = 512
+	maxPartialInlineLeaves = 32
+	maxPartialHeaderBytes  = 512 << 10
+)
+
 // FetchBody reads BODYSTRUCTURE and fetches only text/HTML body parts plus
 // referenced inline images. Messages without ordinary attachments use the
 // original raw message so DKIM and MIME fidelity remain intact.
@@ -172,7 +178,12 @@ func (a *adapter) FetchBody(ctx context.Context, providerID string) (domain.Body
 			return err
 		}
 		leaves := make([]imapLeaf, 0, 16)
+		walkTruncated := false
 		buf.BodyStructure.Walk(func(path []int, part imap.BodyStructure) bool {
+			if len(leaves) >= maxPartialBodyLeaves {
+				walkTruncated = true
+				return false
+			}
 			if _, ok := part.(*imap.BodyStructureMultiPart); ok {
 				return true
 			}
@@ -191,6 +202,7 @@ func (a *adapter) FetchBody(ctx context.Context, providerID string) (domain.Body
 		var textLeaf, htmlLeaf *imapLeaf
 		var inlineLeaves []*imapLeaf
 		var omitted []domain.AttachmentInfo
+		var selectedBytes int64
 		for i := range leaves {
 			leaf := &leaves[i]
 			if leaf.part.MessageRFC822 != nil {
@@ -215,7 +227,13 @@ func (a *adapter) FetchBody(ctx context.Context, providerID string) (domain.Body
 				continue
 			}
 			if strings.HasPrefix(leaf.mediaType, "image/") && cid != "" && leaf.disposition != "attachment" {
-				inlineLeaves = append(inlineLeaves, leaf)
+				if len(inlineLeaves) < maxPartialInlineLeaves && selectedBytes+int64(leaf.part.Size) <= maxRawBytes {
+					selectedBytes += int64(leaf.part.Size)
+					inlineLeaves = append(inlineLeaves, leaf)
+				} else {
+					ref := leaf.section + "|" + strings.ToLower(leaf.part.Encoding)
+					omitted = append(omitted, domain.AttachmentInfo{Ref: ref, Filename: leaf.filename, ContentType: leaf.mediaType, Size: int64(leaf.part.Size), Inline: true})
+				}
 				continue
 			}
 			if leaf.disposition == "attachment" || strings.TrimSpace(leaf.filename) != "" || cid != "" || !strings.HasPrefix(leaf.mediaType, "text/") {
@@ -226,7 +244,7 @@ func (a *adapter) FetchBody(ctx context.Context, providerID string) (domain.Body
 				})
 			}
 		}
-		if len(omitted) == 0 {
+		if len(omitted) == 0 || walkTruncated {
 			raw, rerr := a.fetchRawOnSession(sess, ref)
 			if rerr != nil {
 				return rerr
@@ -235,6 +253,16 @@ func (a *adapter) FetchBody(ctx context.Context, providerID string) (domain.Body
 			return nil
 		}
 		// Only fetch the selected body parts and inline image parts.
+		// selectedBytes already covers inline leaves; account for the text/HTML
+		// body leaves and the header section before issuing the FETCH.
+		for _, leaf := range []*imapLeaf{textLeaf, htmlLeaf} {
+			if leaf != nil {
+				selectedBytes += int64(leaf.part.Size)
+			}
+		}
+		if selectedBytes > maxRawBytes {
+			return domain.Errorf(domain.ErrUnavailable, "message body parts exceed size limit")
+		}
 		headerSection := &imap.FetchItemBodySection{Specifier: imap.PartSpecifierHeader, Peek: true}
 		sections := []*imap.FetchItemBodySection{headerSection}
 		sectionByPath := map[string]*imap.FetchItemBodySection{}
@@ -263,6 +291,15 @@ func (a *adapter) FetchBody(ctx context.Context, providerID string) (domain.Body
 			return domain.Errorf(domain.ErrNotFound, "message not found")
 		}
 		headerRaw := target.FindBodySection(headerSection)
+		var collectedBytes int64
+		for _, sec := range sections {
+			if data := target.FindBodySection(sec); data != nil {
+				collectedBytes += int64(len(data))
+			}
+		}
+		if collectedBytes > maxRawBytes+maxPartialHeaderBytes {
+			return domain.Errorf(domain.ErrUnavailable, "message body parts exceed size limit")
+		}
 		bodyParts := make([]bodyfmt.Part, 0, 2)
 		addText := func(leaf *imapLeaf) {
 			if leaf == nil {

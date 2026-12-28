@@ -179,6 +179,7 @@ func (s *Server) handleNotifyWebPushSubscribe(ctx context.Context, in *notifyWeb
 
 	now := time.Now().UTC()
 	if existing != nil {
+		snapshot := *existing
 		dest = existing
 		if name != "" {
 			dest.Name = name
@@ -201,7 +202,7 @@ func (s *Server) handleNotifyWebPushSubscribe(ctx context.Context, in *notifyWeb
 			return nil, APIError(http.StatusInternalServerError, "internal_error", "secret could not be stored")
 		}
 		dest.Fingerprint = notifications.Fingerprint(dest)
-		if err := core.Store.Destinations().UpdateDestination(ctx, dest); err != nil {
+		if err := core.Store.Destinations().UpdateDestinationIfUnchanged(ctx, dest, &snapshot); err != nil {
 			return nil, MapError(err)
 		}
 	} else {
@@ -237,6 +238,7 @@ func (s *Server) updateNotifyWebPushDestination(ctx context.Context, core *app.C
 		add("secret", "web push subscriptions are managed by the browser")
 	}
 	dest := *existing
+	snapshot := *existing
 	if in.Name != nil {
 		name, msg := validateNotifyDestinationName(*in.Name)
 		if msg != "" {
@@ -274,7 +276,7 @@ func (s *Server) updateNotifyWebPushDestination(ctx context.Context, core *app.C
 	}
 	dest.UpdatedAt = time.Now().UTC()
 	dest.Fingerprint = notifications.Fingerprint(&dest)
-	if err := core.Store.Destinations().UpdateDestination(ctx, &dest); err != nil {
+	if err := core.Store.Destinations().UpdateDestinationIfUnchanged(ctx, &dest, &snapshot); err != nil {
 		return nil, MapError(err)
 	}
 	return &notifyDestinationOutput{Body: notifyDestinationViewFrom(&dest)}, nil

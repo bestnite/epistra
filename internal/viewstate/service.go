@@ -27,7 +27,9 @@ const (
 const DefaultTTL = 90 * time.Second
 
 const (
-	maxIDLength = 128
+	maxIDLength        = 128
+	MaxViews           = 128
+	MaxViewsPerSession = 32
 )
 
 var (
@@ -39,11 +41,14 @@ var (
 	// ErrInvalidTarget reports a mailbox/folder id that is missing, too long,
 	// contains control characters or is inconsistent with the scope.
 	ErrInvalidTarget = errors.New("invalid view target")
+	// ErrTooManyViews reports that the bounded active-view store is full.
+	ErrTooManyViews = errors.New("too many active views")
 )
 
 // View is one active client view registration.
 type View struct {
 	ID        string
+	SessionID string
 	Scope     Scope
 	MailboxID string
 	FolderID  string
@@ -76,6 +81,13 @@ func New(ttl time.Duration, now func() time.Time) *Service {
 
 // Put upserts one view for a client-generated viewID and refreshes expiry.
 func (s *Service) Put(id string, scope Scope, mailboxID, folderID string) error {
+	return s.PutForSession(id, "", scope, mailboxID, folderID)
+}
+
+// PutForSession upserts one view bound to an authenticated session. The store
+// is bounded both globally and per session by evicting the oldest expiring
+// registrations when a new id would exceed either cap.
+func (s *Service) PutForSession(id, sessionID string, scope Scope, mailboxID, folderID string) error {
 	if s == nil {
 		return errors.New("view state service is unavailable")
 	}
@@ -100,8 +112,35 @@ func (s *Service) Put(id string, scope Scope, mailboxID, folderID string) error 
 	if s.views == nil {
 		s.views = make(map[string]View)
 	}
+	for key, v := range s.views {
+		if !v.ExpiresAt.After(now) {
+			delete(s.views, key)
+		}
+	}
+	if existing, ok := s.views[id]; ok && existing.SessionID != "" && sessionID != "" && existing.SessionID != sessionID {
+		return ErrInvalidID
+	}
+	if _, ok := s.views[id]; !ok {
+		if len(s.views) >= MaxViews && !s.evictOldestLocked(sessionID, false) {
+			return ErrTooManyViews
+		}
+		if sessionID != "" {
+			count := 0
+			for _, v := range s.views {
+				if v.SessionID == sessionID {
+					count++
+				}
+			}
+			if count >= MaxViewsPerSession {
+				if !s.evictOldestLocked(sessionID, true) {
+					return ErrTooManyViews
+				}
+			}
+		}
+	}
 	s.views[id] = View{
 		ID:        id,
+		SessionID: sessionID,
 		Scope:     scope,
 		MailboxID: mailboxID,
 		FolderID:  folderID,
@@ -110,13 +149,40 @@ func (s *Service) Put(id string, scope Scope, mailboxID, folderID string) error 
 	return nil
 }
 
+func (s *Service) evictOldestLocked(sessionID string, sameSession bool) bool {
+	var oldestID string
+	var oldest time.Time
+	for id, v := range s.views {
+		if sameSession && v.SessionID != sessionID {
+			continue
+		}
+		if oldestID == "" || v.ExpiresAt.Before(oldest) {
+			oldestID, oldest = id, v.ExpiresAt
+		}
+	}
+	if oldestID == "" {
+		return false
+	}
+	delete(s.views, oldestID)
+	return true
+}
+
 // Delete removes one view.
 func (s *Service) Delete(id string) {
+	s.DeleteForSession(id, "")
+}
+
+// DeleteForSession removes one view only when it belongs to sessionID or has
+// no session binding.
+func (s *Service) DeleteForSession(id, sessionID string) {
 	if s == nil {
 		return
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if v, ok := s.views[id]; ok && v.SessionID != "" && sessionID != "" && v.SessionID != sessionID {
+		return
+	}
 	delete(s.views, id)
 }
 

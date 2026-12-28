@@ -3,6 +3,7 @@ package store
 import (
 	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -319,5 +320,16 @@ func TestListThreadsEmptyStoredKeyJoinsEffectiveThread(t *testing.T) {
 	if len(threads) != 1 || threads[0].ThreadKey != "m:x" || threads[0].LatestID != "x" ||
 		len(threads[0].Messages) != 2 || threads[0].Messages[0].ID != "m_other" || threads[0].Messages[1].ID != "x" {
 		t.Fatalf("effective fallback threads = %+v", threads)
+	}
+}
+
+func TestParseRFCIDsCapsIdentifiers(t *testing.T) {
+	var b strings.Builder
+	for i := 0; i < maxMessageRefIDs+50; i++ {
+		fmt.Fprintf(&b, "<ref-%d@example.com> ", i)
+	}
+	ids := parseRFCIDs(b.String())
+	if len(ids) != maxMessageRefIDs {
+		t.Fatalf("parseRFCIDs len = %d, want %d", len(ids), maxMessageRefIDs)
 	}
 }

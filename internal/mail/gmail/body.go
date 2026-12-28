@@ -138,11 +138,24 @@ type inlineFetchResult struct {
 	ok   bool
 }
 
-func (p *Provider) fetchInlineAttachments(ctx context.Context, messageID string, parts []*gmailPart) []inlineFetchResult {
+const (
+	// Above either threshold, one format=raw request is cheaper and safer than
+	// issuing a Gmail attachment GET per inline part.
+	maxInlineFetchParts    = 16
+	maxInlineFetchEstimate = 8 << 20
+)
+
+func (p *Provider) fetchInlineAttachments(ctx context.Context, messageID string, parts []*gmailPart, maxTotalBytes int64) []inlineFetchResult {
 	results := make([]inlineFetchResult, len(parts))
 	if len(parts) == 0 {
 		return results
 	}
+	cctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var (
+		totalMu sync.Mutex
+		total   int64
+	)
 	sem := make(chan struct{}, attachmentFetchConcurrency)
 	var wg sync.WaitGroup
 	for i, part := range parts {
@@ -151,17 +164,25 @@ func (p *Provider) fetchInlineAttachments(ctx context.Context, messageID string,
 			defer wg.Done()
 			select {
 			case sem <- struct{}{}:
-			case <-ctx.Done():
+			case <-cctx.Done():
 				return
 			}
 			defer func() { <-sem }()
-			if ctx.Err() != nil {
+			if cctx.Err() != nil {
 				return
 			}
-			data, err := p.fetchAttachmentBytes(ctx, messageID, part.Body.AttachmentID)
+			data, err := p.fetchAttachmentBytes(cctx, messageID, part.Body.AttachmentID)
 			if err != nil {
 				return
 			}
+			totalMu.Lock()
+			if maxTotalBytes > 0 && total+int64(len(data)) > maxTotalBytes {
+				totalMu.Unlock()
+				cancel()
+				return
+			}
+			total += int64(len(data))
+			totalMu.Unlock()
 			results[i] = inlineFetchResult{data: data, ok: true}
 		}(i, part)
 	}
@@ -284,8 +305,21 @@ func (p *Provider) FetchBody(ctx context.Context, providerID string) (domain.Bod
 	} else {
 		bodyEntity = bodyfmt.Entity("alternative", altParts...)
 	}
+	var inlineEstimate int64
+	for _, part := range inlineParts {
+		if part.Body.Size > 0 {
+			inlineEstimate += part.Body.Size
+		}
+	}
+	if len(inlineParts) > maxInlineFetchParts || inlineEstimate > maxInlineFetchEstimate {
+		raw, err := p.FetchRaw(ctx, id)
+		if err != nil {
+			return domain.BodyContent{}, err
+		}
+		return domain.BodyContent{Raw: raw, Complete: true}, nil
+	}
 	if len(inlineParts) > 0 {
-		fetched := p.fetchInlineAttachments(ctx, id, inlineParts)
+		fetched := p.fetchInlineAttachments(ctx, id, inlineParts, maxDecodedRaw)
 		entities := [][]byte{bodyEntity}
 		var totalBytes int64
 		for i, part := range inlineParts {

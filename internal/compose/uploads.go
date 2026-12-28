@@ -209,6 +209,15 @@ func (s *Service) UploadFile(ctx context.Context, in UploadInput) (*domain.Uploa
 	}
 	_ = mb
 
+	if s.uploadSem != nil {
+		select {
+		case s.uploadSem <- struct{}{}:
+			defer func() { <-s.uploadSem }()
+		default:
+			return nil, fmt.Errorf("upload: %w", domain.ErrRateLimited)
+		}
+	}
+
 	limitMB, err := s.uploadBudgetMB(ctx, mailboxID)
 	if err != nil {
 		return nil, err

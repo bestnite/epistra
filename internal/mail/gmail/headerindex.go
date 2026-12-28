@@ -39,6 +39,9 @@ func (p *Provider) syncHeaderBaseline(ctx context.Context, req domain.SyncPageRe
 	for _, ref := range list.Messages {
 		if id := strings.TrimSpace(ref.ID); id != "" {
 			ids = append(ids, id)
+			if len(ids) >= limit {
+				break
+			}
 		}
 	}
 	metas, err := p.fetchSyncMetadata(ctx, ids)
@@ -96,7 +99,7 @@ func (p *Provider) syncHeaderIncremental(ctx context.Context, req domain.SyncPag
 		if id == "" {
 			return
 		}
-		if !seen[id] {
+		if !seen[id] && len(order) < maxHistoryTrackedIDs {
 			seen[id] = true
 			order = append(order, id)
 		}

@@ -262,17 +262,52 @@ func cleanTelegramHref(raw string) (string, bool) {
 	return "", false
 }
 
-func (w *telegramHTMLWriter) children(n *xhtml.Node) {
+const (
+	maxTelegramHTMLInputBytes = 256 << 10
+	maxTelegramHTMLTokens     = 50000
+	maxTelegramHTMLDepth      = 128
+)
+
+// boundTelegramHTML truncates raw mail HTML before parsing so a large or
+// tag-dense body cannot build an unbounded DOM for a short notification.
+func boundTelegramHTML(raw string) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	if len(raw) > maxTelegramHTMLInputBytes {
+		raw = raw[:maxTelegramHTMLInputBytes]
+	}
+	z := xhtml.NewTokenizer(strings.NewReader(raw))
+	consumed := 0
+	tokens := 0
+	for {
+		tt := z.Next()
+		if tt == xhtml.ErrorToken {
+			return raw
+		}
+		rawTok := z.Raw()
+		if tokens >= maxTelegramHTMLTokens || consumed+len(rawTok) > maxTelegramHTMLInputBytes {
+			return raw[:consumed]
+		}
+		tokens++
+		consumed += len(rawTok)
+	}
+}
+
+func (w *telegramHTMLWriter) children(n *xhtml.Node, depth int) {
+	if depth > maxTelegramHTMLDepth {
+		return
+	}
 	for c := n.FirstChild; c != nil; c = c.NextSibling {
 		if w.truncated {
 			return
 		}
-		w.node(c)
+		w.node(c, depth)
 	}
 }
 
-func (w *telegramHTMLWriter) node(n *xhtml.Node) {
-	if w.truncated || n == nil {
+func (w *telegramHTMLWriter) node(n *xhtml.Node, depth int) {
+	if w.truncated || n == nil || depth > maxTelegramHTMLDepth {
 		return
 	}
 	switch n.Type {
@@ -280,7 +315,7 @@ func (w *telegramHTMLWriter) node(n *xhtml.Node) {
 		w.text(n.Data)
 		return
 	case xhtml.DocumentNode:
-		w.children(n)
+		w.children(n, depth)
 		return
 	case xhtml.ElementNode:
 	default:
@@ -295,7 +330,7 @@ func (w *telegramHTMLWriter) node(n *xhtml.Node) {
 			return
 		}
 		w.openTag("</"+out+">", "<"+out+">")
-		w.children(n)
+		w.children(n, depth+1)
 		if w.truncated {
 			return
 		}
@@ -309,10 +344,10 @@ func (w *telegramHTMLWriter) node(n *xhtml.Node) {
 		w.lineBreak()
 	case "li":
 		w.bullet()
-		w.children(n)
+		w.children(n, depth+1)
 		w.lineBreak()
 	case "td", "th":
-		w.children(n)
+		w.children(n, depth+1)
 		w.pendingSpace = w.hasText
 	case "blockquote", "pre":
 		w.lineBreak()
@@ -323,7 +358,7 @@ func (w *telegramHTMLWriter) node(n *xhtml.Node) {
 		if tag == "pre" {
 			w.preDepth++
 		}
-		w.children(n)
+		w.children(n, depth+1)
 		if tag == "pre" {
 			w.preDepth--
 		}
@@ -336,7 +371,7 @@ func (w *telegramHTMLWriter) node(n *xhtml.Node) {
 		href, ok := telegramAttr(n, "href")
 		clean, valid := cleanTelegramHref(href)
 		if !ok || !valid || w.anchorDepth > 0 {
-			w.children(n)
+			w.children(n, depth+1)
 			return
 		}
 		if w.truncated {
@@ -344,7 +379,7 @@ func (w *telegramHTMLWriter) node(n *xhtml.Node) {
 		}
 		w.anchorDepth++
 		w.openTag("</a>", `<a href="`+stdhtml.EscapeString(clean)+`">`)
-		w.children(n)
+		w.children(n, depth+1)
 		w.anchorDepth--
 		if w.truncated {
 			return
@@ -353,12 +388,12 @@ func (w *telegramHTMLWriter) node(n *xhtml.Node) {
 	default:
 		if telegramBlockTags[tag] {
 			w.lineBreak()
-			w.children(n)
+			w.children(n, depth+1)
 			w.lineBreak()
 			return
 		}
 		// Unknown inline/structural elements keep their readable children.
-		w.children(n)
+		w.children(n, depth+1)
 	}
 }
 
@@ -395,11 +430,15 @@ func sanitizeTelegramHTML(raw string, maxRunes int) string {
 	if maxRunes <= 0 {
 		maxRunes = maxTelegramBodyExcerptRunes
 	}
+	raw = boundTelegramHTML(raw)
+	if strings.TrimSpace(raw) == "" {
+		return ""
+	}
 	doc, err := xhtml.Parse(strings.NewReader(raw))
 	if err != nil {
 		return ""
 	}
 	w := &telegramHTMLWriter{limit: maxRunes}
-	w.children(findTelegramBody(doc))
+	w.children(findTelegramBody(doc), 0)
 	return w.finish()
 }
