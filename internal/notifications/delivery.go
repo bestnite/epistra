@@ -195,6 +195,8 @@ type deliveryOptions struct {
 	titleFormat string
 	clickLink   bool
 	eventType   string
+	locale      string
+	actionToken string
 }
 
 // defaultClickLink preserves each channel's historical link behavior. ntfy
@@ -555,6 +557,7 @@ func (e *Engine) deliverJob(ctx context.Context, jobID string) (DeliveryResult, 
 		typ = EventTypeNewMail
 	}
 	opt.eventType = typ
+	opt.locale = e.telegramLocale(ctx, job.MailboxID)
 	if e.publicBaseURL != nil && strings.TrimSpace(e.publicBaseURL()) != "" {
 		if opt.clickLink {
 			if typ == EventTypeMailboxAuthFailed {
@@ -570,6 +573,16 @@ func (e *Engine) deliverJob(ctx context.Context, jobID string) (DeliveryResult, 
 				deepURL = link
 			}
 		}
+	}
+	if strings.TrimSpace(dest.Kind) == KindTelegram && typ == EventTypeNewMail && job.MessageID != "" && isPrivateTelegramChat(dest.ChatID) {
+		token, err := e.createTelegramAction(ctx, job, dest, now)
+		if err != nil {
+			if ctx.Err() != nil {
+				return res, ctx.Err()
+			}
+			return e.finishAttemptFailure(ctx, job, res, 0, "action_unavailable", true, 0, false)
+		}
+		opt.actionToken = token
 	}
 
 	var outcome httpOutcome
@@ -821,6 +834,9 @@ func (e *Engine) workerTick(ctx context.Context, lastPrune *time.Time) {
 	_, _ = e.DeliverDue(ctx)
 	if lastPrune.IsZero() || now.Sub(*lastPrune) >= time.Minute {
 		_, _ = e.PruneExpiredLinks(ctx, now)
+		if repo := e.telegramActionRepo(); repo != nil {
+			_, _ = repo.DeleteExpiredTelegramActions(ctx, now)
+		}
 		*lastPrune = now
 	}
 }

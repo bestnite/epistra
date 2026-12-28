@@ -151,7 +151,7 @@ func TestMailboxAuthFailureChannelRendering(t *testing.T) {
 	if got := buildEventNtfyBody(EventTypeMailboxAuthFailed, PrivacyFull, fields); !strings.Contains(got, "Mailbox: Personal") || !strings.Contains(got, "Reauthorize in Settings") {
 		t.Fatalf("ntfy body = %q", got)
 	}
-	opt := deliveryOptions{level: PrivacyFull, clickLink: true, eventType: EventTypeMailboxAuthFailed}
+	opt := deliveryOptions{level: PrivacyFull, clickLink: true, eventType: EventTypeMailboxAuthFailed, locale: "en"}
 	raw, err := buildWebPushPayload(opt, fields, "https://mail.example.test/settings/connections", "evt_alert", false)
 	if err != nil {
 		t.Fatalf("buildWebPushPayload: %v", err)

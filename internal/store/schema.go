@@ -1,7 +1,7 @@
 package store
 
 // SchemaVersion is the latest schema version known to this binary.
-const SchemaVersion int64 = 17
+const SchemaVersion int64 = 18
 
 type migration struct {
 	Version    int64
@@ -550,6 +550,30 @@ var migrations = []migration{
 			`CREATE INDEX IF NOT EXISTS idx_mutation_jobs_due ON mutation_jobs(state, next_attempt_at, seq)`,
 			`CREATE INDEX IF NOT EXISTS idx_mutation_jobs_message ON mutation_jobs(mailbox_id, provider_id, seq)`,
 			`CREATE INDEX IF NOT EXISTS idx_mutation_jobs_request ON mutation_jobs(request_id) WHERE request_id <> ''`,
+		},
+	},
+	{
+		Version: 18,
+		Statements: []string{
+			`CREATE TABLE IF NOT EXISTS telegram_actions (
+				token_hash TEXT PRIMARY KEY,
+				destination_id TEXT NOT NULL,
+				chat_id TEXT NOT NULL,
+				mailbox_id TEXT NOT NULL,
+				message_id TEXT NOT NULL,
+				created_at BIGINT NOT NULL,
+				expires_at BIGINT NOT NULL
+			)`,
+			`CREATE INDEX IF NOT EXISTS idx_telegram_actions_expires ON telegram_actions(expires_at)`,
+			`CREATE INDEX IF NOT EXISTS idx_telegram_actions_mailbox ON telegram_actions(mailbox_id)`,
+			`CREATE INDEX IF NOT EXISTS idx_telegram_actions_destination ON telegram_actions(destination_id)`,
+			`CREATE TABLE IF NOT EXISTS telegram_pollers (
+				token_hash TEXT PRIMARY KEY,
+				next_update_id BIGINT NOT NULL DEFAULT 0,
+				chats_json TEXT NOT NULL DEFAULT '[]',
+				last_error TEXT NOT NULL DEFAULT '',
+				updated_at BIGINT NOT NULL DEFAULT 0
+			)`,
 		},
 	},
 }

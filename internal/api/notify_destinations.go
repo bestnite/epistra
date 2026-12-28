@@ -622,6 +622,9 @@ func (s *Server) handleNotifyDestinationCreate(ctx context.Context, in *notifyDe
 	if err := core.Store.Destinations().CreateDestination(ctx, dest); err != nil {
 		return nil, MapError(err)
 	}
+	if core.Notify != nil {
+		core.Notify.WakeTelegramActions()
+	}
 	return &notifyDestinationOutput{Body: notifyDestinationViewFrom(dest)}, nil
 }
 
@@ -773,6 +776,14 @@ func (s *Server) handleNotifyDestinationUpdate(ctx context.Context, in *notifyDe
 	if err := core.Store.Destinations().UpdateDestinationIfUnchanged(ctx, &dest, existing); err != nil {
 		return nil, MapError(err)
 	}
+	if dest.Kind == notifications.KindTelegram && (notifyDestinationHasSecretInput(&in.Body) || dest.ChatID != existing.ChatID) {
+		if st, ok := core.Store.(domain.TelegramInteractionStore); ok {
+			_ = st.TelegramActions().DeleteTelegramActionsByDestination(ctx, dest.ID)
+		}
+	}
+	if core.Notify != nil {
+		core.Notify.WakeTelegramActions()
+	}
 	return &notifyDestinationOutput{Body: notifyDestinationViewFrom(&dest)}, nil
 }
 
@@ -833,6 +844,14 @@ func (s *Server) handleNotifyDestinationSecret(ctx context.Context, in *notifyDe
 	if err := core.Store.Destinations().UpdateDestinationIfUnchanged(ctx, dest, &snapshot); err != nil {
 		return nil, MapError(err)
 	}
+	if dest.Kind == notifications.KindTelegram && sec.present {
+		if st, ok := core.Store.(domain.TelegramInteractionStore); ok {
+			_ = st.TelegramActions().DeleteTelegramActionsByDestination(ctx, dest.ID)
+		}
+	}
+	if core.Notify != nil {
+		core.Notify.WakeTelegramActions()
+	}
 	return &notifyDestinationOutput{Body: notifyDestinationViewFrom(dest)}, nil
 }
 
@@ -860,10 +879,18 @@ func (s *Server) handleNotifyDestinationDelete(ctx context.Context, in *notifyDe
 		if err := settings.PruneNotifyFallbackDestination(ctx, st, in.ID); err != nil {
 			return err
 		}
+		if ts, ok := st.(domain.TelegramInteractionStore); ok {
+			if err := ts.TelegramActions().DeleteTelegramActionsByDestination(ctx, in.ID); err != nil {
+				return err
+			}
+		}
 		return st.Destinations().DeleteDestination(ctx, in.ID)
 	})
 	if err != nil {
 		return nil, MapError(err)
+	}
+	if core.Notify != nil {
+		core.Notify.WakeTelegramActions()
 	}
 	out := &notifyDestinationDeleteOutput{}
 	out.Body.OK = true

@@ -924,31 +924,7 @@ func effectiveDeliveryFields(jobAllowed []string, level string, p *frozenPayload
 }
 
 func renderTitle(level, format string, fields map[string]string) string {
-	if strings.TrimSpace(format) == "" {
-		if canonicalPrivacy(level) == PrivacyFull {
-			if v := fields["subject"]; v != "" {
-				return truncateRunes(sanitizeText(v), 200)
-			}
-		}
-		if v := fields["mailbox_label"]; v != "" {
-			return truncateRunes(sanitizeText(v), 200)
-		}
-		return "New mail"
-	}
-	// Replace placeholders in one pass so literal text inserted from message
-	// fields is never re-scanned as another placeholder.
-	out := titlePlaceholderRe.ReplaceAllStringFunc(format, func(m string) string {
-		name := m[1 : len(m)-1]
-		if v, ok := fields[name]; ok {
-			return v
-		}
-		return ""
-	})
-	out = sanitizeText(out)
-	if out == "" {
-		return "New mail"
-	}
-	return truncateRunes(out, 200)
+	return renderTitleLocalized(level, format, fields, "New mail")
 }
 
 func renderAuthFailureTitle(format string, fields map[string]string) string {

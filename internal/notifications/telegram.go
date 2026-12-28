@@ -22,7 +22,6 @@ const (
 
 	telegramAPIBase        = "https://api.telegram.org"
 	telegramProbeBodyLimit = 1 << 20 // 1 MiB
-	telegramButtonLabel    = "Open message"
 )
 
 var (
@@ -68,41 +67,46 @@ func escapeTelegramText(s string) string {
 // telegramText renders the complete message text (and parse mode) for one
 // Telegram notification. HTML mode keeps only the server-rebuilt excerpt
 // markup from fields["body_excerpt_html"]; every other field is escaped plain
-// text and the title template is never parsed as markup.
+// text and the title template is never parsed as markup. Notification copy is
+// localized from the effective interface language.
 func telegramText(dest *domain.Destination, opt deliveryOptions, fields map[string]string, isTest bool) (string, string) {
 	format := normaliseTelegramFormat(dest.Format)
+	locale := normalizeTelegramLocale(opt.locale)
 	if isTest {
+		title := telegramPhrase(locale, "testTitle")
+		body := telegramPhrase(locale, "testBody")
 		if format == FormatPlain {
-			return "Test notification\n\nThis is a test notification.", ""
+			return title + "\n\n" + body, ""
 		}
-		return "<b>Test notification</b>\n\nThis is a test notification.", "HTML"
+		return "<b>" + escapeTelegramText(title) + "</b>\n\n" + escapeTelegramText(body), "HTML"
 	}
-	title := renderEventTitle(opt.eventType, opt.level, opt.titleFormat, fields)
+	title := renderTelegramTitle(opt.eventType, opt.level, opt.titleFormat, fields, locale)
 	details := make([]string, 0, 2)
 	if opt.eventType == EventTypeMailboxAuthFailed {
 		// The event title already names a permitted mailbox label; the body
 		// carries the actionable text without any mail fields.
 	} else if canonicalPrivacy(opt.level) == PrivacyFull {
 		if v := fields["from"]; v != "" {
-			details = append(details, truncateRunes("From: "+sanitizeText(v), 512))
+			details = append(details, truncateRunes(telegramPhrase(locale, "fromLabel")+": "+sanitizeText(v), 512))
 		}
 		if v := fields["to"]; v != "" {
-			details = append(details, truncateRunes("To: "+sanitizeText(v), 512))
+			details = append(details, truncateRunes(telegramPhrase(locale, "toLabel")+": "+sanitizeText(v), 512))
 		}
 	} else {
 		if v := fields["from"]; v != "" {
-			details = append(details, truncateRunes("From: "+sanitizeText(v), 512))
+			details = append(details, truncateRunes(telegramPhrase(locale, "fromLabel")+": "+sanitizeText(v), 512))
 		}
 		if v := fields["subject"]; v != "" {
-			details = append(details, truncateRunes("Subject: "+sanitizeText(v), 512))
+			details = append(details, truncateRunes(telegramPhrase(locale, "subjectLabel")+": "+sanitizeText(v), 512))
 		}
 	}
 	if opt.eventType == EventTypeMailboxAuthFailed {
+		authBody := telegramAuthFailureBody(fields, locale)
 		if format == FormatPlain {
-			return truncateRunes(title+"\n\n"+authFailureBody(fields), 4000), ""
+			return truncateRunes(title+"\n\n"+authBody, 4000), ""
 		}
 		return "<b>" + escapeTelegramText(truncateRunes(title, 200)) + "</b>\n\n" +
-			escapeTelegramText(authFailureBody(fields)), "HTML"
+			escapeTelegramText(authBody), "HTML"
 	}
 	if format == FormatPlain {
 		parts := []string{title}
@@ -146,8 +150,9 @@ type telegramLinkPreviewOptions struct {
 }
 
 type telegramInlineKeyboardButton struct {
-	Text string `json:"text"`
-	URL  string `json:"url,omitempty"`
+	Text         string `json:"text"`
+	URL          string `json:"url,omitempty"`
+	CallbackData string `json:"callback_data,omitempty"`
 }
 
 type telegramReplyMarkup struct {
@@ -182,12 +187,27 @@ func buildTelegramRequest(ctx context.Context, dest *domain.Destination, secret 
 		DisableNotification: dest.Silent,
 		LinkPreviewOptions:  &telegramLinkPreviewOptions{IsDisabled: true},
 	}
+	keyboard := make([][]telegramInlineKeyboardButton, 0, 3)
+	locale := normalizeTelegramLocale(opt.locale)
 	if !isTest && opt.clickLink && deepURL != "" {
-		payload.ReplyMarkup = &telegramReplyMarkup{
-			InlineKeyboard: [][]telegramInlineKeyboardButton{{
-				{Text: telegramButtonLabel, URL: deepURL},
-			}},
+		keyboard = append(keyboard, []telegramInlineKeyboardButton{{
+			Text: telegramPhrase(locale, "openMessage"), URL: deepURL,
+		}})
+	}
+	if !isTest && opt.eventType == EventTypeNewMail && opt.actionToken != "" && isPrivateTelegramChat(dest.ChatID) {
+		actionButton := func(action string) telegramInlineKeyboardButton {
+			return telegramInlineKeyboardButton{
+				Text:         telegramActionLabel(locale, action),
+				CallbackData: telegramActionData(opt.actionToken, action),
+			}
 		}
+		keyboard = append(keyboard,
+			[]telegramInlineKeyboardButton{actionButton("read"), actionButton("star"), actionButton("archive")},
+			[]telegramInlineKeyboardButton{actionButton("junk"), actionButton("delete")},
+		)
+	}
+	if len(keyboard) > 0 {
+		payload.ReplyMarkup = &telegramReplyMarkup{InlineKeyboard: keyboard}
 	}
 	raw, err := json.Marshal(payload)
 	if err != nil {
@@ -203,7 +223,10 @@ func buildTelegramRequest(ctx context.Context, dest *domain.Destination, secret 
 }
 
 // telegramProbeError is a sanitized Telegram Bot API probe failure category.
-type telegramProbeError struct{ code string }
+type telegramProbeError struct {
+	code       string
+	retryAfter time.Duration
+}
 
 func (e *telegramProbeError) Error() string { return e.code }
 
@@ -261,9 +284,10 @@ type telegramChatMemberUpdated struct {
 }
 
 type telegramUpdate struct {
-	UpdateID     int64                      `json:"update_id"`
-	Message      *telegramMessage           `json:"message"`
-	MyChatMember *telegramChatMemberUpdated `json:"my_chat_member"`
+	UpdateID      int64                      `json:"update_id"`
+	Message       *telegramMessage           `json:"message"`
+	MyChatMember  *telegramChatMemberUpdated `json:"my_chat_member"`
+	CallbackQuery *telegramCallbackQuery     `json:"callback_query"`
 }
 
 type telegramAPIResponse struct {
@@ -351,8 +375,9 @@ func telegramChatTitle(chat telegramChat) string {
 }
 
 // InspectTelegramChats validates a bot token with getMe and lists candidate
-// chats from recent getUpdates results. It is read-only: updates are not
-// confirmed and no offset is persisted.
+// chats. When the update poller already owns this token, the cached recent
+// chats are returned instead of calling getUpdates concurrently; an unsaved
+// token still uses the read-only getUpdates probe without confirming updates.
 func (e *Engine) InspectTelegramChats(ctx context.Context, token string) (TelegramChatsResult, error) {
 	token = strings.TrimSpace(token)
 	if !ValidTelegramToken(token) {
@@ -367,6 +392,23 @@ func (e *Engine) InspectTelegramChats(ctx context.Context, token string) (Telegr
 		return TelegramChatsResult{Chats: []TelegramChat{}}, &telegramProbeError{code: "telegram_error"}
 	}
 	out := TelegramChatsResult{BotUsername: strings.TrimSpace(user.Username), Chats: []TelegramChat{}}
+	if repo := e.telegramPollerRepo(); repo != nil {
+		if state, err := repo.GetTelegramPoller(ctx, HashLinkToken(token)); err == nil && state != nil {
+			if state.LastError == "webhook_conflict" {
+				return out, &telegramProbeError{code: "webhook_conflict"}
+			}
+			for _, chat := range state.Chats {
+				out.Chats = append(out.Chats, TelegramChat{
+					ID:              chat.ID,
+					Type:            chat.Type,
+					Title:           chat.Title,
+					Username:        chat.Username,
+					MessageThreadID: chat.MessageThreadID,
+				})
+			}
+			return out, nil
+		}
+	}
 	query := url.Values{}
 	query.Set("timeout", "0")
 	query.Set("limit", "20")

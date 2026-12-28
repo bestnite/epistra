@@ -44,7 +44,7 @@ internal/offline/     durable body-prefetch queue and full-history archive worke
 internal/realtime/    IMAP/Gmail watchers and Microsoft Graph subscription manager/webhook
 internal/mutations/     durable message mutation queue, provider executor, retry and cache settlement
 internal/mutationgen/   per-mailbox confirmed-mutation generations guarding late provider snapshots
-internal/notifications/ rule evaluation, privacy filtering, ntfy/webhook/webpush/telegram jobs and worker
+internal/notifications/ rule evaluation, privacy filtering, ntfy/webhook/webpush/telegram jobs, worker, Telegram update poller and inline action callbacks
 internal/compose/     drafts, autosave versions, uploads, reply/forward drafts, MIME build, send attempts
 internal/reader/      sanitization, remote-content policy, links, shortcuts, unsubscribe, receipts
 internal/ai/          OpenAI-compatible and Anthropic text providers, encrypted AI config, summary job state, compose writing/polishing
@@ -577,6 +577,13 @@ API key is never returned or exported with preferences.
   link state; empty means a pre-migration job keeps legacy destination reads.
 - `notify_links` (token_hash PK, mailbox_id, message_id, provider_id, created_at,
   expires_at).
+- `telegram_actions` (token_hash PK, destination_id, chat_id, mailbox_id,
+  message_id, created_at, expires_at). Schema migration 18 adds opaque Telegram
+  action tokens binding one delivered notification to its private-chat action
+  target; raw tokens never persist.
+- `telegram_pollers` (token_hash PK, next_update_id, chats_json, last_error,
+  updated_at). Schema migration 18 persists the per-token Telegram update offset
+  and recent chat discovery cache.
 - `sessions` (id PK, token_hash UNIQUE, csrf, kind, user_agent, created_at,
   last_seen_at, expires_at, fresh_until, revoked_at).
 - `oauth_states` (state_hash PK, session_id, provider, mailbox_id, code_verifier_enc,
@@ -773,7 +780,7 @@ opaque notification token and redirect to a validated local SPA route
 - `GET /api/notifications/destinations` → `{destinations:[DestinationView]}` (no secret values and no full endpoint URL; `hasToken/hasSecret`, endpoint host, topic).
 - `POST /api/notifications/destinations` `{name, kind, enabled, privacyMax?, endpoint?, topic?, token?, priority?, titleFormat?, clickLink?, chatId?, messageThreadId?, format?, silent?, secret?, header?}` (fresh auth if secret/token present) → validates target policy, encrypts secrets, returns DestinationView. `privacyMax` defaults to `full`. `kind` is `ntfy`, `webhook` or `telegram`; Telegram requires a `token` bot secret and numeric `chatId`, defaults `format` to `html`, `silent` and `clickLink` to true, clears `endpoint`/`topic`/`priority`, and rejects clearing or replacing its bot token through `secret`. Changing Telegram `chatId` or `messageThreadId` requires fresh auth like an endpoint change.
 - `PUT /api/notifications/destinations/{id}` non-secret fields; `POST /api/notifications/destinations/{id}/secret` `{token?, secret?, header?, clear?:bool}` (fresh auth) rotates/revokes write-only secrets; `DELETE /api/notifications/destinations/{id}` disables/cancels queued jobs and removes destination. Destination updates compare the full stored snapshot during the write and return 409 on a concurrent change instead of overwriting newer fields; generic, secret and Web Push refresh paths all use this compare-and-swap.
-- `POST /api/notifications/telegram/chats` `{destinationId?, token?}` (fresh auth) → `{botUsername?, chats:[{id, type, title?, username?, messageThreadId?}], error?}`. Read-only `getMe` then `getUpdates` (`timeout=0`, `limit=20`, no offset consumption) with either an unsaved form token or a saved Telegram destination's decrypted token; the token is never returned or logged. Probe failures are sanitized categories (`token_invalid`, `webhook_conflict`, `rate_limited`, `timeout`, `network_error`, `telegram_error`, `telegram_unavailable`) in `error`; malformed tokens are rejected locally without a network call.
+- `POST /api/notifications/telegram/chats` `{destinationId?, token?}` (fresh auth) → `{botUsername?, chats:[{id, type, title?, username?, messageThreadId?}], error?}`. `getMe` validates the token, then a token already owned by the background update poller returns its persisted recent-chat cache; an unsaved token uses a read-only `getUpdates` (`timeout=0`, `limit=20`, no offset consumption) probe. The token is never returned or logged. Probe failures are sanitized categories (`token_invalid`, `webhook_conflict`, `rate_limited`, `timeout`, `network_error`, `telegram_error`, `telegram_unavailable`) in `error`; malformed tokens are rejected locally without a network call.
 - `GET /api/notifications/webpush/key` → `{publicKey}` (installation VAPID public key; key pair created sealed in meta on first use).
 - `POST /api/notifications/webpush/subscribe` (fresh auth) `{clientId, name?, endpoint, keys:{p256dh, auth}, enabled?, privacyMax?, titleFormat?}` → validates the subscription keys, HTTPS public push endpoint and destination policy; creates or refreshes one `webpush` destination identified by `clientId` (matched by client id, then identical endpoint), seals `p256dh`/`auth`, returns DestinationView with `clientId` and `endpointHost` only. `privacyMax` defaults to `full`. Generic destination create/update/secret routes reject webpush subscription fields; generic update may rename, toggle, and adjust privacy level and title format.
 - `POST /api/notifications/destinations/{id}/test` → explicit synthetic test delivery (not a mail event, no job); `{ok, status?, error?}` sanitized.
@@ -980,9 +987,16 @@ opaque notification token and redirect to a validated local SPA route
   `ExcerptHTML` supplies display HTML through the body cache only when the
   destination is Telegram + HTML + allowed full excerpt and no verification-like
   subject matched; a missing/failed fetch falls back to escaped plain excerpt.
-  Telegram 429 `parameters.retry_after` feeds the shared retry delay; no Telegram
-  webhook or inbound interaction exists and notifications never mark mail read.
-  Worker honors pause. Dry-run preview never queues.
+  Notification copy, test text, auth-failure text, inline action labels and
+  callback toasts follow the effective `appearance.language` setting. New-mail
+  messages to a private chat also include inline callback buttons (mark read,
+  star, archive, junk, delete to trash) backed by a 30-day opaque token stored
+  only as a hash; the action maps to the durable mutation queue. A background
+  worker long-polls `getUpdates` per active bot token with persisted offset and
+  recent chat cache, validates private-chat/destination/sender scope and never
+  registers a webhook or exposes an inbound route. Telegram 429
+  `parameters.retry_after` feeds the shared retry delay; notifications never mark
+  mail read from link access. Worker honors pause. Dry-run preview never queues.
 - **compose**: optimistic drafts, autosave, duplicate/conflict, conversion preview,
   uploads validation (raster inline limits; ordinary attachments; ownership;
   orphan GC grace; never purge uploads referenced by saved draft/signature/attempt),
@@ -1226,8 +1240,9 @@ This is getting long; let's continue but avoid overanalyzing inside doc. Worker 
     SMTP sent-copy policy); Notifications (destination CRUD write-only secrets,
     test send, disclosure level per destination, ntfy click link warning,
     webhook secret, Web Push per-browser enable/disable, Telegram token/chat/topic/
-    format/silent delivery with a getUpdates-based Get Chat ID picker and sanitized
-    probe errors, ordered routing rules
+    format/silent delivery with localized messages and private-chat inline action
+    buttons backed by getUpdates polling, a getUpdates/cache-based Get Chat ID picker
+    and sanitized probe errors, ordered routing rules
     with add/edit/enable, preview/dry-run before enable showing deciding rule,
     skipped targets, redacted payload, higher-priority override, undo mute);
     AI (shared model service, prefilled editable summary/compose/polish prompts with {{language}} placeholders;

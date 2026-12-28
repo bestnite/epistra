@@ -185,7 +185,7 @@ func TestTelegramTextModesAndRequest(t *testing.T) {
 		"body_excerpt":      "plain summary",
 		"body_excerpt_html": "<b>Hello</b> <a href=\"https://example.org\">link</a>",
 	}
-	opt := deliveryOptions{level: PrivacyFull, titleFormat: "", clickLink: true}
+	opt := deliveryOptions{level: PrivacyFull, titleFormat: "", clickLink: true, locale: "en"}
 	secret := &domain.DestinationSecret{Token: "123456:ABCdefGHIJKLmnopqrstuvwxyz_012345"}
 	req, err := buildTelegramRequest(context.Background(), dest, secret, fields, "https://mail.example.test/open/tok", false, opt)
 	if err != nil {
@@ -227,7 +227,7 @@ func TestTelegramTextModesAndRequest(t *testing.T) {
 	}
 	if len(payload.ReplyMarkup.InlineKeyboard) != 1 || len(payload.ReplyMarkup.InlineKeyboard[0]) != 1 ||
 		payload.ReplyMarkup.InlineKeyboard[0][0].URL != "https://mail.example.test/open/tok" ||
-		payload.ReplyMarkup.InlineKeyboard[0][0].Text != telegramButtonLabel {
+		payload.ReplyMarkup.InlineKeyboard[0][0].Text != "Open message" {
 		t.Fatalf("reply markup = %+v", payload.ReplyMarkup)
 	}
 

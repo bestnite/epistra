@@ -27,6 +27,8 @@ type fakeStore struct {
 	jobKey       map[string]string
 	arrivals     map[string]*domain.ArrivalRecord
 	links        map[string]*domain.NotifyLink
+	actions      map[string]*domain.TelegramAction
+	pollers      map[string]*domain.TelegramPollerState
 	mailboxes    map[string]*domain.Mailbox
 	messages     map[string]*domain.MessageMeta
 	calls        map[string]int
@@ -39,6 +41,8 @@ func newFakeStore() *fakeStore {
 		jobKey:       map[string]string{},
 		arrivals:     map[string]*domain.ArrivalRecord{},
 		links:        map[string]*domain.NotifyLink{},
+		actions:      map[string]*domain.TelegramAction{},
+		pollers:      map[string]*domain.TelegramPollerState{},
 		mailboxes:    map[string]*domain.Mailbox{},
 		messages:     map[string]*domain.MessageMeta{},
 		calls:        map[string]int{},
@@ -79,13 +83,15 @@ func cloneArrival(a *domain.ArrivalRecord) *domain.ArrivalRecord {
 
 func arrivalKey(mailboxID, providerID string) string { return mailboxID + "\x00" + providerID }
 
-func (s *fakeStore) Destinations() domain.DestinationRepo { return fakeDestRepo{s: s} }
-func (s *fakeStore) Rules() domain.RuleRepo               { return fakeRuleRepo{s: s} }
-func (s *fakeStore) Jobs() domain.JobRepo                 { return fakeJobRepo{s: s} }
-func (s *fakeStore) Arrivals() domain.ArrivalRepo         { return fakeArrivalRepo{s: s} }
-func (s *fakeStore) Links() domain.LinkRepo               { return fakeLinkRepo{s: s} }
-func (s *fakeStore) Mailboxes() domain.MailboxRepo        { return fakeMailboxRepo{s: s} }
-func (s *fakeStore) Messages() domain.MessageRepo         { return fakeMsgRepo{s: s} }
+func (s *fakeStore) Destinations() domain.DestinationRepo       { return fakeDestRepo{s: s} }
+func (s *fakeStore) Rules() domain.RuleRepo                     { return fakeRuleRepo{s: s} }
+func (s *fakeStore) Jobs() domain.JobRepo                       { return fakeJobRepo{s: s} }
+func (s *fakeStore) Arrivals() domain.ArrivalRepo               { return fakeArrivalRepo{s: s} }
+func (s *fakeStore) Links() domain.LinkRepo                     { return fakeLinkRepo{s: s} }
+func (s *fakeStore) TelegramActions() domain.TelegramActionRepo { return fakeTelegramActionRepo{s: s} }
+func (s *fakeStore) TelegramPollers() domain.TelegramPollerRepo { return fakeTelegramPollerRepo{s: s} }
+func (s *fakeStore) Mailboxes() domain.MailboxRepo              { return fakeMailboxRepo{s: s} }
+func (s *fakeStore) Messages() domain.MessageRepo               { return fakeMsgRepo{s: s} }
 
 type fakeMsgRepo struct {
 	domain.MessageRepo
@@ -327,6 +333,101 @@ func (r fakeLinkRepo) DeleteExpiredLinks(ctx context.Context, before time.Time) 
 	return n, nil
 }
 
+type fakeTelegramActionRepo struct {
+	domain.TelegramActionRepo
+	s *fakeStore
+}
+
+func (r fakeTelegramActionRepo) CreateTelegramAction(ctx context.Context, a *domain.TelegramAction) error {
+	r.s.mu.Lock()
+	defer r.s.mu.Unlock()
+	if _, exists := r.s.actions[a.TokenHash]; exists {
+		return domain.ErrConflict
+	}
+	c := *a
+	r.s.actions[c.TokenHash] = &c
+	return nil
+}
+
+func (r fakeTelegramActionRepo) GetTelegramAction(ctx context.Context, tokenHash string) (*domain.TelegramAction, error) {
+	r.s.mu.Lock()
+	defer r.s.mu.Unlock()
+	a, ok := r.s.actions[tokenHash]
+	if !ok {
+		return nil, domain.ErrNotFound
+	}
+	c := *a
+	return &c, nil
+}
+
+func (r fakeTelegramActionRepo) DeleteExpiredTelegramActions(ctx context.Context, before time.Time) (int64, error) {
+	r.s.mu.Lock()
+	defer r.s.mu.Unlock()
+	var n int64
+	for hash, a := range r.s.actions {
+		if !a.ExpiresAt.After(before) {
+			delete(r.s.actions, hash)
+			n++
+		}
+	}
+	return n, nil
+}
+
+func (r fakeTelegramActionRepo) DeleteTelegramActionsByMailbox(ctx context.Context, mailboxID string) error {
+	r.s.mu.Lock()
+	defer r.s.mu.Unlock()
+	for hash, a := range r.s.actions {
+		if a.MailboxID == mailboxID {
+			delete(r.s.actions, hash)
+		}
+	}
+	return nil
+}
+
+func (r fakeTelegramActionRepo) DeleteTelegramActionsByDestination(ctx context.Context, destinationID string) error {
+	r.s.mu.Lock()
+	defer r.s.mu.Unlock()
+	for hash, a := range r.s.actions {
+		if a.DestinationID == destinationID {
+			delete(r.s.actions, hash)
+		}
+	}
+	return nil
+}
+
+type fakeTelegramPollerRepo struct {
+	domain.TelegramPollerRepo
+	s *fakeStore
+}
+
+func (r fakeTelegramPollerRepo) GetTelegramPoller(ctx context.Context, tokenHash string) (*domain.TelegramPollerState, error) {
+	r.s.mu.Lock()
+	defer r.s.mu.Unlock()
+	st, ok := r.s.pollers[tokenHash]
+	if !ok {
+		return nil, domain.ErrNotFound
+	}
+	c := *st
+	c.Chats = append([]domain.TelegramPollerChat(nil), st.Chats...)
+	return &c, nil
+}
+
+func (r fakeTelegramPollerRepo) SaveTelegramPoller(ctx context.Context, state *domain.TelegramPollerState) error {
+	r.s.mu.Lock()
+	defer r.s.mu.Unlock()
+	c := *state
+	c.Chats = append([]domain.TelegramPollerChat(nil), state.Chats...)
+	r.s.pollers[state.TokenHash] = &c
+	return nil
+}
+
+func (r fakeTelegramPollerRepo) DeleteTelegramPoller(ctx context.Context, tokenHash string) error {
+	r.s.mu.Lock()
+	defer r.s.mu.Unlock()
+	delete(r.s.pollers, tokenHash)
+	return nil
+}
+
 type fakeMailboxRepo struct {
 	domain.MailboxRepo
 	s *fakeStore
@@ -376,6 +477,7 @@ func newTestSettings() *fakeSettings {
 			settings.KeyMaxConcurrent:           4,
 			settings.KeyMaxPerHost:              2,
 			settings.KeySyncInterval:            5,
+			settings.KeyLanguage:                "en",
 		},
 		global:  map[string]any{},
 		mailbox: map[string]map[string]any{},

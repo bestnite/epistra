@@ -320,6 +320,7 @@ func (r *Runtime) assembleCore(profile *bootstrap.Profile, st domain.Store, ciph
 		func(plaintext []byte, aad string) (string, error) { return cipher.Seal(plaintext, aad) },
 		func(ciphertext, aad string) ([]byte, error) { return cipher.Open(ciphertext, aad) },
 	)
+	var mutationSvc *mutations.Service
 	notifyEngine, err := notifications.New(notifications.Options{
 		Store:    st,
 		Settings: set,
@@ -344,6 +345,26 @@ func (r *Runtime) assembleCore(profile *bootstrap.Profile, st domain.Store, ciph
 			_ = mailboxID
 			return readerSvc.ExcerptHTML(ctx, messageID)
 		},
+		EnqueueMutation: func(ctx context.Context, in notifications.TelegramMutationRequest) (*notifications.TelegramMutationOutput, error) {
+			if mutationSvc == nil {
+				return nil, domain.Errorf(domain.ErrUnavailable, "mutation queue is unavailable")
+			}
+			out, err := mutationSvc.Enqueue(ctx, mutations.Input{
+				RequestID: in.RequestID,
+				IDs:       in.IDs,
+				Op:        in.Op,
+			})
+			if err != nil {
+				return nil, err
+			}
+			results := make([]notifications.TelegramMutationResult, 0, len(out.Results))
+			for _, r := range out.Results {
+				results = append(results, notifications.TelegramMutationResult{
+					ID: r.ID, Status: r.Status, Error: r.Error, Unsupported: r.Unsupported,
+				})
+			}
+			return &notifications.TelegramMutationOutput{Results: results}, nil
+		},
 		Paused: r.Paused,
 	})
 	if err != nil {
@@ -358,7 +379,7 @@ func (r *Runtime) assembleCore(profile *bootstrap.Profile, st domain.Store, ciph
 	})
 	fac.SetAuthFailures(authFailures)
 	throttle := mailsync.NewThrottle(4, 2)
-	mutationSvc := mutations.New(mutations.Options{
+	mutationSvc = mutations.New(mutations.Options{
 		Store:        st,
 		Settings:     set,
 		Providers:    fac,
@@ -492,7 +513,7 @@ func (r *Runtime) startCoreWorkers(core *Core) {
 	bgCtx, cancel := context.WithCancel(r.baseCtx)
 	core.bgCancel = cancel
 	maintenance := newMaintenanceWorker(r, core)
-	core.bgWG.Add(7)
+	core.bgWG.Add(8)
 	go func() {
 		defer core.bgWG.Done()
 		core.Mutations.Run(bgCtx)
@@ -504,6 +525,10 @@ func (r *Runtime) startCoreWorkers(core *Core) {
 	go func() {
 		defer core.bgWG.Done()
 		core.Notify.Run(bgCtx)
+	}()
+	go func() {
+		defer core.bgWG.Done()
+		core.Notify.RunTelegramActions(bgCtx)
 	}()
 	go func() {
 		defer core.bgWG.Done()

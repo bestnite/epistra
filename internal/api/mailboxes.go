@@ -602,6 +602,11 @@ func (s *Server) handleMailboxDelete(ctx context.Context, in *mailboxDeleteInput
 		if err := st.Links().DeleteLinksByMailbox(ctx, mailboxID); err != nil {
 			return err
 		}
+		if ts, ok := st.(domain.TelegramInteractionStore); ok {
+			if err := ts.TelegramActions().DeleteTelegramActionsByMailbox(ctx, mailboxID); err != nil {
+				return err
+			}
+		}
 		if err := st.Arrivals().DeleteArrivals(ctx, mailboxID); err != nil {
 			return err
 		}

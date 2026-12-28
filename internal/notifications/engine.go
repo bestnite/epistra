@@ -102,6 +102,9 @@ type Options struct {
 	// summaries. It is sanitized into a Telegram-supported subset before
 	// delivery; a nil callback or an error falls back to escaped plain text.
 	BodyExcerptHTML func(ctx context.Context, mailboxID, messageID string) (string, error)
+	// EnqueueMutation accepts one message operation from a Telegram inline
+	// action callback into the durable mutation queue.
+	EnqueueMutation func(ctx context.Context, in TelegramMutationRequest) (*TelegramMutationOutput, error)
 	// Paused gates background delivery; explicit test and replay actions are
 	// allowed while paused.
 	Paused       func() bool
@@ -123,9 +126,11 @@ type Engine struct {
 	vapidKeys        func(context.Context) (string, string, error)
 	bodyExcerpt      func(context.Context, string, string) (string, error)
 	bodyExcerptHTML  func(context.Context, string, string) (string, error)
+	enqueueMutation  func(context.Context, TelegramMutationRequest) (*TelegramMutationOutput, error)
 	paused           func() bool
 	pollInterval     time.Duration
 	deliverMu        chan struct{}
+	wakeTelegram     chan struct{}
 }
 
 // ErrConfirmationRequired is returned by ReplayJob when confirm is false.
@@ -152,9 +157,11 @@ func New(opts Options) (*Engine, error) {
 		vapidKeys:        opts.VAPIDKeys,
 		bodyExcerpt:      opts.BodyExcerpt,
 		bodyExcerptHTML:  opts.BodyExcerptHTML,
+		enqueueMutation:  opts.EnqueueMutation,
 		paused:           opts.Paused,
 		pollInterval:     opts.PollInterval,
 		deliverMu:        make(chan struct{}, 1),
+		wakeTelegram:     make(chan struct{}, 1),
 	}
 	if e.clock == nil {
 		e.clock = time.Now
@@ -774,8 +781,9 @@ func (e *Engine) Preview(ctx context.Context, req PreviewRequest) (*PreviewResul
 			pd.Title = renderTitle(level, target.TitleFormat, effective)
 			pd.Body = buildWebPushBody(level, effective)
 		case KindTelegram:
-			pd.Title = renderTitle(level, target.TitleFormat, effective)
-			pd.Body = buildNtfyBody(level, effective)
+			locale := e.telegramLocale(ctx, mailbox.ID)
+			pd.Title = renderTelegramTitle(EventTypeNewMail, level, target.TitleFormat, effective, locale)
+			pd.Body = buildTelegramPreviewBody(level, effective, locale)
 		}
 		result.Destinations = append(result.Destinations, pd)
 	}
@@ -840,6 +848,7 @@ func (e *Engine) TestDestination(ctx context.Context, destinationID string) (Tes
 	now := e.clock()
 	eventID := domain.NewID("test")
 	opt := testDeliveryOptions(dest)
+	opt.locale = e.telegramLocale(ctx, "")
 	if strings.TrimSpace(dest.Kind) == KindWebPush {
 		outcome := e.sendWebPush(ctx, dest, secret, opt, eventID, "test", now, map[string]string{}, "", true)
 		return TestResult{
