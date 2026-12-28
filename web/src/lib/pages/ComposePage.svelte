@@ -401,7 +401,7 @@
     let html = sanitizeSignatureHTML(raw.html || '');
     let text = (raw.text || '').replace(/\r\n?/g, '\n').replace(/\n+$/, '');
     if (!html.trim() && text.trim()) html = signatureHTMLFromText(text);
-    if (!text.trim() && html.trim()) text = signatureTextFromHTML(html);
+    if (!text.trim() && html.trim()) text = htmlTextFromHTML(html);
     return { html, text, inlineUploadIds: Array.isArray(raw.inlineUploadIds) ? raw.inlineUploadIds : [] };
   }
 
@@ -522,7 +522,9 @@
   }
 
   function aiWriteContext(): { subject: string; quote: string } {
-    return { subject, quote: draft?.quoteText || '' };
+    let quote = draft?.quoteText || '';
+    if (!quote.trim() && draft?.quoteHtml?.trim()) quote = htmlTextFromHTML(draft.quoteHtml);
+    return { subject, quote };
   }
 
   function aiInsertWrite(text: string): void {
@@ -610,7 +612,7 @@
   }
 
 
-  function signatureTextFromHTML(html: string): string {
+  function htmlTextFromHTML(html: string): string {
     if (!html || !html.trim()) return '';
     try {
       const root = new DOMParser().parseFromString(html, 'text/html').body;
