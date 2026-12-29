@@ -598,10 +598,8 @@ func buildAvailableFields(mailbox *domain.Mailbox, msg *domain.MessageMeta) (map
 	if to := formatRecipients(msg.To, mailbox.Email); to != "" {
 		fields["to"] = truncateRunes(to, 512)
 	}
-	if !suppressed {
-		if subj := sanitizeText(msg.Subject); subj != "" {
-			fields["subject"] = truncateRunes(subj, 2048)
-		}
+	if subj := sanitizeText(msg.Subject); subj != "" {
+		fields["subject"] = truncateRunes(subj, 2048)
 	}
 	return fields, suppressed
 }
@@ -812,8 +810,8 @@ func freezeAuthFailurePayload(eventID string, mailbox *domain.Mailbox, target Ro
 }
 
 func freezeJobPayload(eventID, typ string, mailbox *domain.Mailbox, msg *domain.MessageMeta, target RoutingTarget, fields map[string]string, now time.Time) ([]string, string, []byte, error) {
-	suppressed := textsafe.LooksLikeVerificationSubject(msg.Subject)
 	level := canonicalPrivacy(target.PrivacyMax)
+	suppressed := level != PrivacyFull && textsafe.LooksLikeVerificationSubject(msg.Subject)
 	permitted := permittedFields(level)
 	allowed := make([]string, 0, 3)
 	payload := frozenPayload{
@@ -908,7 +906,7 @@ func effectiveDeliveryFields(jobAllowed []string, level string, p *frozenPayload
 			v = p.To
 		case "subject":
 			v = p.Subject
-			if textsafe.LooksLikeVerificationSubject(v) {
+			if canonicalPrivacy(level) != PrivacyFull && textsafe.LooksLikeVerificationSubject(v) {
 				continue
 			}
 		case "body_excerpt":

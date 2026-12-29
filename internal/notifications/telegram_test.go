@@ -431,8 +431,11 @@ func TestTelegramDeliveryKeepsLongerHTMLExcerpt(t *testing.T) {
 	}
 }
 
-func TestTelegramDeliverySuppressesVerificationExcerpt(t *testing.T) {
+func TestTelegramFullDisclosureDeliversVerificationContent(t *testing.T) {
+	var body map[string]any
 	client := telegramTestClient(func(r *http.Request) (int, string) {
+		raw, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(raw, &body)
 		return 200, `{"ok":true,"result":{"message_id":1}}`
 	})
 	env := newTestEnv(t, func(string, time.Duration) *http.Client { return client })
@@ -457,19 +460,22 @@ func TestTelegramDeliverySuppressesVerificationExcerpt(t *testing.T) {
 	}
 	now := env.clock.Now()
 	msg := env.message("otp", "alice@example.org", "Your verification code is 123456", now)
+	msg.To = []domain.Address{{Email: "owner@example.test"}}
 	env.process(mb, msg, ArrivalOptions{Now: now})
 	if _, err := env.engine.DeliverDue(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if called {
-		t.Fatal("verification-like message fetched an excerpt")
+	if !called {
+		t.Fatal("full disclosure did not fetch verification excerpt")
 	}
 	job := env.jobs()[0]
 	if job.Status != "sent" {
 		t.Fatalf("job status = %q", job.Status)
 	}
-	if strings.Contains(string(job.Payload), "123456") {
-		t.Fatalf("verification content in payload: %s", job.Payload)
+	text, _ := body["text"].(string)
+	if !strings.Contains(text, "<b>Your verification code is 123456</b>") ||
+		!strings.Contains(text, "<b>Your code is 123456</b>") {
+		t.Fatalf("telegram verification text = %q", text)
 	}
 }
 

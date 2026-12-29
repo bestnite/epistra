@@ -1067,6 +1067,28 @@ func TestNotifyPreviewDestinationFullIncludesRecipientAndUsesSubjectTitle(t *tes
 	}
 }
 
+func TestNotifyPreviewDestinationFullIncludesVerificationSubject(t *testing.T) {
+	now := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+	fields := notifyPreviewFields{
+		mailboxLabel:      "Personal",
+		from:              "X <info@x.com>",
+		to:                "nite@nite07.com",
+		subject:           "284692 is your X verification code",
+		subjectSuppressed: true,
+	}
+	full := &domain.Destination{ID: "tg", Name: "Telegram", Kind: notifications.KindTelegram, PrivacyMax: notifications.PrivacyFull, Format: notifications.FormatPlain}
+	sel, pp := notifyPreviewDestination(notifications.RoutingTarget{Destination: full, PrivacyMax: full.PrivacyMax}, fields, "evt_preview", now)
+	if pp == nil || pp.Title != "284692 is your X verification code" ||
+		strings.Join(sel.AllowedFields, ",") != "mailbox_label,from,to,subject" {
+		t.Fatalf("full verification preview = %#v / %#v", sel, pp)
+	}
+	subject := &domain.Destination{ID: "hook", Name: "Hook", Kind: notifications.KindWebhook, PrivacyMax: notifications.PrivacySubject}
+	sel, pp = notifyPreviewDestination(notifications.RoutingTarget{Destination: subject, PrivacyMax: subject.PrivacyMax}, fields, "evt_preview", now)
+	if pp == nil || pp.Payload["subject"] != nil || strings.Contains(sel.Title, "284692") {
+		t.Fatalf("subject-level verification preview leaked subject: %#v / %#v", sel, pp)
+	}
+}
+
 func TestNotifyRulePreviewAPI(t *testing.T) {
 	f := newNotifyTestFixture(t)
 	f.addDestination(&domain.Destination{

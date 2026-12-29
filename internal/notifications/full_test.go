@@ -56,7 +56,7 @@ func TestFullDisclosureDeliversRecipientAndExcerpt(t *testing.T) {
 	_ = dest
 }
 
-func TestFullDisclosureVerificationSuppressesExcerpt(t *testing.T) {
+func TestFullDisclosureIncludesVerificationContent(t *testing.T) {
 	fx := newHTTPFixture(t, nil)
 	env, mb, _ := webhookPreviewEnv(t, fx, PrivacyFull)
 	called := false
@@ -69,21 +69,18 @@ func TestFullDisclosureVerificationSuppressesExcerpt(t *testing.T) {
 	msg.To = []domain.Address{{Email: "owner@example.test"}}
 	env.process(mb, msg, ArrivalOptions{Now: now})
 	job := env.jobs()[0]
-	if containsString(job.AllowedFields, "subject") || containsString(job.AllowedFields, "body_excerpt") {
-		t.Fatalf("verification job allowed = %v", job.AllowedFields)
+	if !containsString(job.AllowedFields, "subject") || !containsString(job.AllowedFields, "body_excerpt") {
+		t.Fatalf("full verification job allowed = %v", job.AllowedFields)
 	}
 	if _, err := env.engine.DeliverDue(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if called {
-		t.Fatal("excerpt fetched for verification-like subject")
+	if !called {
+		t.Fatal("full disclosure did not fetch verification excerpt")
 	}
 	body := decodeJSONBody(t, fx.Requests()[0].Body)
-	if _, ok := body["subject"]; ok {
-		t.Fatalf("subject leaked: %v", body)
-	}
-	if _, ok := body["body_excerpt"]; ok {
-		t.Fatalf("excerpt leaked: %v", body)
+	if body["subject"] != "Your verification code is 123456" || body["body_excerpt"] != "Your code is 123456" {
+		t.Fatalf("full verification content = %v", body)
 	}
 	if body["to"] != "owner@example.test" {
 		t.Fatalf("recipient missing: %v", body)
@@ -112,7 +109,7 @@ func TestFullDisclosureExcerptFailureStillDelivers(t *testing.T) {
 	}
 }
 
-func TestFullDisclosureReSuppressesExcerptForFrozenVerificationSubject(t *testing.T) {
+func TestFullDisclosureDeliversFrozenVerificationSubjectAndExcerpt(t *testing.T) {
 	fx := newHTTPFixture(t, nil)
 	env, mb, dest := webhookPreviewEnv(t, fx, PrivacyFull)
 	called := false
@@ -140,15 +137,12 @@ func TestFullDisclosureReSuppressesExcerptForFrozenVerificationSubject(t *testin
 	if _, err := env.engine.DeliverDue(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if called {
-		t.Fatal("excerpt fetched for frozen verification-like subject")
+	if !called {
+		t.Fatal("full disclosure did not fetch frozen verification excerpt")
 	}
 	body := decodeJSONBody(t, fx.Requests()[0].Body)
-	if _, ok := body["subject"]; ok {
-		t.Fatalf("verification subject leaked: %v", body)
-	}
-	if _, ok := body["body_excerpt"]; ok {
-		t.Fatalf("verification excerpt leaked: %v", body)
+	if body["subject"] != "Your verification code is 12345" || body["body_excerpt"] != "Your code is 123456" {
+		t.Fatalf("frozen full verification content = %v", body)
 	}
 }
 

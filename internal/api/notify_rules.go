@@ -841,9 +841,7 @@ func notifyBuildAvailableFields(mailbox *domain.Mailbox, fromName, fromAddr, sub
 		out.to = notifyTruncateRunes(notifySanitizeText(mailbox.Email), 512)
 	}
 	out.from = notifyTruncateRunes(notifyFormatFrom(fromName, fromAddr), 512)
-	if !suppressed {
-		out.subject = notifyTruncateRunes(notifySanitizeText(subjectRaw), 2048)
-	}
+	out.subject = notifyTruncateRunes(notifySanitizeText(subjectRaw), 2048)
 	return out
 }
 
@@ -1003,7 +1001,8 @@ func notifyPreviewDestination(target notifications.RoutingTarget, fields notifyP
 		case "to":
 			v = fields.to
 		case "subject":
-			if fields.subjectSuppressed || textsafe.LooksLikeVerificationSubject(fields.subject) {
+			if level != notifications.PrivacyFull &&
+				(fields.subjectSuppressed || textsafe.LooksLikeVerificationSubject(fields.subject)) {
 				continue
 			}
 			v = fields.subject

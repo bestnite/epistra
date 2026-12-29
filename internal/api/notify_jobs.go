@@ -146,7 +146,8 @@ func notifySanitizeJobPayload(j *domain.NotificationJob) any {
 		if s == "" {
 			continue
 		}
-		if key == "subject" && textsafe.LooksLikeVerificationSubject(s) {
+		if key == "subject" && notifyCanonicalPrivacy(j.PrivacyLevel) != notifications.PrivacyFull &&
+			textsafe.LooksLikeVerificationSubject(s) {
 			continue
 		}
 		out[key] = s

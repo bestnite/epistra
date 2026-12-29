@@ -14,7 +14,6 @@ import (
 
 	"mail/internal/domain"
 	"mail/internal/settings"
-	"mail/internal/textsafe"
 )
 
 const (
@@ -361,8 +360,7 @@ func (e *Engine) preflight(ctx context.Context, job *domain.NotificationJob) (*p
 	level := opt.level
 	fields, _ := effectiveDeliveryFields(job.AllowedFields, level, &frozen)
 	if permittedFields(level)["body_excerpt"] &&
-		hasListValue(job.AllowedFields, "body_excerpt") &&
-		!textsafe.LooksLikeVerificationSubject(frozen.Subject) {
+		hasListValue(job.AllowedFields, "body_excerpt") {
 		limit := bodyExcerptLimit(dest)
 		if e.bodyExcerpt != nil {
 			excerpt, err := e.bodyExcerpt(ctx, job.MailboxID, job.MessageID)

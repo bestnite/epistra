@@ -945,8 +945,9 @@ opaque notification token and redirect to a validated local SPA route
   affect future events only).
   Privacy fields limited by the destination disclosure level (`generic`, `mailbox`,
   `sender`, `subject`, `full`; default `full` for new destinations); verification-code-like
-  subjects suppress both subject and body excerpt before preview, queueing and delivery;
-  the excerpt is sanitized plain text fetched during delivery, never inside the sync
+  subjects suppress both subject and body excerpt before preview, queueing and delivery
+  for non-full levels, while full-level destinations receive the verification subject and
+  excerpt; the excerpt is sanitized plain text fetched during delivery, never inside the sync
   transaction, and an excerpt fetch failure still delivers the remaining fields;
   control chars stripped; plain text, JSON
   escaped. ntfy: service URL/topic/token/priority/title/click link (authenticated
@@ -985,8 +986,8 @@ opaque notification token and redirect to a validated local SPA route
   line breaks, a raw-HTML input cap of 256 KiB / 50,000 tokens / depth 128 before parsing and a 2500-rune excerpt cap (matching Telegram's 4096-character
   message limit) truncated with an ellipsis and closed open tags. The reader's
   `ExcerptHTML` supplies display HTML through the body cache only when the
-  destination is Telegram + HTML + allowed full excerpt and no verification-like
-  subject matched; a missing/failed fetch falls back to escaped plain excerpt.
+  destination is Telegram + HTML + allowed full excerpt; a missing/failed fetch falls
+  back to escaped plain excerpt.
   Notification copy, test text, auth-failure text, inline action labels and
   callback toasts follow the effective `appearance.language` setting. New-mail
   messages to a private chat also include inline callback buttons (mark read,
